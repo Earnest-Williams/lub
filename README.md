@@ -11,3 +11,7 @@ build itself.
 - Platforms: Linux x86-64 first, then [Eidolon](https://github.com/Earnest-Williams/eidolon).
 
 Status: design only. See [docs/design.md](docs/design.md).
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
