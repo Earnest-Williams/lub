@@ -10,7 +10,8 @@ build itself.
 - Reproducible builds and a byte-identical self-compiled fixed point.
 - Platforms: Linux x86-64 first, then [Eidolon](https://github.com/Earnest-Williams/eidolon).
 
-Status: design only. See [docs/design.md](docs/design.md).
+Status: design only. See [docs/design.md](docs/design.md) and the
+proposed [technical roadmap](docs/roadmap.md).
 
 ## Licence
 
