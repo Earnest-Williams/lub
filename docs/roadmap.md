@@ -150,6 +150,11 @@ first depends on it.
    with no implicit unwinding. When an ordinary error crosses systems frames
    it must use the unwind information (item 4) and run each systems frame's
    `defer`. Lua 5.4's to-be-closed variables use the same machinery.
+   *Recommendation for the concrete form:* error unions as in Zig. A
+   function's return type may carry a set of errors; `try` propagates an
+   error to the caller; `errdefer` runs cleanup only when the function
+   returns an error. The specification is `spec/systems-errors.md`
+   ([schedule](#specifications-to-write-before-each-phase)).
 7. **Function identity, revision and cache keys are three different
    things.** One hash cannot serve all three purposes.
    - *Identity* names a function across edits: its module path plus its
@@ -185,6 +190,28 @@ first depends on it.
     incompatibly while old chunks keep their meaning. This costs almost
     nothing now. It does not oblige anyone to keep compatibility code before
     Earnest asks for it; it just makes compatibility possible.
+
+## Specifications to write before each phase
+
+The decisions above set direction. Each phase below also needs exact rules
+that its code implements, written down first so they are not invented
+during implementation. Each specification lives in `docs/spec/` and
+records the recommendation below unless Earnest decides otherwise.
+
+| Specification | Needed before | Status | Recommendation |
+| --- | --- | --- | --- |
+| [Systems-tier types](spec/systems-types.md) | P2 (M1) | Draft | Sized integers; overflow traps unless a wrapping operator is used; no type-based aliasing rules; System V layout with explicit `@packed` and `@align`; bounds-checked views; volatile only through MMIO accessors; bitfields later. |
+| `systems-errors.md` | P2 (M1) | To write | Error unions with `try` and `errdefer` (decision 6). |
+| `abi-x86-64.md` | P2 (M1) | To write | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
+| `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
+| `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
+| `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
+| `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
+
+The virtual machine and its garbage collector are inherently unsafe code,
+just as upstream Luau's C++ VM is. That is contained, not avoided: a small
+core inside audited `unsafe` blocks, tested by the upstream suites,
+differential fuzzing and the independent oracles.
 
 ## Part 2: phases
 
@@ -234,7 +261,8 @@ error in every statement form of a fuzzed corpus.
 
 ### P2: systems tier to machine code, Linux [M1]
 
-*Depends on:* P1, decisions 2–4.
+*Depends on:* P1, decisions 2–4, and the systems-types, systems-errors
+and x86-64 ABI specifications.
 
 - Lub IR, the verifier and a textual form for tests.
 - Lowering from the systems tier to IR.
@@ -249,6 +277,9 @@ error in every statement form of a fuzzed corpus.
   deoptimization states are needed to build anything in this phase.
 - The Linux platform layer: raw system calls, process entry and exit, no
   libc.
+- The minimal systems library: memory copy, fill and compare; views;
+  integer and string formatting; allocation from a fixed arena; writing to
+  standard output and standard error.
 
 *Exit:* **M1.** A systems-tier program with a fixed-layout struct and a
 checked result builds from recorded inputs to a Linux ELF, runs, and two
@@ -257,14 +288,14 @@ hand-checked systems programs and the System V ABI fixtures pass.
 
 ### P3: staging and the IR interpreter
 
-*Depends on:* P2.
+*Depends on:* P2 and the staging specification.
 
 - Quotes, escapes and macros as ordinary functions (Terra-style). Hygiene:
   names introduced by a quote do not capture or get captured unless the
   code asks for it.
 - The compile-time evaluator. At first it is the seed (upstream Luau)
-  running ordinary code, with declared inputs, budgets, and no clock,
-  entropy or undeclared files.
+  running ordinary code, with declared inputs, budgets counted in
+  instructions and bytes, and no clock, entropy or undeclared files.
 - **An interpreter for Lub IR.** This evaluates systems-tier functions at
   compile time (constant sizes, lookup tables, static assertions), and
   later serves the systems tier in the REPL before there is a JIT.
@@ -292,7 +323,8 @@ as an Eidolon acceptance test.
 
 ### P5: bytecode, the bootstrap VM and the fixed point [M3]
 
-*Depends on:* P3, decisions 1, 3, 5, 6 and 9.
+*Depends on:* P3, decisions 1, 3, 5, 6 and 9, and the bytecode and
+bootstrap-subset specifications.
 
 - The bytecode format: register-based, versioned and hash-bound, with
   debug information (lines, local names, upvalue names).
@@ -320,7 +352,7 @@ claims stated as design.md requires.
 
 ### P6: conformance and the full runtime [M4]
 
-*Depends on:* P5.
+*Depends on:* P5 and the library-profile specification.
 
 - The full ordinary-tier runtime: `string` (Lua patterns), `table`, `math`,
   `utf8`, `coroutine`, and `os`/`io` backed by grants; `debug` limited.
