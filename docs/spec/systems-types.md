@@ -59,6 +59,13 @@ sanitizer profile traps on it.
 | `x as T` | **Modular, integers only.** Truncates or extends (sign-extending from a signed source, zero-extending from an unsigned one) and reinterprets the bits. Never traps. |
 | `bitcast(T, x)` | **Same-size reinterpretation** of scalars, for example `f32` to `u32`. Never traps. Allowed outside `unsafe` because every bit pattern of the destination types listed here is valid; `bool` is excluded. |
 
+
+### Integer conversions (resolved)
+
+- `u8(-1)` (checked conversion `T(x)`) traps, both in a constant expression and at run time. The diagnostic names the source location of the conversion.
+- To obtain the bit pattern 255 from -1, use the modular form: `-1 as u8` yields `255`.
+- The same conversion produces the same outcome (success value or trap) and the same diagnostic text whether it is folded at compile time or executed at run time. Constant folding is required to be exact with respect to the run-time rules.
+
 ## Operators
 
 The systems tier uses Lua 5.4's operator set, including the bitwise
@@ -81,6 +88,26 @@ operator must have the same type, except shift counts (below).
 division. Truncating division and remainder (C's behaviour) are available
 as `quot(a, b)` and `rem(a, b)`, with the same traps as `//` and `%`. A
 shift count may be any integer type; its value is what is checked.
+
+
+## Checked and wrapping arithmetic (resolved)
+
+For `i32` (and the same rules scaled to other integer widths):
+
+| Expression | Result | Notes |
+| --- | --- | --- |
+| `i32.MAX + 1` | trap | checked addition overflows |
+| `i32.MAX +% 1` | `i32.MIN` | wrapping addition |
+| `-i32.MIN` | trap | negation of minimum value |
+| `i32.MIN // -1` | trap | floor division overflow |
+| `-7 // 3` | `-3` | floor division (towards -∞) |
+| `-7 % 3` | `2` | floor remainder (sign of divisor) |
+| `-7 // -3` | `2` | floor division |
+| `-7 % -3` | `-1` | floor remainder |
+
+`quot` and `rem` follow truncating (towards zero) division and remainder, with the same traps on zero divisor and on signed `MIN // -1` / `MIN % -1`.
+
+These outcomes are identical whether the expression is evaluated at compile time (constant expression) or at run time. A trap in a constant expression is a compile-time error that names the source location; a trap at run time reports the same location and exits as specified in the ABI.
 
 ### Floating point
 
@@ -323,15 +350,39 @@ unions, generics (through staging, P3), SIMD vector types, `i128` and `u128`,
 Allocation is not a language feature: it belongs to the minimal systems
 library, which is specified separately.
 
+
+## Reference outcomes
+
+Hand-calculated results for the expressions that pin the scalar rules. These are the independent reference for the IR interpreter, fast emitter and optimizing emitter.
+
+| Source | Type context | Outcome |
+| --- | --- | --- |
+| `i32.MAX + 1` | — | trap |
+| `i32.MAX +% 1` | — | `i32.MIN` |
+| `-i32.MIN` | — | trap |
+| `i32.MIN // -1` | — | trap |
+| `-7 // 3` | `i32` | `-3` |
+| `-7 % 3` | `i32` | `2` |
+| `-7 // -3` | `i32` | `2` |
+| `-7 % -3` | `i32` | `-1` |
+| `quot(-7, 3)` | `i32` | `-2` |
+| `rem(-7, 3)` | `i32` | `-1` |
+| `u8(-1)` | — | trap |
+| `-1 as u8` | — | `255` |
+| `i32(300)` | — | trap |
+| `300 as i8` | — | `44` |
+
+All traps name the source location of the offending operation. Constant expressions and run-time evaluation produce identical outcomes and diagnostics.
+
 ## Decisions to confirm
 
-1. **Overflow traps by default,** with `+%`, `-%` and `*%` for wrapping.
+1. **Overflow traps by default,** with `+%`, `-%` and `*%` for wrapping. *(resolved — see Checked and wrapping arithmetic)*
 2. **No type-based aliasing rules.**
 3. **Zero-based indexing for views and arrays,** while ordinary-tier tables
    stay one-based. Views are memory offsets, and kernel code depends on
    that; the difference is visible at the boundary between the tiers.
 4. **`//` and `%` follow Lua** (floor division, the remainder takes the
-   divisor's sign), with C's truncating forms as `quot` and `rem`.
+   divisor's sign), with C's truncating forms as `quot` and `rem`. *(resolved)*
 5. **Pointers are dereferenceable in checked code** without a lifetime
    checker: the systems tier promises bounds, null and type safety, not
    freedom from use after free.
