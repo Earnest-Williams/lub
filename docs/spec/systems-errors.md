@@ -129,6 +129,18 @@ is no automatic conversion between systems error unions and ordinary errors
 in M1. Crossing the boundary in either direction is an explicit library
 function (to be specified with the minimal systems library).
 
+
+## Recoverable errors and traps (resolved)
+
+An output buffer that is one slot too small and an out-of-bounds write are different events.
+
+| Event | What the caller receives | Writes visible | Platform report |
+| --- | --- | --- | --- |
+| Buffer one slot too small (e.g. `write` into a view of length *n* when *n+1* bytes are required) | error value (e.g. `IoError.ShortBuffer` or equivalent) | none of the attempted write | none (ordinary error return) |
+| Out-of-bounds index or pointer dereference | trap | none | trap diagnostic to stderr, exit 134 (Linux) or sandbox failure (Eidolon) |
+
+A recoverable error never performs a partial write. A trap never returns to the caller and never runs `defer`/`errdefer`. The platform is required only to surface the trap report; it is not required to distinguish trap causes beyond the diagnostic text.
+
 ## Not in M1
 
 - Payload-carrying errors.
@@ -139,7 +151,7 @@ function (to be specified with the minimal systems library).
 
 ## Decisions to confirm
 
-1. **Error unions modelled on Zig** (`!E (T)`, `try`, `errdefer`).
+1. **Error unions modelled on Zig** (`!E (T)`, `try`, `errdefer`). *(resolved for M1)*
 2. **No implicit unwinding** in systems code; cleanup is always explicit.
 3. **`defer` always runs, `errdefer` only on error.**
 4. **Ordinary errors run systems `defer`s** when crossing the boundary, using
