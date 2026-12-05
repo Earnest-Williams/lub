@@ -61,12 +61,43 @@ def main():
             a, b, c = [rng.randrange(-100, 101) for _ in range(3)]
             run(f"local n:i32={a} return (n + {b}) * {c} - n", ((a+b)*c-a) % 256)
 
+        # Execute every signed branch in both directions and at equality.
+        import operator
+        comparisons = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
+                       ">=": operator.ge, "==": operator.eq, "~=": operator.ne}
+        for token, predicate in comparisons.items():
+            for left, right in [(-2147483648, 2147483647), (3, -9), (-1, -1)]:
+                run(f"local v:i32=0 if {left} {token} {right} then v=11 "
+                    "else v=22 end return v", 11 if predicate(left, right) else 22)
+        run("""local a:i32=1071 local b:i32=462
+               while a ~= b do
+                   if a > b then a=a-b else b=b-a end
+               end return a""", 21)
+        run("""local i:i32=1 local total:i32=0
+               while i <= 5 do
+                   local j:i32=0
+                   while j < i do total=total+i j=j+1 end
+                   i=i+1
+               end return total""", 55)
+        run("if 1 < 0 then return 2147483647+1 end return 19", 19)
+        run("while 0 < 1 do if 1 == 1 then return 73 end end return 9", 73)
+        run("local x:i32=2 while x<1 do x=x+1 end return x", 2)
+        run("if 1==1 then local t:i32=7 else local t:i32=8 end "
+            "local t:i32=6 return t", 6)
+        run("if 1==1 then " * 64 + "return 31 " + "end " * 64 + "return 0", 31)
+
         invalid = ["return 2147483648", "return -2147483649", "return z",
                    "local z:i32=z return z", "local z:i32=0 local z:i32=2 return z",
                    "return 2*", "return (1+2", "return 123x", "return 1 end extra",
                    "local if:i32=1 return 1", "return 1\x00", "--[=[ ignored\nreturn 3",
                    "return " + "(" * 129 + "1" + ")" * 129,
                    " ".join(f"local v{i}:i32=0" for i in range(65)) + " return 1"]
+        invalid.extend(["if 1 then return 1 end return 0",
+                        "if 1==1 then local t:i32=1 end return t",
+                        "if 1==1 then else else end return 0",
+                        "while 1==1 do else end return 0",
+                        "local x:i32=0 x==1 return x", "z=7 return 1",
+                        "if 1==1 then " * 65 + "end " * 65 + "return 1"])
         for source in [PREFIX + body + " end" for body in invalid] + ["", " " * 65536]:
             result = compile_source(seed, source)
             assert result.returncode == 1 and result.stderr and not result.stdout
