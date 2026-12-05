@@ -206,6 +206,7 @@ records the recommendation below unless Earnest decides otherwise.
 | `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
 | `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
 | `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
+| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Proposal | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; one kernel call per operation in ordinary code. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
 | `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
 
 The virtual machine and its garbage collector are inherently unsafe code,
@@ -303,6 +304,9 @@ hand-checked systems programs and the System V ABI fixtures pass.
   the generated code and the quote that produced it.
 - Generics by specialisation: a function on types returns a specialised
   function, and specialisations are cached by cache key (decision 7).
+- The systems half of [arrays](spec/arrays.md): shaped views, element-wise
+  operations, `reduce`, `scan`, `compress` and `where`, generated and fused
+  by staging. This is also the first substantial test of staging.
 
 *Exit:* a generic container (for example, a growable array of `T`) is
 specialised for three types; an error inside one specialisation names the
@@ -383,6 +387,10 @@ apart from listed and justified exclusions (for example, the C API).
 - Command mode (Part 3), structured pipelines, rendering at the terminal
   edge, and cancellation through polls.
 - Records in ordinary Lub (Part 3), so pipeline rows have named fields.
+- The ordinary half of [arrays](spec/arrays.md): array values, tables of
+  columns, and the full query set (filter, sort, group, join, set
+  operations, aggregates, windows), so pipelines run as a few array
+  operations rather than a loop per row.
 - Fast start-up: a bytecode cache keyed by cache key, and a heap snapshot
   of the initialised shell.
 - A line editor with completion driven by command signatures and types,
@@ -417,6 +425,8 @@ call site in the debugger and in the editor.
 - SSA passes: constant and copy propagation, GVN, DCE, LICM, inlining, SROA,
   escape analysis, bounds-check elimination and block layout.
 - A better register allocator, used only in the optimizing pipeline.
+- Vector instructions for array kernels, selected by the hardware profile
+  (for example AVX2), with results identical to the scalar kernels.
 - Deoptimization states (decision 2), emitted for the first time.
 - Guarded AOT for the ordinary tier: chosen functions are compiled to
   native code with type guards, and a failed guard resumes the interpreter
@@ -747,3 +757,11 @@ Agreed by Earnest on 4 December 2026:
    board becomes the next machine to bring up.
 5. **JIT:** an explicit design goal, with implementation gated on a
    workload (P10).
+
+Agreed on 5 December 2026:
+
+6. **Arrays:** APL-style whole-array operations are built in, including
+   everything APL and SQL share. Names are primary; glyphs are supported
+   where a glyph's use matches a Lub function exactly, and infix APL is
+   available inside delimited `apl[[ ... ]]` expressions
+   ([arrays](spec/arrays.md)).
