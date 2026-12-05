@@ -410,13 +410,13 @@ expression:
     cmp al, '-'
     jne .adddone
 .addop:
+    push r12
     inc r12
-    push rax
     mov al, 0x50                # push rax (left operand)
     call emit1
     call product
-    pop rcx
-    cmp cl, '+'
+    mov rcx, [rsp]
+    cmp byte ptr [rcx], '+'
     jne .subtract
     lea rsi, [rip + plus]
     jmp .binary
@@ -425,6 +425,7 @@ expression:
 .binary:
     mov ecx, 5
     call emit
+    pop rdx
     call overflow
     jmp .addloop
 .adddone:
@@ -435,6 +436,7 @@ product:
     call skip
     cmp byte ptr [r12], '*'
     jne .muldone
+    push r12
     inc r12
     mov al, 0x50
     call emit1
@@ -442,6 +444,7 @@ product:
     lea rsi, [rip + times]
     mov ecx, 6
     call emit
+    pop rdx
     call overflow
     jmp .mulloop
 .muldone:
@@ -462,6 +465,7 @@ factor:
 .sign:
     cmp al, '-'
     jne .positive
+    push r12
     inc r12
     call skip
     mov al, [r12]
@@ -469,12 +473,14 @@ factor:
     jb .negate
     cmp al, '9'
     ja .negate
+    pop rcx
     mov edi, 1
     jmp .number
 .negate:
     call factor
     mov eax, 0xd8f7             # neg eax
     call emit2
+    pop rdx
     call overflow
     jmp .factorend
 .positive:
@@ -528,9 +534,25 @@ factor:
     dec dword ptr [rip + depth]
     ret
 overflow:
-    lea rsi, [rip + trap_check]
-    mov ecx, trap_end - trap_check
-    jmp emit
+    # On overflow, pass the source byte offset and operator to one shared reporter.
+    mov eax, 0x0f71              # jno +15
+    call emit2
+    mov al, 0xbf                 # mov edi, imm32
+    call emit1
+    lea rax, [rip + source]
+    neg rax
+    add rax, rdx
+    call emit4
+    mov al, 0xbe                 # mov esi, imm32
+    call emit1
+    movzx eax, byte ptr [rdx]
+    call emit4
+    mov al, 0xe9
+    call emit1
+    lea rax, [rip + image + (elf_header_end - elf_header) + (report_overflow - prologue)]
+    sub rax, r14
+    sub eax, 4
+    jmp emit4
 emit1:
     mov [r14], al
     inc r14
@@ -590,17 +612,55 @@ compare_code:
 compare_end:
 reserved: .asciz "local","return","end","function","systems","i32","if","else","elseif","then","while","do","for","in","repeat","until","break","and","or","not","true","false","nil","goto"
 .byte 0
-prologue: .byte 0x48,0x89,0xe5,0x48,0x81,0xec,0,1,0,0
+prologue:
+    jmp program_entry
+report_overflow:
+    mov eax, edi
+    mov r8d, esi
+    sub rsp, 64
+    lea rdi, [rsp+63]
+    mov byte ptr [rdi], 10
+    mov ecx, 10
+.decimal:
+    xor edx, edx
+    div ecx
+    add dl, '0'
+    dec rdi
+    mov [rdi], dl
+    test eax, eax
+    jnz .decimal
+    sub rdi, prefix_end - prefix
+    mov r9, rdi
+    lea rsi, [rip + prefix]
+    mov ecx, prefix_end - prefix
+    rep movsb
+    mov [r9 + (operator_char - prefix)], r8b
+    lea rdx, [rsp+64]
+    sub rdx, r9
+    mov rsi, r9
+.report_write:
+    mov eax, 1
+    mov edi, 2
+    syscall
+    cmp rax, -4
+    je .report_write
+    test rax, rax
+    jle .report_exit
+    add rsi, rax
+    sub rdx, rax
+    jnz .report_write
+.report_exit:
+    mov edi, 125
+    mov eax, 60
+    syscall
+prefix: .ascii "lub0: i32 overflow '"
+operator_char: .ascii "?' at byte "
+prefix_end:
+program_entry: .byte 0x48,0x89,0xe5,0x48,0x81,0xec,0,1,0,0
 prologue_end:
 plus: .byte 0x89,0xc1,0x58,0x01,0xc8
 minus: .byte 0x89,0xc1,0x58,0x29,0xc8
 times: .byte 0x89,0xc1,0x58,0x0f,0xaf,0xc1
-trap_check:
-    jno trap_end
-    mov edi, 125
-    mov eax, 60
-    syscall
-trap_end:
 epilogue:
     mov edi, eax
     mov eax, 60
@@ -626,7 +686,7 @@ elf_header_end:
 image:
 .skip elf_header_end - elf_header
 # Each consumed byte emits at most 32 bytes including its overflow check.
-.skip 32 * 65536 + 64
+.skip 32 * 65536 + (prologue_end - prologue) + 64
 .section .bss
 source: .skip 65536
 source_end: .skip 2
