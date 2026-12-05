@@ -206,7 +206,7 @@ records the recommendation below unless Earnest decides otherwise.
 | `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
 | `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
 | `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
-| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Proposal | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; one kernel call per operation in ordinary code. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
+| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Core contracts agreed; remaining details proposed | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; native kernels for ordinary-tier built-ins and explicit callback semantics. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
 | `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
 
 The virtual machine and its garbage collector are inherently unsafe code,
@@ -391,6 +391,7 @@ apart from listed and justified exclusions (for example, the C API).
   columns, and the full query set (filter, sort, group, join, set
   operations, aggregates, windows), so pipelines run as a few array
   operations rather than a loop per row.
+- Verify the scalar file-table query and join against the [hand-worked cases](spec/arrays.md#observable-behaviour). Then exercise the caller-owned bitmap `where` kernel. At P9 compare scalar and AVX2 values, validity, order, traps, callback traces and writes. Measure built-ins and callback workloads separately.
 - Fast start-up: a bytecode cache keyed by cache key, and a heap snapshot
   of the initialised shell.
 - A line editor with completion driven by command signatures and types,
