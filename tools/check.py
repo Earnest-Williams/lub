@@ -1,4 +1,4 @@
-"""Build the independent numeric oracle twice and check its golden output."""
+"""Build the independent ABI fixtures twice and check its golden output."""
 import os
 from pathlib import Path
 import shutil
@@ -9,25 +9,30 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "abi"
 
 
-def build(directory, timezone):
+def build(directory, timezone, name, sources):
     directory.mkdir()
-    shutil.copyfile(FIXTURES / "numeric.c", directory / "numeric.c")
+    for source in sources:
+        shutil.copyfile(FIXTURES / source, directory / source)
     env = dict(os.environ, TZ=timezone, HOME=str(directory), LC_ALL="C")
     compiler = env.get("CC", "cc")
     subprocess.run([compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                    "numeric.c", "-o", "numeric"], cwd=directory, env=env, check=True)
-    output = subprocess.check_output(["./numeric"], cwd=directory, env=env)
-    if output != (FIXTURES / "numeric.out").read_bytes():
-        raise SystemExit(f"numeric golden mismatch in {directory}: {output!r}")
-    return (directory / "numeric").read_bytes()
+                    *sources, "-o", name], cwd=directory, env=env, check=True)
+    output = subprocess.check_output(["./" + name], cwd=directory, env=env)
+    if output != (FIXTURES / f"{name}.out").read_bytes():
+        raise SystemExit(f"{name} golden mismatch in {directory}: {output!r}")
+    return (directory / name).read_bytes()
 
 
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        if build(root / "first", "UTC") != build(root / "second-longer", "Asia/Tokyo"):
-            raise SystemExit("fixture binaries differ")
-    print("numeric oracle passed; both fixture binaries are byte-identical")
+        fixtures = {"numeric": ["numeric.c"], "value_call": ["value_call.c", "value_call.S"]}
+        for name, sources in fixtures.items():
+            first = build(root / (name + "-first"), "UTC", name, sources)
+            second = build(root / (name + "-second-longer"), "Asia/Tokyo", name, sources)
+            if first != second:
+                raise SystemExit(f"{name}: fixture binaries differ")
+            print(f"{name}: golden output matched in both builds; binaries are byte-identical")
 
 
 if __name__ == "__main__":
