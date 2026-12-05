@@ -90,8 +90,9 @@ one, because a record field may be absent.
   `compress` and `where` drop those rows.
 - **Named aggregates follow SQL:** `sum`, `min`, `max`, `avg` and `count`
   skip missing values; `count` of no present values is 0, and the others
-  are missing, as SQL gives `NULL`. `tally` counts major cells, including missing cells. For a 2 × 3 matrix,
-  `tally(matrix)` is 2 and `tally(ravel(matrix))` is 6.
+  are missing, as SQL gives `NULL`. `tally` counts major cells regardless of
+  element validity. For a 2 × 3 matrix, `tally(matrix)` is 2 (rows), and
+  `tally(ravel(matrix))` is 6 (elements of the flattened vector).
 - **`reduce` follows APL:** it requires an array without missing values
   (or an explicit `fill`), and reducing an empty array gives the
   function's identity (0 for `add`, 1 for `mul`); a function without an

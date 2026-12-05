@@ -201,12 +201,12 @@ records the recommendation below unless Earnest decides otherwise.
 | Specification | Needed before | Status | Recommendation |
 | --- | --- | --- | --- |
 | [Systems-tier types](spec/systems-types.md) | P2 (M1) | Draft | Sized integers; overflow traps unless a wrapping operator is used; no type-based aliasing rules; System V layout with explicit `@packed` and `@align`; bounds-checked views; volatile only through MMIO accessors; bitfields later. |
-| `systems-errors.md` | P2 (M1) | To write | Error unions with `try` and `errdefer` (decision 6). |
-| `abi-x86-64.md` | P2 (M1) | To write | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
+| [Systems-tier errors](spec/systems-errors.md) | P2 (M1) | Draft | Error unions with `try` and `errdefer` (decision 6). |
+| [x86-64 ABI](spec/abi-x86-64.md) | P2 (M1) | Draft | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
 | `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
 | `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
 | `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
-| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Core contracts agreed; remaining details proposed | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; native kernels for ordinary-tier built-ins and explicit callback semantics. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
+| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Proposal | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; one kernel call per operation in ordinary code. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
 | `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
 
 The virtual machine and its garbage collector are inherently unsafe code,
@@ -766,3 +766,4 @@ Agreed on 5 December 2026:
    where a glyph's use matches a Lub function exactly, and infix APL is
    available inside delimited `apl[[ ... ]]` expressions
    ([arrays](spec/arrays.md)).
+
