@@ -34,14 +34,15 @@ Multiplication binds tighter than addition and subtraction. Binary
 operators at equal precedence associate left. ASCII whitespace and
 single-line comments are accepted. This subset rejects shadowing.
 
-Source is limited to 65,535 bytes, 64 local slots 64 nested control-flow blocks and 128 nested factor
+Source is limited to 65,535 bytes, 64 local slots, 64 nested control-flow blocks and 128 nested factor
 calls. Invalid input and limit failures write a diagnostic to stderr,
 exit with status 1 and emit zero ELF bytes. An I/O failure exits with
 status 2. A successful program exposes the low byte of its return value
 as its Linux exit status. Checked arithmetic overflow terminates the
-program with status 125, which can coincide with a normal return value.
-Source-located runtime trap reports, structs, calls and self-compilation
-are outside this prototype.
+program with status 125 and writes the operator and its zero-based byte
+offset in the original input to stderr, e.g. `lub0: i32 overflow '+' at byte 47`.
+An ordinary return of 125 leaves stderr empty. Structs, calls and
+self-compilation are outside this prototype.
 
 Run `python3 tests/bootstrap/native.py` on Linux x86-64 with Python 3 and
 GNU binutils. The test rebuilds the seed in two directories, compares its
