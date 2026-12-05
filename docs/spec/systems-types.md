@@ -59,12 +59,18 @@ sanitizer profile traps on it.
 | `x as T` | **Modular, integers only.** Truncates or extends (sign-extending from a signed source, zero-extending from an unsigned one) and reinterprets the bits. Never traps. |
 | `bitcast(T, x)` | **Same-size reinterpretation** of scalars, for example `f32` to `u32`. Never traps. Allowed outside `unsafe` because every bit pattern of the destination types listed here is valid; `bool` is excluded. |
 
-
 ### Integer conversions (resolved)
 
-- `u8(-1)` (checked conversion `T(x)`) traps, both in a constant expression and at run time. The diagnostic names the source location of the conversion.
-- To obtain the bit pattern 255 from -1, use the modular form: `-1 as u8` yields `255`.
-- The same conversion produces the same outcome (success value or trap) and the same diagnostic text whether it is folded at compile time or executed at run time. Constant folding is required to be exact with respect to the run-time rules.
+An explicit conversion's destination does not supply the source operand's
+type. With no other context, a literal operand has the same default type
+as an ordinary expression. Thus `u8(-1)` checks the value `-1` from an
+`i64` expression and fails the conversion; `-1 as u8` reduces it modulo
+256 and yields `255`. Likewise `i8(300)` fails at the conversion,
+`i32(300)` succeeds with `300`, and `300 as i8` yields `44`.
+
+The same operand value and destination produce the same result or checked
+failure under constant evaluation and at run time. See [Traps](#traps)
+for how each failure is reported.
 
 ## Operators
 
@@ -85,29 +91,18 @@ operator must have the same type, except shift counts (below).
 | `a << n`, `a >> n` | shifts; `>>` is arithmetic for signed types and logical for unsigned types | `n` is negative or at least the width of `a` |
 
 `a / b` is not defined on integers, as in Lua, where `/` is float
-division. Truncating division and remainder (C's behaviour) are available
-as `quot(a, b)` and `rem(a, b)`, with the same traps as `//` and `%`. A
-shift count may be any integer type; its value is what is checked.
+division. `quot(a, b)` and `rem(a, b)` are the truncating forms: round
+the quotient towards zero, and give any nonzero remainder the sign of
+the dividend. Both trap on zero divisors and on signed `MIN, -1`. The
+floor remainder `MIN % -1` instead returns zero: it does not require the
+floor quotient to fit. An emitter using an instruction that computes
+quotient and remainder together must handle this floor-remainder case
+without executing a trapping division. Shift counts may be any integer
+type; the value is what is checked.
 
-
-## Checked and wrapping arithmetic (resolved)
-
-For `i32` (and the same rules scaled to other integer widths):
-
-| Expression | Result | Notes |
-| --- | --- | --- |
-| `2147483647 + 1` | trap | checked addition overflows |
-| `2147483647 +% 1` | `-2147483648` | wrapping addition |
-| `-(-2147483648)` | trap | negation of minimum value |
-| `-2147483648 // -1` | trap | floor division overflow |
-| `-7 // 3` | `-3` | floor division (towards -∞) |
-| `-7 % 3` | `2` | floor remainder (sign of divisor) |
-| `-7 // -3` | `2` | floor division |
-| `-7 % -3` | `-1` | floor remainder |
-
-`quot` and `rem` follow truncating (towards zero) division and remainder, with the same traps on zero divisor and on signed minimum value divided or remaindered by -1.
-
-These outcomes are identical whether the expression is evaluated at compile time (constant expression) or at run time. A trap in a constant expression is a compile-time error that names the source location; a trap at run time reports the same location and exits with status 134 (see [Trap reporting](abi-x86-64.md#trap-reporting)).
+Checked overflow, wrapping and signed division are pinned by the
+[reference outcomes](#reference-outcomes). These rules scale to every
+integer width.
 
 ### Floating point
 
@@ -297,15 +292,24 @@ call it from an `unsafe` block.
 A trap stops the program deterministically with a report naming the source
 location and the check that failed.
 
-- On Linux in M1, the report goes to standard error and the process exits
+- On Linux in M1, a trap attempts to report to standard error and exits
   with status 134 (see [Trap reporting](abi-x86-64.md#trap-reporting)).
 - On Eidolon, the platform layer reports the trap as a sandbox failure.
 - In the kernel profile (P11), a trap enters a handler the platform
   supplies.
 
 A trap is not an error value and cannot be caught by systems code. Failures
-that callers are expected to handle are errors (`systems-errors.md`), not
+that callers are expected to handle are errors
+([systems-tier errors](systems-errors.md#recoverable-errors-and-traps)), not
 traps.
+
+If the language requires an expression's value at compile time, a checked
+failure rejects that constant evaluation with the same check and source
+span as the corresponding run-time trap. Opportunistic folding is not a
+required constant evaluation. For ordinary executable code, an emitter
+may lower a provably failing operation to an equivalent trap, but may
+not turn it into a build error, trap on an unexecuted path, or move the
+trap ahead of observable effects that would have occurred first.
 
 ## Example: the M1 program
 
@@ -350,34 +354,48 @@ unions, generics (through staging, P3), SIMD vector types, `i128` and `u128`,
 Allocation is not a language feature: it belongs to the minimal systems
 library, which is specified separately.
 
-
 ## Reference outcomes
 
-Hand-calculated results for the expressions that pin the scalar rules. These are the independent reference for the IR interpreter, fast emitter and optimizing emitter.
+These hand-checked results are the independent reference for the IR
+interpreter, fast emitter and optimizing emitter. In the following rows,
+`min32` is an `i32` binding initialized by
+`-i32(2147483647) - i32(1)`. The type column is the expected type of a
+successful result, not an extra input to the expression.
 
-| Source | Type context | Outcome |
+| Source | Result type | Outcome |
 | --- | --- | --- |
-| `2147483647 + 1` | — | trap |
-| `2147483647 +% 1` | — | `-2147483648` |
-| `-(-2147483648)` | — | trap |
-| `-2147483648 // -1` | — | trap |
-| `-7 // 3` | `i32` | `-3` |
-| `-7 % 3` | `i32` | `2` |
-| `-7 // -3` | `i32` | `2` |
-| `-7 % -3` | `i32` | `-1` |
-| `quot(-7, 3)` | `i32` | `-2` |
-| `rem(-7, 3)` | `i32` | `-1` |
-| `u8(-1)` | — | trap |
-| `-1 as u8` | — | `255` |
-| `i8(300)` | — | trap |
-| `i32(300)` | — | `300` |
-| `300 as i8` | — | `44` |
+| `i32(2147483647) + i32(1)` | `i32` | trap (overflow) |
+| `i32(2147483647) +% i32(1)` | `i32` | `-2147483648` |
+| `-min32` | `i32` | trap (overflow) |
+| `min32 // i32(-1)` | `i32` | trap (overflow) |
+| `min32 % i32(-1)` | `i32` | `0` |
+| `quot(min32, i32(-1))` | `i32` | trap (overflow) |
+| `rem(min32, i32(-1))` | `i32` | trap (overflow) |
+| `i32(-7) // i32(3)` | `i32` | `-3` |
+| `i32(-7) % i32(3)` | `i32` | `2` |
+| `i32(-7) // i32(-3)` | `i32` | `2` |
+| `i32(-7) % i32(-3)` | `i32` | `-1` |
+| `quot(i32(-7), i32(3))` | `i32` | `-2` |
+| `rem(i32(-7), i32(3))` | `i32` | `-1` |
+| `i32(1) // i32(0)` | `i32` | trap (zero divisor) |
+| `i32(1) % i32(0)` | `i32` | trap (zero divisor) |
+| `quot(i32(1), i32(0))` | `i32` | trap (zero divisor) |
+| `rem(i32(1), i32(0))` | `i32` | trap (zero divisor) |
+| `u8(-1)` | `u8` | trap (conversion range) |
+| `-1 as u8` | `u8` | `255` |
+| `i8(300)` | `i8` | trap (conversion range) |
+| `i32(300)` | `i32` | `300` |
+| `300 as i8` | `i8` | `44` |
+| `2147483647 + 1` | `i64` | `2147483648` |
 
-All traps name the source location of the offending operation. Constant expressions and run-time evaluation produce identical outcomes and diagnostics.
+For each failure, the diagnostic names the failing operation, whether it
+is rejected in a required constant context or reached as a run-time
+trap. To check the optimization boundary, the same failing expressions
+behind a branch not taken must not trap and must not reject the build.
 
 ## Decisions to confirm
 
-1. **Overflow traps by default,** with `+%`, `-%` and `*%` for wrapping. *(resolved — see Checked and wrapping arithmetic)*
+1. **Overflow traps by default,** with `+%`, `-%` and `*%` for wrapping. *(resolved; see [reference outcomes](#reference-outcomes))*
 2. **No type-based aliasing rules.**
 3. **Zero-based indexing for views and arrays,** while ordinary-tier tables
    stay one-based. Views are memory offsets, and kernel code depends on
