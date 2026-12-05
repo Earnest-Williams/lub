@@ -1,21 +1,37 @@
-"""Reference model of lub0's documented subset (bootstrap/README.md).
+"""Reference model of the S2 bootstrap subset (docs/spec/bootstrap-subset.md).
 
-A Python parser and interpreter written from the README's description, used
-as a differential oracle for the assembly seed. reference() returns
-("reject", "syntax"|"limit"), ("run", exit_status, stderr_bytes) or
-("loop",) when a program exceeds the step budget.
+A Python parser, type checker and interpreter written from the
+specification, used as a differential oracle for the assembly seed.
+reference() returns ("reject", "syntax"|"limit"), ("run", exit_status,
+stderr_bytes), ("loop",) when a program exceeds the step budget, or
+("deep",) when it recurses deeper than the model follows.
 """
+
 from __future__ import annotations
 
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 
-INT_MIN, INT_MAX = -(2**31), 2**31 - 1
-RESERVED = {
-    "local", "return", "end", "function", "systems", "i32", "if", "else",
-    "elseif", "then", "while", "do", "for", "in", "repeat", "until", "break",
-    "and", "or", "not", "true", "false", "nil", "goto",
-}
-RELOPS = ("<=", ">=", "==", "~=", "<", ">")
+SOURCE_MAX = 1_048_575
+FUNCTIONS_MAX = 4096
+SLOTS_MAX = 128
+BLOCKS_MAX = 64
+DEPTH_MAX = 128
+PARAMS_MAX = 6
+
+I32, I64, BOOL = "i32", "i64", "bool"
+TYPES = (I32, I64, BOOL)
+WIDTH = {I32: 32, I64: 64}
+RESERVED = frozenset(
+    """and break do else elseif end false for function goto if in local nil
+    not or repeat return then true until while continue export type typeof
+    systems static struct unsafe as error try defer errdefer
+    bool i8 i16 i32 i64 u8 u16 u32 u64 isize usize f32 f64
+    quot rem zero size align offset static_assert must bitcast fma view_from
+    sys_read sys_write sys_exit""".split()
+)
+CMPOPS = ("==", "~=", "<=", ">=", "<", ">")
+BLOCK_ENDS = ("end", "else", "elseif")
 
 
 class Reject(Exception):
@@ -25,15 +41,27 @@ class Reject(Exception):
 
 
 class Trap(Exception):
-    def __init__(self, op: str, offset: int) -> None:
-        super().__init__(op)
-        self.op, self.offset = op, offset
+    def __init__(self, check: str, offset: int) -> None:
+        super().__init__(check)
+        self.check, self.offset = check, offset
 
 
-class Ret(Exception):
-    def __init__(self, value: int) -> None:
+class Return(Exception):
+    def __init__(self, value: int | bool | None) -> None:
         super().__init__(value)
         self.value = value
+
+
+class Break(Exception):
+    pass
+
+
+class Deep(Exception):
+    pass
+
+
+def syntax() -> Reject:
+    return Reject("syntax")
 
 
 def is_digit(c: str) -> bool:
@@ -44,26 +72,63 @@ def is_id(c: str) -> bool:
     return c == "_" or c.isascii() and c.isalnum()
 
 
+def fits(value: int, t: str) -> bool:
+    w = WIDTH[t]
+    return -(1 << (w - 1)) <= value < (1 << (w - 1))
+
+
+def wrap(value: int, t: str) -> int:
+    w = WIDTH[t]
+    value &= (1 << w) - 1
+    return value - (1 << w) if value >> (w - 1) else value
+
+
 @dataclass
 class Node:
     kind: str
-    a: object = None
-    b: object = None
-    c: object = None
+    type: str | None = None
+    op: str = ""
     off: int = 0
+    value: int = 0
+    args: list[Node] = field(default_factory=list)
+    name: str = ""
+
+
+@dataclass
+class Stmt:
+    kind: str
+    name: str = ""
+    expr: Node | None = None
+    body: list[Stmt] = field(default_factory=list)
+    arms: list[tuple[Node, list[Stmt]]] = field(default_factory=list)
+    other: list[Stmt] | None = None
+
+
+@dataclass
+class Function:
+    name: str
+    params: list[tuple[str, str]]
+    result: str | None
+    body: list[Stmt] = field(default_factory=list)
 
 
 class Parser:
     def __init__(self, src: bytes) -> None:
-        if len(src) > 65535:
+        if len(src) > SOURCE_MAX:
             raise Reject("limit")
         self.s = src.decode("latin-1")
         self.i = 0
-        self.scopes: list[list[str]] = [[]]
+        self.functions: dict[str, Function] = {}
+        self.scopes: list[list[tuple[str, str, bool]]] = []
         self.depth = 0
         self.blocks = 0
+        self.loops = 0
 
     # Lexical helpers.
+    def at(self, k: int = 0) -> str:
+        j = self.i + k
+        return self.s[j] if j < len(self.s) else ""
+
     def skip(self) -> None:
         s = self.s
         while self.i < len(s):
@@ -77,7 +142,7 @@ class Parser:
                     while k < len(s) and s[k] == "=":
                         k += 1
                     if k < len(s) and s[k] == "[":
-                        raise Reject("syntax")
+                        raise syntax()
                 while j < len(s) and s[j] not in "\n\r":
                     j += 1
                 self.i = j
@@ -90,231 +155,540 @@ class Parser:
         if j < len(self.s) and is_id(self.s[j]) and not is_digit(self.s[j]):
             while j < len(self.s) and is_id(self.s[j]):
                 j += 1
-            return self.s[self.i:j]
+            return self.s[self.i : j]
         return None
 
     def word(self) -> str:
         w = self.peek_word()
         if w is None:
-            raise Reject("syntax")
+            raise syntax()
         self.i += len(w)
         return w
 
-    def expect(self, tok: str) -> None:
+    def name(self) -> str:
+        w = self.word()
+        if w in RESERVED:
+            raise syntax()
+        return w
+
+    def accept(self, tok: str) -> bool:
         self.skip()
         if not self.s.startswith(tok, self.i):
-            raise Reject("syntax")
-        self.i += len(tok)
-        if is_id(tok[0]) and self.i < len(self.s) and is_id(self.s[self.i]):
-            raise Reject("syntax")
+            return False
+        end = self.i + len(tok)
+        if is_id(tok[0]) and end < len(self.s) and is_id(self.s[end]):
+            return False
+        self.i = end
+        return True
 
-    def visible(self) -> list[str]:
-        return [n for sc in self.scopes for n in sc]
+    def expect(self, tok: str) -> None:
+        if not self.accept(tok):
+            raise syntax()
 
-    # Grammar.
-    def chunk(self) -> list[Node]:
-        for tok in ("systems", "function", "main", "(", ")", ":", "i32"):
-            self.expect(tok)
-        body = self.statements(top=True)
-        self.expect("end")
-        self.skip()
-        if self.i != len(self.s):
-            raise Reject("syntax")
-        return body
+    def type_name(self) -> str:
+        w = self.word()
+        if w not in TYPES:
+            raise syntax()
+        return w
 
-    def statements(self, top: bool) -> list[Node]:
-        out: list[Node] = []
+    # Signatures: a skim over the whole chunk before any body is parsed.
+    def prepass(self) -> None:
+        s = self.s
         while True:
-            w = self.word()
-            if w == "return":
-                e = self.expr()
-                out.append(Node("return", e))
-                if top:
-                    return out
-                nxt = self.peek_word()
-                if nxt not in ("end", "else"):
-                    raise Reject("syntax")
+            self.skip()
+            if self.i >= len(s):
+                break
+            if is_id(s[self.i]):
+                j = self.i
+                while j < len(s) and is_id(s[j]):
+                    j += 1
+                word, self.i = s[self.i : j], j
+                if word == "systems":
+                    self.header(register=True)
+            else:
+                self.i += 1
+        if self.functions.get("main") != Function("main", [], I32):
+            raise syntax()
+        self.i = 0
+
+    def header(self, register: bool) -> Function:
+        self.expect("function")
+        name = self.name()
+        if register:
+            if name in self.functions:
+                raise syntax()
+            if len(self.functions) >= FUNCTIONS_MAX:
+                raise Reject("limit")
+        self.expect("(")
+        params: list[tuple[str, str]] = []
+        if not self.accept(")"):
+            while True:
+                if len(params) >= PARAMS_MAX:
+                    raise syntax()
+                pname = self.name()
+                self.expect(":")
+                params.append((pname, self.type_name()))
+                if self.accept(")"):
+                    break
+                self.expect(",")
+        result = self.type_name() if self.accept(":") else None
+        f = Function(name, params, result)
+        if register:
+            self.functions[name] = f
+        return f
+
+    # Scopes.
+    def visible(self) -> list[tuple[str, str, bool]]:
+        return [v for sc in self.scopes for v in sc]
+
+    def bind(self, name: str, t: str, mutable: bool) -> None:
+        if name in self.functions or any(v[0] == name for v in self.visible()):
+            raise syntax()
+        if len(self.visible()) >= SLOTS_MAX:
+            raise Reject("limit")
+        self.scopes[-1].append((name, t, mutable))
+
+    def find(self, name: str) -> tuple[str, str, bool]:
+        for v in self.visible():
+            if v[0] == name:
+                return v
+        raise syntax()
+
+    # Items.
+    def chunk(self) -> dict[str, Function]:
+        self.prepass()
+        while True:
+            self.skip()
+            if self.i >= len(self.s):
+                return self.functions
+            self.expect("systems")
+            f = self.functions[self.header(register=False).name]
+            self.scopes = [[]]
+            for pname, ptype in f.params:
+                self.bind(pname, ptype, mutable=False)
+            f.body = self.statements(f, top=True)
+            if f.result is not None and (not f.body or f.body[-1].kind != "return"):
+                raise syntax()
+            self.expect("end")
+
+    def statements(self, f: Function, top: bool) -> list[Stmt]:
+        out: list[Stmt] = []
+        while True:
+            w = self.peek_word()
+            if w in BLOCK_ENDS or w is None:
                 return out
-            if w in ("end", "else"):
-                if top:
-                    raise Reject("syntax")
-                self.i -= len(w)
+            self.i += len(w)
+            if w == "return":
+                nxt = self.peek_word()
+                if nxt in BLOCK_ENDS:
+                    if f.result is not None:
+                        raise syntax()
+                    out.append(Stmt("return"))
+                else:
+                    if f.result is None:
+                        raise syntax()
+                    out.append(Stmt("return", expr=self.expr(f.result)))
+                self.must_end()
+                return out
+            if w == "break":
+                if self.loops == 0:
+                    raise syntax()
+                out.append(Stmt("break"))
+                self.must_end()
                 return out
             if w == "local":
-                name = self.word()
-                if name in RESERVED or name in self.visible():
-                    raise Reject("syntax")
-                if len(self.visible()) >= 64:
+                name = self.name()
+                if name in self.functions or any(v[0] == name for v in self.visible()):
+                    raise syntax()
+                if len(self.visible()) >= SLOTS_MAX:
                     raise Reject("limit")
-                self.expect(":")
-                self.expect("i32")
+                declared = self.type_name() if self.accept(":") else None
                 self.expect("=")
-                e = self.expr()
-                self.scopes[-1].append(name)
-                out.append(Node("local", name, e))
+                e = self.expr(declared)
+                assert e.type is not None
+                self.scopes[-1].append((name, e.type, True))
+                out.append(Stmt("local", name, e))
             elif w == "if":
-                cond = self.cond()
-                self.expect("then")
-                then = self.block()
+                arms = [(self.expr(BOOL), self.then_block(f, "then"))]
                 other = None
-                if self.word() == "else":
-                    other = self.block()
-                    if self.word() != "end":
-                        raise Reject("syntax")
-                out.append(Node("if", cond, then, other))
+                while True:
+                    k = self.word()
+                    if k == "elseif":
+                        arms.append((self.expr(BOOL), self.then_block(f, "then")))
+                    elif k == "else":
+                        other = self.block(f)
+                        self.expect("end")
+                        break
+                    elif k == "end":
+                        break
+                    else:
+                        raise syntax()
+                out.append(Stmt("if", arms=arms, other=other))
             elif w == "while":
-                cond = self.cond()
-                self.expect("do")
-                body = self.block()
-                if self.word() != "end":
-                    raise Reject("syntax")
-                out.append(Node("while", cond, body))
+                cond = self.expr(BOOL)
+                self.loops += 1
+                body = self.then_block(f, "do")
+                self.loops -= 1
+                self.expect("end")
+                out.append(Stmt("while", expr=cond, body=body))
+            elif w in RESERVED:
+                raise syntax()
+            elif self.accept("("):
+                if w not in self.functions:
+                    raise syntax()
+                out.append(Stmt("call", expr=self.call_args(w, 0)))
             else:
-                if w not in self.visible():
-                    raise Reject("syntax")
+                _, t, mutable = self.find(w)
+                if not mutable:
+                    raise syntax()
                 self.expect("=")
-                out.append(Node("assign", w, self.expr()))
+                out.append(Stmt("assign", w, self.expr(t)))
 
-    def block(self) -> list[Node]:
+    def must_end(self) -> None:
+        if self.peek_word() not in BLOCK_ENDS:
+            raise syntax()
+
+    def then_block(self, f: Function, keyword: str) -> list[Stmt]:
+        self.expect(keyword)
+        return self.block(f)
+
+    def block(self, f: Function) -> list[Stmt]:
         self.blocks += 1
-        if self.blocks > 64:
+        if self.blocks > BLOCKS_MAX:
             raise Reject("limit")
         self.scopes.append([])
-        body = self.statements(top=False)
+        body = self.statements(f, top=False)
         self.scopes.pop()
         self.blocks -= 1
         return body
 
-    def cond(self) -> Node:
-        left = self.expr()
-        self.skip()
-        for op in RELOPS:
-            if self.s.startswith(op, self.i):
-                self.i += len(op)
-                return Node("cmp", op, left, self.expr())
-        raise Reject("syntax")
+    # Expressions. Each level returns a node whose type is known.
+    def expr(self, expected: str | None) -> Node:
+        n = self.p_or(expected)
+        if expected is not None and n.type != expected:
+            raise syntax()
+        return n
 
-    def expr(self) -> Node:
-        left = self.term()
+    def need(self, n: Node, *types: str) -> None:
+        if n.type not in types:
+            raise syntax()
+
+    def logic(self, expected: str | None, word: str, sub: str) -> Node:
+        step = getattr(self, sub)
+        left: Node = step(expected)
+        while self.accept(word):
+            self.need(left, BOOL)
+            right: Node = step(BOOL)
+            self.need(right, BOOL)
+            left = Node(word, BOOL, args=[left, right])
+        return left
+
+    def p_or(self, expected: str | None) -> Node:
+        return self.logic(expected, "or", "p_and")
+
+    def p_and(self, expected: str | None) -> Node:
+        return self.logic(expected, "and", "p_cmp")
+
+    def p_cmp(self, expected: str | None) -> Node:
+        left = self.p_bor(None if expected in (None, BOOL) else expected)
         while True:
             self.skip()
-            if self.i < len(self.s) and self.s[self.i] in "+-":
-                op, off = self.s[self.i], self.i
-                self.i += 1
-                left = Node("bin", op, left, self.term(), off)
-            else:
+            op = next((o for o in CMPOPS if self.s.startswith(o, self.i)), None)
+            if op is None:
                 return left
+            self.i += len(op)
+            if op in ("==", "~="):
+                self.need(left, I32, I64, BOOL)
+            else:
+                self.need(left, I32, I64)
+            right = self.p_bor(left.type)
+            if right.type != left.type:
+                raise syntax()
+            left = Node("cmp", BOOL, op, args=[left, right])
 
-    def term(self) -> Node:
-        left = self.factor()
+    def binary(self, expected: str | None, ops: tuple[str, ...], sub: str) -> Node:
+        step = getattr(self, sub)
+        left: Node = step(expected)
         while True:
             self.skip()
-            if self.i < len(self.s) and self.s[self.i] == "*":
-                off = self.i
-                self.i += 1
-                left = Node("bin", "*", left, self.factor(), off)
-            else:
+            op = next((o for o in ops if self.s.startswith(o, self.i)), None)
+            if op == "~" and self.at(1) == "=":
+                op = None
+            if op is None:
                 return left
+            off = self.i
+            self.i += len(op)
+            self.need(left, I32, I64)
+            shift = op in ("<<", ">>")
+            right: Node = step(None if shift else left.type)
+            if shift:
+                self.need(right, I32, I64)
+            elif right.type != left.type:
+                raise syntax()
+            left = Node("bin", left.type, op, off, args=[left, right])
 
-    def number(self, negative: bool) -> Node:
-        j = self.i
-        while j < len(self.s) and is_digit(self.s[j]):
-            j += 1
-        value = int(self.s[self.i:j])
-        if j < len(self.s) and is_id(self.s[j]):
-            raise Reject("syntax")
-        value = -value if negative else value
-        if not INT_MIN <= value <= INT_MAX:
-            raise Reject("syntax")
-        self.i = j
-        return Node("lit", value)
+    def p_bor(self, expected: str | None) -> Node:
+        return self.binary(expected, ("|",), "p_bxor")
 
-    def factor(self) -> Node:
+    def p_bxor(self, expected: str | None) -> Node:
+        return self.binary(expected, ("~",), "p_band")
+
+    def p_band(self, expected: str | None) -> Node:
+        return self.binary(expected, ("&",), "p_shift")
+
+    def p_shift(self, expected: str | None) -> Node:
+        return self.binary(expected, ("<<", ">>"), "p_add")
+
+    def p_add(self, expected: str | None) -> Node:
+        return self.binary(expected, ("+%", "-%", "+", "-"), "p_mul")
+
+    def p_mul(self, expected: str | None) -> Node:
+        return self.binary(expected, ("*%", "*", "//", "%"), "p_unary")
+
+    def p_unary(self, expected: str | None) -> Node:
         self.depth += 1
-        if self.depth > 128:
+        if self.depth > DEPTH_MAX:
             raise Reject("limit")
         self.skip()
-        c = self.s[self.i] if self.i < len(self.s) else ""
-        if c == "(":
-            self.i += 1
-            node = self.expr()
-            self.expect(")")
-        elif c == "-":
-            off = self.i
+        c, off = self.at(), self.i
+        if c == "-":
             self.i += 1
             self.skip()
-            if self.i < len(self.s) and is_digit(self.s[self.i]):
-                node = self.number(negative=True)
+            if is_digit(self.at()):
+                n = self.literal(expected, negative=True)
             else:
-                node = Node("neg", self.factor(), off=off)
-        elif is_digit(c):
-            node = self.number(negative=False)
+                inner = self.p_unary(expected)
+                self.need(inner, I32, I64)
+                n = Node("neg", inner.type, "-", off, args=[inner])
+        elif c == "~" and self.at(1) != "=":
+            self.i += 1
+            inner = self.p_unary(expected)
+            self.need(inner, I32, I64)
+            n = Node("bnot", inner.type, args=[inner])
+        elif self.accept("not"):
+            inner = self.p_unary(BOOL)
+            self.need(inner, BOOL)
+            n = Node("not", BOOL, args=[inner])
         else:
-            name = self.word()
-            if name not in self.visible():
-                raise Reject("syntax")
-            node = Node("var", name)
+            n = self.primary(expected)
         self.depth -= 1
-        return node
+        return n
+
+    def literal(self, expected: str | None, negative: bool) -> Node:
+        s, j = self.s, self.i
+        if s.startswith(("0x", "0X"), j):
+            k = j + 2
+            while k < len(s) and s[k] in "0123456789abcdefABCDEF":
+                k += 1
+            if k == j + 2:
+                raise syntax()
+            value = int(s[j + 2 : k], 16)
+        else:
+            k = j
+            while k < len(s) and is_digit(s[k]):
+                k += 1
+            value = int(s[j:k])
+        if k < len(s) and (is_id(s[k]) or s[k] == "."):
+            raise syntax()
+        self.i = k
+        if negative:
+            value = -value
+        t = I64 if expected is None else expected
+        if t == BOOL or not fits(value, t):
+            raise syntax()
+        return Node("lit", t, value=value)
+
+    def primary(self, expected: str | None) -> Node:
+        c, off = self.at(), self.i
+        if c == "(":
+            self.i += 1
+            n = self.p_or(expected)
+            self.expect(")")
+            return n
+        if is_digit(c):
+            return self.literal(expected, negative=False)
+        w = self.word()
+        if w in ("true", "false"):
+            return Node("lit", BOOL, value=int(w == "true"))
+        if w in (I32, I64):
+            self.expect("(")
+            inner = self.p_or(None)
+            self.need(inner, I32, I64)
+            self.expect(")")
+            return Node("conv", w, w, off, args=[inner])
+        if w in ("quot", "rem"):
+            self.expect("(")
+            a = self.p_or(expected)
+            self.need(a, I32, I64)
+            self.expect(",")
+            b = self.p_or(a.type)
+            if b.type != a.type:
+                raise syntax()
+            self.expect(")")
+            return Node("bin", a.type, w, off, args=[a, b])
+        if w in RESERVED:
+            raise syntax()
+        if self.accept("("):
+            f = self.functions.get(w)
+            if f is None or f.result is None:
+                raise syntax()
+            return self.call_args(w, 0)
+        _, t, _ = self.find(w)
+        return Node("var", t, name=w)
+
+    def call_args(self, name: str, off: int) -> Node:
+        f = self.functions[name]
+        args: list[Node] = []
+        if not self.accept(")"):
+            while True:
+                if len(args) >= len(f.params):
+                    raise syntax()
+                args.append(self.expr(f.params[len(args)][1]))
+                if self.accept(")"):
+                    break
+                self.expect(",")
+        if len(args) != len(f.params):
+            raise syntax()
+        return Node("call", f.result, name=name, args=args, off=off)
 
 
-def run_block(body: list[Node], env: dict[str, int], budget: list[int]) -> None:
-    for st in body:
-        budget[0] -= 1
-        if budget[0] < 0:
+class Machine:
+    def __init__(self, functions: dict[str, Function], budget: int) -> None:
+        self.functions = functions
+        self.budget = budget
+        self.frames = 0
+
+    def tick(self) -> None:
+        self.budget -= 1
+        if self.budget < 0:
             raise TimeoutError
-        if st.kind == "local" or st.kind == "assign":
-            env[st.a] = ev(st.b, env)
-        elif st.kind == "return":
-            raise Ret(ev(st.a, env))
-        elif st.kind == "if":
-            if ev(st.a, env):
-                run_block(st.b, env, budget)
-            elif st.c is not None:
-                run_block(st.c, env, budget)
-        elif st.kind == "while":
-            while ev(st.a, env):
-                budget[0] -= 1
-                if budget[0] < 0:
-                    raise TimeoutError
-                run_block(st.b, env, budget)
 
+    def call(self, name: str, args: list[int | bool]) -> int | bool | None:
+        f = self.functions[name]
+        self.frames += 1
+        if self.frames > 200:
+            raise Deep
+        env: dict[str, int | bool] = {p[0]: a for p, a in zip(f.params, args)}
+        try:
+            self.block(f.body, env)
+            value: int | bool | None = None
+        except Return as r:
+            value = r.value
+        self.frames -= 1
+        return value
 
-def ev(n: Node, env: dict[str, int]) -> int:
-    if n.kind == "lit":
-        return n.a
-    if n.kind == "var":
-        return env[n.a]
-    if n.kind == "neg":
-        v = -ev(n.a, env)
-        if not INT_MIN <= v <= INT_MAX:
-            raise Trap("-", n.off)
+    def block(self, body: list[Stmt], env: dict[str, int | bool]) -> None:
+        for st in body:
+            self.tick()
+            if st.kind in ("local", "assign"):
+                assert st.expr is not None
+                env[st.name] = self.ev(st.expr, env)
+            elif st.kind == "return":
+                raise Return(None if st.expr is None else self.ev(st.expr, env))
+            elif st.kind == "break":
+                raise Break
+            elif st.kind == "call":
+                assert st.expr is not None
+                self.call(st.expr.name, [self.ev(a, env) for a in st.expr.args])
+            elif st.kind == "if":
+                for cond, arm in st.arms:
+                    if self.ev(cond, env):
+                        self.block(arm, env)
+                        break
+                else:
+                    if st.other is not None:
+                        self.block(st.other, env)
+            elif st.kind == "while":
+                assert st.expr is not None
+                try:
+                    while self.ev(st.expr, env):
+                        self.tick()
+                        self.block(st.body, env)
+                except Break:
+                    pass
+
+    def ev(self, n: Node, env: dict[str, int | bool]) -> int | bool:
+        k = n.kind
+        if k == "lit":
+            return bool(n.value) if n.type == BOOL else n.value
+        if k == "var":
+            return env[n.name]
+        if k == "call":
+            r = self.call(n.name, [self.ev(a, env) for a in n.args])
+            assert r is not None
+            return r
+        if k == "and":
+            return bool(self.ev(n.args[0], env)) and bool(self.ev(n.args[1], env))
+        if k == "or":
+            return bool(self.ev(n.args[0], env)) or bool(self.ev(n.args[1], env))
+        if k == "not":
+            return not self.ev(n.args[0], env)
+        x = int(self.ev(n.args[0], env))
+        t = n.type
+        assert t is not None
+        if k == "neg":
+            return self.check(-x, t, "-", n.off)
+        if k == "bnot":
+            return ~x
+        if k == "conv":
+            if not fits(x, n.op):
+                raise Trap(f"conversion range '{n.op}'", n.off)
+            return x
+        y = int(self.ev(n.args[1], env))
+        if k == "cmp":
+            return {
+                "<": x < y,
+                "<=": x <= y,
+                ">": x > y,
+                ">=": x >= y,
+                "==": x == y,
+                "~=": x != y,
+            }[n.op]
+        return self.binop(n.op, x, y, t, n.off)
+
+    def check(self, v: int, t: str, op: str, off: int) -> int:
+        if not fits(v, t):
+            raise Trap(f"{t} overflow '{op}'", off)
         return v
-    if n.kind == "cmp":
-        x, y = ev(n.b, env), ev(n.c, env)
-        return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y,
-                "==": x == y, "~=": x != y}[n.a]
-    x, y = ev(n.b, env), ev(n.c, env)
-    v = x + y if n.a == "+" else x - y if n.a == "-" else x * y
-    if not INT_MIN <= v <= INT_MAX:
-        raise Trap(n.a, n.off)
-    return v
+
+    def binop(self, op: str, x: int, y: int, t: str, off: int) -> int:
+        if op in ("+", "-", "*"):
+            v = x + y if op == "+" else x - y if op == "-" else x * y
+            return self.check(v, t, op, off)
+        if op in ("+%", "-%", "*%"):
+            v = x + y if op == "+%" else x - y if op == "-%" else x * y
+            return wrap(v, t)
+        if op in ("//", "%", "quot", "rem"):
+            if y == 0:
+                raise Trap(f"zero divisor '{op}'", off)
+            if op == "//":
+                return self.check(x // y, t, op, off)
+            if op == "%":
+                return x % y
+            q = abs(x) // abs(y) * (1 if (x < 0) == (y < 0) else -1)
+            self.check(q, t, op, off)
+            return q if op == "quot" else x - y * q
+        if op in ("<<", ">>"):
+            if not 0 <= y < WIDTH[t]:
+                raise Trap(f"shift count '{op}'", off)
+            return wrap(x << y, t) if op == "<<" else x >> y
+        return {"&": x & y, "|": x | y, "~": x ^ y}[op]
 
 
-def reference(src: bytes, budget: int = 200000):
+def reference(src: bytes, budget: int = 200_000) -> tuple[object, ...]:
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 50_000))
     try:
-        body = Parser(src).chunk()
+        functions = Parser(src).chunk()
     except Reject as r:
         return ("reject", r.kind)
-    except IndexError:
-        return ("reject", "syntax")
-    env: dict[str, int] = {}
+    m = Machine(functions, budget)
     try:
-        run_block(body, env, [budget])
-    except Ret as r:
-        return ("run", r.value & 0xFF, b"")
+        status = m.call("main", [])
     except Trap as t:
-        return ("run", 134, f"lub0: i32 overflow '{t.op}' at byte {t.offset}\n".encode())
+        return ("run", 134, f"lub0: {t.check} at byte {t.offset}\n".encode())
     except TimeoutError:
         return ("loop",)
-    raise AssertionError("program fell off the end")
+    except Deep:
+        return ("deep",)
+    assert isinstance(status, int)
+    return ("run", status & 0xFF, b"")

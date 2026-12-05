@@ -205,7 +205,7 @@ records the recommendation below unless Earnest decides otherwise.
 | [x86-64 ABI](spec/abi-x86-64.md) | P2 (M1) | Draft | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
 | `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; Lub’s evaluator and allocator enforce them; no upstream VM is required. |
 | `bytecode.md` | P5 (M4) | To write | Register-based, versioned and hash-bound (decision 9). |
-| `bootstrap-subset.md` | P2 (M1), tightened before P2a (M2) | To write | The systems-tier Lub subset the assembly seed accepts, the Linux ELF and ABI contract it emits, and the rules checking that the compiler’s sources fit that subset. No VM, ordinary-tier staging, or upstream Luau is required. |
+| [Bootstrap subset](spec/bootstrap-subset.md) | P2 (M1), tightened before P2a (M2) | Draft | The systems-tier Lub subset the assembly seed accepts, the Linux ELF and ABI contract it emits, and the rules checking that the compiler’s sources fit that subset. No VM, ordinary-tier staging, or upstream Luau is required. |
 | [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | See specification | APL-style array and table operations, including delimited APL expressions. The array specification records the semantic decisions and what is still open. |
 | `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
 
@@ -277,10 +277,15 @@ error in every statement form of a fuzzed corpus.
 *Depends on:* P0, decisions 2–4, and the bootstrap-subset, systems-types,
 systems-errors and x86-64 ABI specifications. Full P1 is not a prerequisite.
 
-- The original assembly seed accepts a small systems-tier subset and emits
-  executable x86-64 ELF directly. Keep the existing assembly i32
-  prototype’s scope separate from the M1 struct and ABI gate. A GNU
-  assembler/linker development build is not proof of the C/C++-free path.
+- The original assembly seed accepts the
+  [bootstrap subset](spec/bootstrap-subset.md) and emits executable x86-64
+  ELF directly. It grows in levels: S1 (one `i32` function) and S2
+  (functions, calls, `i64`, `bool`, the integer operators) are
+  implemented; S3 adds static storage, bytes, views, strings and raw I/O,
+  enough to write `lub1` in. The seed never implements structs,
+  pointers, error unions or DWARF; `lub1` does, so the M1 struct and ABI
+  gate is passed by `lub1`, not the seed. A GNU assembler/linker
+  development build is not proof of the C/C++-free path.
 - The production systems compiler is written in systems-tier Lub. It
   lowers to machine code or assembly, never C. The bootstrap slice does
   not rely on ordinary Lua/Luau or an upstream runtime.
@@ -314,11 +319,14 @@ hand-checked systems programs and the System V ABI fixtures pass.
    native Linux compiler, stage 1.
 2. Stage 1 compiles the same sources and declared inputs into a native
    Linux compiler, stage 2.
-3. Compare the stage 1 and stage 2 compiler executables byte for byte.
+3. Stage 2 compiles the same sources into stage 3. Stage 1 was built by
+   the seed's code generator and stage 2 by Lub's own, so their bytes
+   differ; compare the stage 2 and stage 3 compiler executables byte for
+   byte ([bootstrap subset](spec/bootstrap-subset.md#the-fixed-point)).
    Record the exact binaries, digests, host, flags and input manifests.
-   Neither stage uses the ordinary VM, upstream Luau or a C/C++ tool.
+   No stage uses the ordinary VM, upstream Luau or a C/C++ tool.
 
-*Exit:* **M2.** The two compiler executables match. Report diverse
+*Exit:* **M2.** Stages 2 and 3 match. Report diverse
 double-compiling separately: the two builds, compared artifact and the
 second seed's independence must be specified. A rebuild with the same
 seed establishes repeatability, not independent source correspondence.
