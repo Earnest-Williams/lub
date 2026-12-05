@@ -8,10 +8,9 @@ exact. The **syntax is provisional** and may change before P1 freezes the
 grammar. [Decisions to confirm](#decisions-to-confirm) lists the choices
 this draft makes that Earnest has not yet confirmed.
 
-Related specifications, still to be written (see the
-[roadmap's schedule](../roadmap.md#specifications-to-write-before-each-phase)):
-`systems-errors.md` (error unions, `try`, `errdefer`) and `abi-x86-64.md`
-(calling convention and how values are passed).
+Related specifications:
+[systems-errors.md](systems-errors.md) (error unions, `try`, `errdefer`) and
+[abi-x86-64.md](abi-x86-64.md) (calling convention and how values are passed).
 
 ## Principles
 
@@ -236,8 +235,10 @@ end
   memory that has never been written is possible only in `unsafe` code.
 - Parameters are immutable bindings; locals are mutable unless declared
   `local const`.
-- In M1 a function returns at most one value. Multiple return values (a
-  struct returned in registers where the ABI allows it) come later.
+- In M1 a function returns at most one value. That value may be an
+  aggregate (including an error union). When the aggregate is classified
+  MEMORY the caller supplies a hidden pointer; this is still a single
+  return value. Multiple distinct return values come later.
 - A function type is written `fn(u32, u32): u64`. A function value is a
   code pointer and is never null; `?fn(...)` is the nullable form.
 - Systems functions have no closures: they cannot capture locals.
@@ -270,7 +271,7 @@ A trap stops the program deterministically with a report naming the source
 location and the check that failed.
 
 - On Linux in M1, the report goes to standard error and the process exits
-  with a fixed status (to be defined in `abi-x86-64.md`).
+  with status 134 (see [Trap reporting](abi-x86-64.md#trap-reporting)).
 - On Eidolon, the platform layer reports the trap as a sandbox failure.
 - In the kernel profile (P11), a trap enters a handler the platform
   supplies.
