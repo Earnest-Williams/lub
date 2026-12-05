@@ -776,6 +776,33 @@ what forces them. Each says where it lands in Part 2.
   staging, command mode, editions) and a conformance suite for them,
   alongside the Lua and Luau suites.
 
+### Forced by Eidolon's discovery facility
+
+Eidolon's discovery design (`docs/discovery-design.md` in the Eidolon
+repository, approved as its architectural baseline) builds finding by
+association as a public Lub library, with `esk` as an interpreter that
+writes ordinary Lub. Every query `esk` runs is a chunk a person could have
+written, and learning changes which chunk a phrase produces, never what
+Lub means. That design needs the following from Lub. All are general
+language features; none is specific to `esk`.
+
+| Capability | Status | Lands in |
+| --- | --- | --- |
+| A structured syntax representation that tools can build, inspect and verify | Planned: the lossless syntax tree | P1 |
+| **Canonical source serialization:** printing a tree built by a program as formatted, re-parseable Lub, deterministically | New; the lossless tree only re-prints parsed source | P1 (printer), P8 (formatter) |
+| Immutable function revisions, for pinning a chunk's dependencies | Planned: identities and revision hashes (decision 7) | P1 |
+| **Effect classification:** a function's effects (reads under a granted session, storage writes, launches, sends, grant acquisition) part of its type, checked by the compiler through callbacks and dynamic dispatch, and bound to the revision. Discovery uses it to certify read-only query functions | New | Specified in `library-profile.md`; checked from P6 |
+| Runtime work accounting: counted budgets that make a deterministic result independent of the machine | Planned: host budgets (P7) and counted staging budgets (P3) | P6 to P7 |
+| Table cardinality accounting: join and expansion sizes checked before materialising | Specified in [arrays](spec/arrays.md#table-keys-and-materialisation) | P3, P7 |
+| **Opaque comparable values:** values with a stable order and equality whose contents cannot be read or serialized, for references and ordering keys | New | P6 (with capability handles) |
+| **Structured runtime diagnostics:** errors as typed values with stable codes, so a program classifies a failure (permission, invalid argument, exhausted budget, unavailable version) without parsing English | New for runtime errors; compile-time codes are planned in P1 | P6 |
+| Resource lifetime management: cursors, leases and pins released on every exit path | Planned: `defer` and to-be-closed variables (decision 6) | P5 to P6 |
+
+The design also asks that laziness and fusion never change where a
+counted budget truncates a result, which the [arrays
+specification](spec/arrays.md#effects-fusion-and-bounded-output) already
+requires of observations in general.
+
 ## Not planned
 
 - A tracing JIT. A method JIT with type feedback behaves more
