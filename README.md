@@ -1,5 +1,7 @@
 # Lub
 
+<p align="center"><img src="docs/art/lub-chibi.svg" width="240" alt="Lub, a round cream-coloured moon-pebble mascot with big eyes, waving and holding a wrench"></p>
+
 Lub (Lua, Lub) brings Lua and Luau together with a typed systems tier and
 Terra-style compile-time staging.
 

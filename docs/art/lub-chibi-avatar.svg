@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="58 58 364 364" width="364" height="364" role="img" aria-labelledby="title desc">
+  <title id="title">Lub mascot avatar</title>
+  <desc id="desc">The round, cream-coloured Lub mascot on its own: crater freckles, a crescent tuft, big eyes, pink cheeks and a b badge.</desc>
+  <defs>
+    <radialGradient id="skin" cx="42%" cy="36%" r="70%">
+      <stop offset="0" stop-color="#FFF8DF"/>
+      <stop offset="0.7" stop-color="#F6E2A6"/>
+      <stop offset="1" stop-color="#E9CC83"/>
+    </radialGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B2046"/>
+      <stop offset="1" stop-color="#2D2A5C"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#C9D2E3"/>
+      <stop offset="1" stop-color="#9AA6BF"/>
+    </linearGradient>
+    <path id="sparkle" d="M0 -14 C2 -4 4 -2 14 0 C4 2 2 4 0 14 C-2 4 -4 2 -14 0 C-4 -2 -2 -4 0 -14 Z"/>
+  </defs>
+
+
+  <!-- ground shadow and feet -->
+  <g stroke="#3A2F4F" stroke-width="5" fill="#EDD493">
+    <ellipse cx="196" cy="396" rx="30" ry="16"/>
+    <ellipse cx="284" cy="396" rx="30" ry="16"/>
+  </g>
+
+
+  <!-- body -->
+  <circle cx="240" cy="258" r="140" fill="url(#skin)" stroke="#3A2F4F" stroke-width="6"/>
+
+  <!-- crescent tuft -->
+  <path d="M226 121 C214 88 244 64 276 76 C256 82 246 98 250 120 Z"
+        fill="#FFE08A" stroke="#3A2F4F" stroke-width="5" stroke-linejoin="round"/>
+
+  <!-- crater freckles -->
+  <g fill="#E2C67A" stroke="#D4B566" stroke-width="2">
+    <circle cx="166" cy="186" r="15"/>
+    <circle cx="328" cy="200" r="10"/>
+    <circle cx="316" cy="338" r="13"/>
+    <circle cx="150" cy="350" r="8"/>
+  </g>
+  <g fill="#FFF6D8" opacity="0.8">
+    <circle cx="161" cy="181" r="5"/>
+    <circle cx="325" cy="197" r="3"/>
+    <circle cx="312" cy="334" r="4"/>
+  </g>
+
+  <!-- eyes -->
+  <g fill="#2B2340">
+    <ellipse cx="194" cy="262" rx="25" ry="31"/>
+    <ellipse cx="286" cy="262" rx="25" ry="31"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="203" cy="249" r="9.5"/><circle cx="186" cy="276" r="4.5"/>
+    <circle cx="295" cy="249" r="9.5"/><circle cx="278" cy="276" r="4.5"/>
+  </g>
+
+  <!-- cheeks and smile -->
+  <g fill="#FF9EAE" opacity="0.75">
+    <ellipse cx="154" cy="302" rx="21" ry="11"/>
+    <ellipse cx="326" cy="302" rx="21" ry="11"/>
+  </g>
+  <path d="M224 300 Q240 326 256 300 Z" fill="#7A2E43" stroke="#3A2F4F" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M232 311 Q240 318 248 311 Q240 307 232 311 Z" fill="#FF7A8A"/>
+
+  <!-- b badge -->
+  <circle cx="240" cy="358" r="21" fill="#7DD3C8" stroke="#3A2F4F" stroke-width="4"/>
+  <path d="M233 344 L233 371 M233 359 Q233 350 241 350 Q249 350 249 360.5 Q249 371 241 371 Q233 371 233 362"
+        fill="none" stroke="#1B2046" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+</svg>
