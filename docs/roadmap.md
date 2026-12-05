@@ -1,10 +1,10 @@
 # Lub technical roadmap
 
-**Status: proposal, 4 December 2026. Nothing is implemented.** This roadmap
-extends [design.md](design.md). The four milestones there are kept unchanged
-and appear here as checkpoints. Phases are ordered by dependency, not by
-date. Each phase ends with something usable and an exit test that a script
-can check.
+**Status: proposed roadmap, 5 December 2026.** This roadmap extends
+[design.md](design.md). Phases name their dependencies and have a testable
+exit; phase numbers are not a calendar. A prototype is not a milestone
+pass. See the [native bootstrap](#p2-systems-tier-to-machine-code-linux-m1)
+and [front-end](#p1-front-end) sections for the separate development paths.
 
 Lub is meant to be able to run in every execution mode: interpreted, as a
 REPL, compiled ahead of time, JIT-compiled, tiered, transpiled and
@@ -27,7 +27,7 @@ design doc does not yet cover but that these modes and the shell will need.
         ├── ordinary tier ──► bytecode ──► interpreter (always available)
         │                        │            │ type feedback, counters
         │                        │            ▼
-        │                        └──────► Lub IR (+ guards, deopt states)  
+        │                        └──────► Lub IR (+ guards, deopt states)
         │                                     │
         └── systems tier ──────────────► Lub IR (statically typed, no guards)
                                               │
@@ -203,10 +203,10 @@ records the recommendation below unless Earnest decides otherwise.
 | [Systems-tier types](spec/systems-types.md) | P2 (M1) | Draft | Sized integers; overflow traps unless a wrapping operator is used; no type-based aliasing rules; System V layout with explicit `@packed` and `@align`; bounds-checked views; volatile only through MMIO accessors; bitfields later. |
 | [Systems-tier errors](spec/systems-errors.md) | P2 (M1) | Draft | Error unions with `try` and `errdefer` (decision 6). |
 | [x86-64 ABI](spec/abi-x86-64.md) | P2 (M1) | Draft | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
-| `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
-| `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
-| `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
-| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Proposal | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; one kernel call per operation in ordinary code. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
+| `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; Lub’s evaluator and allocator enforce them; no upstream VM is required. |
+| `bytecode.md` | P5 (M4) | To write | Register-based, versioned and hash-bound (decision 9). |
+| `bootstrap-subset.md` | P2 (M1), tightened before P2a (M2) | To write | The systems-tier Lub subset the assembly seed accepts, the Linux ELF and ABI contract it emits, and the rules checking that the compiler’s sources fit that subset. No VM, ordinary-tier staging, or upstream Luau is required. |
+| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | See specification | APL-style array and table operations, including delimited APL expressions. The array specification records the semantic decisions and what is still open. |
 | `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
 
 The virtual machine and its garbage collector are inherently unsafe code,
@@ -225,10 +225,14 @@ The design doc's milestones are marked **[M1]** to **[M4]**.
 
 - Repository layout: `front/`, `ir/`, `back/x64/`, `obj/`, `vm/`, `rt/`,
   `platform/{linux,eidolon}/`, `tests/`, `tools/`, `docs/decisions/`.
-- The seed toolchain pinned by revision and hash: upstream Luau runs the
-  compiler until the fixed point. Tools used for testing (a reference Lua
-  5.1, upstream Luau, binutils for cross-checking disassembly) are pinned
-  too.
+- Pin the original x86-64 seed, its auditable source, and the inputs
+  needed to obtain its executable bytes. Record the Linux host and
+  expected digests. The native bootstrap must work without C/C++ tools,
+  runtimes, prebuilt C/C++ objects or upstream Luau.
+- Pin development and oracle tools separately: upstream Lua 5.1 and Luau
+  for compatibility, an independent C compiler for ABI fixtures, and
+  binutils for disassembly or assembling the development seed. They are
+  not dependencies of the native bootstrap or of a Lub-only image.
 - A test runner with golden tests, expected-failure markers and a
   determinism check: build twice in different directories, in different
   environments and with different `ASLR` layouts, then compare the bytes.
@@ -256,15 +260,30 @@ The design doc's milestones are marked **[M1]** to **[M4]**.
 - Diagnostics: stable error codes, spans, notes and fix suggestions.
 - Function and module identities and revision hashes (decision 7).
 
+A separately hosted prototype under `front/` can explore spans, trivia and
+lexing in Luau. Use it for development and differential checks, not as the
+bootstrap compiler or a build dependency. P2 needs only the independent
+systems-tier subset front end; it does not wait for broad Lua/Luau parsing.
+The production front end is written in Lub. Its eventual shared front end
+and IR do not require the minimal assembly seed to implement that whole
+architecture.
+
 *Exit:* the front end parses the Lua 5.1 and Luau test suites without
 errors, re-prints them byte-for-byte, and recovers from at least one
 error in every statement form of a fuzzed corpus.
 
 ### P2: systems tier to machine code, Linux [M1]
 
-*Depends on:* P1, decisions 2–4, and the systems-types, systems-errors
-and x86-64 ABI specifications.
+*Depends on:* P0, decisions 2–4, and the bootstrap-subset, systems-types,
+systems-errors and x86-64 ABI specifications. Full P1 is not a prerequisite.
 
+- The original assembly seed accepts a small systems-tier subset and emits
+  executable x86-64 ELF directly. Keep the existing assembly i32
+  prototype’s scope separate from the M1 struct and ABI gate. A GNU
+  assembler/linker development build is not proof of the C/C++-free path.
+- The production systems compiler is written in systems-tier Lub. It
+  lowers to machine code or assembly, never C. The bootstrap slice does
+  not rely on ordinary Lua/Luau or an upstream runtime.
 - Lub IR, the verifier and a textual form for tests.
 - Lowering from the systems tier to IR.
 - The fast back end for x86-64: instruction selection, linear-scan
@@ -287,15 +306,33 @@ checked result builds from recorded inputs to a Linux ELF, runs, and two
 builds are byte-identical. `gdb` shows source lines and a backtrace. The
 hand-checked systems programs and the System V ABI fixtures pass.
 
+### P2a: native compiler fixed point [M2]
+
+*Depends on:* P2 and a pinned, independently obtainable seed executable.
+
+1. The x86-64 seed compiles the systems-tier Lub compiler sources into a
+   native Linux compiler, stage 1.
+2. Stage 1 compiles the same sources and declared inputs into a native
+   Linux compiler, stage 2.
+3. Compare the stage 1 and stage 2 compiler executables byte for byte.
+   Record the exact binaries, digests, host, flags and input manifests.
+   Neither stage uses the ordinary VM, upstream Luau or a C/C++ tool.
+
+*Exit:* **M2.** The two compiler executables match. Report diverse
+double-compiling separately: the two builds, compared artifact and the
+second seed's independence must be specified. A rebuild with the same
+seed establishes repeatability, not independent source correspondence.
+
 ### P3: staging and the IR interpreter
 
-*Depends on:* P2 and the staging specification.
+*Depends on:* P2 and the staging specification. Systems-tier evaluation
+can begin then; ordinary macros wait for the Lub VM in P5. Neither is
+a prerequisite of the native fixed point.
 
 - Quotes, escapes and macros as ordinary functions (Terra-style). Hygiene:
   names introduced by a quote do not capture or get captured unless the
   code asks for it.
-- The compile-time evaluator. At first it is the seed (upstream Luau)
-  running ordinary code, with declared inputs, budgets counted in
+- The Lub compile-time evaluator uses declared inputs, budgets counted in
   instructions and bytes, and no clock, entropy or undeclared files.
 - **An interpreter for Lub IR.** This evaluates systems-tier functions at
   compile time (constant sizes, lookup tables, static assertions), and
@@ -313,22 +350,29 @@ specialised for three types; an error inside one specialisation names the
 quote and the instantiation site; compile-time evaluation that exceeds its
 budget fails deterministically.
 
-### P4: Eidolon platform [M2]
+### P4: Eidolon platform [M3]
 
-*Depends on:* P2 (P3 helps but is not required).
+*Depends on:* P2a. Target support may be developed earlier; this milestone
+is a native toolchain handoff, not a bytecode bootstrap.
 
 - Eidolon's native ABI, executable layout and system-call shims as a
   platform layer. The back end does not change.
-- A build recipe that produces a sealed artifact matching the handoff in
-  Eidolon's `docs/lub-design.md`.
+- A build recipe that produces a sealed artifact matching Eidolon's
+  handoff, with a pinned compiler, declared inputs and a scoped build
+  sandbox. An existing shell may launch the native compiler on a
+  transitional image; it does not interpret the compiler source.
 
-*Exit:* **M2.** The M1 program is built for Eidolon and runs through `run`,
-as an Eidolon acceptance test.
+*Exit:* **M3.** The M1 program is built for Eidolon and runs through `run`.
+A native Lub compiler runs inside Eidolon, builds the scalar or AVX2
+component from declared inputs, and hands the exact sealed artifact to an
+independent controller check before promotion. A failed trial preserves
+the confirmed component.
 
-### P5: bytecode, the bootstrap VM and the fixed point [M3]
+### P5: ordinary-tier bytecode and the Lub VM [M4, first part]
 
-*Depends on:* P3, decisions 1, 3, 5, 6 and 9, and the bytecode and
-bootstrap-subset specifications.
+*Depends on:* P1 for ordinary parsing, P2a for the native compiler,
+decisions 1, 3, 5, 6 and 9, and the bytecode specification. P4 is not
+required to start the Linux VM; it supplies the Eidolon target.
 
 - The bytecode format: register-based, versioned and hash-bound, with
   debug information (lines, local names, upvalue names).
@@ -341,18 +385,12 @@ bootstrap-subset specifications.
   - GC version 1: a non-moving, incremental mark-and-sweep with weak
     tables and finalizers;
   - polls as described in decision 3.
-- A library profile just large enough for the compiler's own workload.
-- Packaging: the compiler's bytecode plus the VM become one native
-  executable.
-- Diverse double-compiling: specify the two stages, the binary compared,
-  and the independence of the second seed. A second seed must not share
-  Lub's front end or IR with the production compiler, or a translation
-  error in them would be common to both paths and invisible to the
-  comparison.
+- The ordinary-tier bytecode compiler and VM are built by the native Lub
+  systems compiler. LuaJIT-style FFI can make a declared native call
+  within the host's granted authority.
 
-*Exit:* **M3.** The packaged compiler rebuilds itself to byte-identical
-output. Diverse double-compiling is run and reported separately, with its
-claims stated as design.md requires.
+*Exit:* the Lub-built VM runs ordinary bytecode and passes a declared
+native-call fixture. The remaining M4 conformance gate is in P6.
 
 ### P6: conformance and the full runtime [M4]
 
@@ -375,7 +413,7 @@ apart from listed and justified exclusions (for example, the C API).
 
 ### P7: the shell
 
-*Depends on:* P6. This is the phase that makes Lub Eidolon's shell, and
+*Depends on:* P3, P4 and P6. This phase makes Lub Eidolon's shell, and
 [Part 3](#forced-by-the-shell) describes what it needs.
 
 - An embedding API for hosts: binding services as typed functions, passing
@@ -527,15 +565,21 @@ These can be pulled forward independently.
 - Lua 5.4 (it must justify itself when scheduled, per design.md).
 - Isolates for concurrency in the ordinary tier (Part 3).
 - A moving GC, if measurement asks for it; decision 5 keeps it possible.
-- A native-code compiler: the compiler itself built by the optimizing back
-  end instead of carried as bytecode.
+- Rebuild the already-native systems compiler with the optimizing back end
+  once that back end supports the required subset.
 
 ### Critical paths
 
-- **Eidolon's Lub-only image** (Eidolon acceptance test): P0 → P1 → P2 →
-  P3 → P4 → P5 → P6 → P7, plus the kernel features from P11.
-- **The shell on Lub:** P0 → … → P6 → P7. The JIT (P10) is not on this
-  path; interpreter-only is a supported configuration.
+- **Native bootstrap:** P0 → P2 (M1) → P2a (M2); independent of the VM.
+- **First recoverable Eidolon component:** P2a → P4 (M3). This does not
+  wait for a new shell, the VM or a Lub-only OS build.
+- **The shell on Lub:** P1 and P2a → P5 → P6, plus P3 and P4 → P7.
+  The interpreter-only configuration does not wait for the JIT (P10).
+- **Eidolon's Lub-only image:** the native tools, the required Eidolon
+  platform/runtime and kernel features (P11); the resulting named image
+  boots and passes Eidolon's release gate. Clang remains a separate
+  supported build. See Eidolon's integration contract for promotion and
+  recovery, not just component compilation.
 - **Speed:** P9 → P10. Nothing else waits on it.
 
 ## Part 3: features not yet planned
@@ -733,11 +777,9 @@ what forces them. Each says where it lands in Part 2.
   validation (decision 9).
 - Treating execution modes as dialects (decision 10).
 
-- A Lub → C translator as a planned deliverable. If diverse
-  double-compiling later justifies one, it lives outside the native build,
-  is optional, and its documentation must show how independent it is of
-  the production compiler. A translator that shares Lub's front end and IR
-  would share their translation errors too, so it would prove little.
+- A Lub → C translation path. A diverse-compilation check uses an
+  independently produced seed. Sharing Lub's production front end or IR
+  would make translation errors in them invisible to the comparison.
 
 ## Decisions recorded
 
@@ -765,4 +807,3 @@ Agreed on 5 December 2026:
    where a glyph's use matches a Lub function exactly, and infix APL is
    available inside delimited `apl[[ ... ]]` expressions
    ([arrays](spec/arrays.md)).
-
