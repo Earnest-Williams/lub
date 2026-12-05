@@ -47,7 +47,31 @@ _start:
     mov rdi, rbx
     lea rsi, [rip + kw_local]
     call equal_word
-    jne syntax
+    je .declare
+    lea rsi, [rip + kw_if]
+    call equal_word
+    je conditional
+    lea rsi, [rip + kw_while]
+    call equal_word
+    je loop
+    lea rsi, [rip + kw_end]
+    call equal_word
+    je block_end
+    lea rsi, [rip + kw_else]
+    call equal_word
+    je block_else
+    # Assignment to an existing local.
+    call lookup
+    je syntax
+    inc eax
+    push rax
+    lea rsi, [rip + equals]
+    call expect
+    call expression
+    pop rdx
+    call store_slot
+    jmp .statement
+.declare:
     call skip
     mov rbx, r12
     call identifier
@@ -71,24 +95,22 @@ _start:
     call expect
     call expect
     call expression
-    mov eax, 0x8589             # mov [rbp+disp32], eax
-    call emit2
     inc dword ptr [rip + local_count]
-    mov eax, dword ptr [rip + local_count]
-    neg eax
-    shl eax, 2
-    call emit4
+    mov edx, [rip + local_count]
+    call store_slot
     jmp .statement
 .return:
     call expression
+    lea rsi, [rip + epilogue]
+    mov ecx, epilogue_end - epilogue
+    call emit
+    cmp dword ptr [rip + block_depth], 0
+    jne .statement
     lea rsi, [rip + kw_end]
     call expect
     call skip
     cmp r12, r13
     jne syntax
-    lea rsi, [rip + epilogue]
-    mov ecx, epilogue_end - epilogue
-    call emit
     lea rsi, [rip + image]
     mov rdx, r14
     sub rdx, rsi
@@ -107,6 +129,123 @@ _start:
     jne .write
     xor edi, edi
     jmp exit
+
+# Blocks leave their terminator in eax (0=end, 1=else) and release local slots.
+block_end:
+    xor eax, eax
+    jmp finish_block
+block_else:
+    mov eax, 1
+finish_block:
+    cmp dword ptr [rip + block_depth], 0
+    je syntax
+    ret
+block:
+    inc dword ptr [rip + block_depth]
+    cmp dword ptr [rip + block_depth], 64
+    ja limit
+    mov edx, [rip + local_count]
+    push rdx
+    call .statement
+    pop rdx
+    mov [rip + local_count], edx
+    dec dword ptr [rip + block_depth]
+    ret
+store_slot:
+    mov eax, 0x8589
+    call emit2
+    mov eax, edx
+    neg eax
+    shl eax, 2
+    jmp emit4
+
+conditional:
+    call condition
+    push rax                     # rel32 field for the false branch
+    lea rsi, [rip + kw_then]
+    call expect
+    call block
+    test eax, eax
+    jz .patch_if
+    mov al, 0xe9
+    call emit1
+    mov rdx, r14
+    xor eax, eax
+    call emit4
+    pop rax
+    push rdx
+    call patch_here
+    call block
+    test eax, eax
+    jnz syntax
+.patch_if:
+    pop rax
+    call patch_here
+    jmp .statement
+loop:
+    push r14                     # start of predicate
+    call condition
+    push rax
+    lea rsi, [rip + kw_do]
+    call expect
+    call block
+    test eax, eax
+    jnz syntax
+    pop rdx
+    pop rax
+    sub rax, r14
+    sub eax, 5
+    push rax
+    mov al, 0xe9
+    call emit1
+    pop rax
+    call emit4
+    mov rax, rdx
+    call patch_here
+    jmp .statement
+patch_here:
+    mov rcx, r14
+    sub rcx, rax
+    sub ecx, 4
+    mov [rax], ecx
+    ret
+
+# Emit a signed comparison and return the displacement field of its false jump.
+condition:
+    call expression
+    call skip
+    movzx edx, word ptr [r12]
+    lea rsi, [rip + comparisons]
+.search_op:
+    movzx eax, byte ptr [rsi + 2]
+    test eax, eax
+    jz syntax
+    cmp dl, [rsi]
+    jne .next_op
+    cmp byte ptr [rsi + 1], 0
+    je .single_op
+    cmp dh, [rsi + 1]
+    jne .next_op
+    inc r12
+.single_op:
+    inc r12
+    push rax
+    mov al, 0x50
+    call emit1
+    call expression
+    lea rsi, [rip + compare_code]
+    mov ecx, compare_end - compare_code
+    call emit
+    pop rax
+    call emit1
+    mov rdx, r14
+    xor eax, eax
+    call emit4
+    mov rax, rdx
+    ret
+.next_op:
+    add rsi, 3
+    jmp .search_op
 
 # Skip ASCII whitespace and line comments. The zero sentinel is outside the input.
 skip:
@@ -435,6 +574,20 @@ close_paren: .asciz ")"
 kw_return: .asciz "return"
 kw_local: .asciz "local"
 kw_end: .asciz "end"
+kw_if: .asciz "if"
+kw_else: .asciz "else"
+kw_then: .asciz "then"
+kw_while: .asciz "while"
+kw_do: .asciz "do"
+equals: .asciz "="
+comparisons:
+.byte '<','=',0x8f, '>','=',0x8c, '=','=',0x85, '~','=',0x84
+.byte '<',0,0x8d, '>',0,0x8e, 0,0,0
+compare_code:
+    pop rcx
+    cmp ecx, eax
+    .byte 0x0f
+compare_end:
 reserved: .asciz "local","return","end","function","systems","i32","if","else","elseif","then","while","do","for","in","repeat","until","break","and","or","not","true","false","nil","goto"
 .byte 0
 prologue: .byte 0x48,0x89,0xe5,0x48,0x81,0xec,0,1,0,0
@@ -481,4 +634,5 @@ source_end: .skip 2
 names: .skip 512
 local_count: .skip 4
 depth: .skip 4
+block_depth: .skip 4
 .section .note.GNU-stack,"",@progbits
