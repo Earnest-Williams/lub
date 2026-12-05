@@ -1,11 +1,3 @@
 # Lub art
 
-Original artwork for the project, under the repository's MIT licence.
-
-- `lub-chibi.svg`: the mascot, a moon-pebble creature (Lua means moon)
-  with crater freckles, a crescent tuft and a "b" badge, waving and
-  holding a wrench for the systems tier.
-- `lub-chibi-avatar.svg`: the same character alone on a transparent
-  background, legible down to small icon sizes.
-
-Both are hand-written SVG with no external fonts or images.
+`bootstrap.webp` depicts Bootstrap, Lub’s Forge-Imp mascot, with a transparent background. Its furnace holds a glowing coal, and it carries a hammer and the plans to build itself.
