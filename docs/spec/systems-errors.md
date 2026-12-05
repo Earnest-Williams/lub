@@ -136,10 +136,10 @@ An output buffer that is one slot too small and an out-of-bounds write are diffe
 
 | Event | What the caller receives | Writes visible | Platform report |
 | --- | --- | --- | --- |
-| Buffer one slot too small (e.g. `write` into a view of length *n* when *n+1* bytes are required) | error value (e.g. `IoError.ShortBuffer` or equivalent) | none of the attempted write | none (ordinary error return) |
+| Buffer one slot too small (e.g. `write` into a view of length *n* when *n+1* bytes are required) | a dedicated short-buffer error | none of the attempted write | none (ordinary error return) |
 | Out-of-bounds index or pointer dereference | trap | none | trap diagnostic to stderr, exit 134 (Linux) or sandbox failure (Eidolon) |
 
-A recoverable error never performs a partial write. A trap never returns to the caller and never runs `defer`/`errdefer`. The platform is required only to surface the trap report; it is not required to distinguish trap causes beyond the diagnostic text.
+A recoverable error never performs a partial write; this is a language guarantee, not a quality-of-implementation choice. An emitter must not perform any write that would be part of the failed operation before checking that the operation can complete. A trap never returns to the caller and never runs `defer`/`errdefer`. The platform is required only to surface the trap report; it is not required to distinguish trap causes beyond the diagnostic text.
 
 ## Not in M1
 
