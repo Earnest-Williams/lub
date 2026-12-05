@@ -1,0 +1,34 @@
+name: Foundations
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  numeric-oracle:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 tools/check.py
+        env:
+          CC: ${{ matrix.cc }}
+  source-spans:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - run: lua5.4 tests/front/source.luau
+      - run: lua5.4 tests/front/trivia.luau
+      - run: lua5.4 tests/front/lexer.luau
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: luau-lang/luau
+          ref: 77642988c2a949b16568bb83ded1adc76906cc06
+          path: .seed/luau
+          persist-credentials: false
+      - run: cmake -S .seed/luau -B .seed/build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+      - run: cmake --build .seed/build --target Luau.Repl.CLI --parallel 4
+      - run: .seed/build/luau tests/front/source.luau
+      - run: .seed/build/luau tests/front/trivia.luau
+      - run: .seed/build/luau tests/front/lexer.luau

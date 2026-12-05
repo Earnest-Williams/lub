@@ -1,0 +1,39 @@
+local Source, scan
+if _VERSION == "Luau" then
+    Source = require("../../front/source")
+    scan = require("../../front/trivia")
+else
+    Source = dofile("front/source.luau")
+    scan = dofile("front/trivia.luau")
+end
+
+local function check(bytes, expected, remaining)
+    local source, cursor = Source.new(bytes), 0
+    for _, entry in ipairs(expected) do
+        local token = assert(scan(source, cursor))
+        assert(token.first == cursor and token.limit > cursor)
+        assert(token.kind == entry[1] and token.diagnostic == entry[3])
+        assert(source:slice(cursor, token.limit) == entry[2])
+        cursor = token.limit
+    end
+    assert(scan(source, cursor) == nil)
+    assert(source:slice(cursor, #bytes) == remaining)
+end
+
+check("", {}, "")
+check("-x", {}, "-x")
+check(" \t--hello\r\nname", {
+    {"whitespace", " \t"}, {"line_comment", "--hello"}, {"whitespace", "\r\n"},
+}, "name")
+check("--[=broken\n", {{"line_comment", "--[=broken"}, {"whitespace", "\n"}}, "")
+check("--[[]]--tail", {{"long_comment", "--[[]]"}, {"line_comment", "--tail"}}, "")
+check("--[==[a]=]b\0\nc]==]x", {{"long_comment", "--[==[a]=]b\0\nc]==]"}}, "x")
+check("--[=[unfinished]]", {{"long_comment", "--[=[unfinished]]", "unterminated_long_comment"}}, "")
+local whitespace = string.char(9, 10, 11, 12, 13, 32)
+check(whitespace .. "x", {{"whitespace", whitespace}}, "x")
+for level = 0, 64 do
+    local equals = string.rep("=", level)
+    local comment = "--[" .. equals .. "[body]" .. equals .. "]"
+    check(comment .. "x", {{"long_comment", comment}}, "x")
+end
+print("trivia spans and long-comment diagnostics passed")
