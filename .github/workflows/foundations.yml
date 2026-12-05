@@ -39,3 +39,4 @@ jobs:
       - run: .seed/build/luau tests/front/source.luau
       - run: .seed/build/luau tests/front/trivia.luau
       - run: .seed/build/luau tests/front/lexer.luau
+      - run: python3 tests/front/differential.py .seed/build/luau

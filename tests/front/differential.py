@@ -1,0 +1,209 @@
+"""Differential test of front/lexer.luau and front/source.luau.
+
+Generates inputs, runs the Luau modules over all of them in one script, and
+compares every token and every line/column position with an independent
+Python model. usage: differential.py LUAU [SEED] [COUNT]
+"""
+from __future__ import annotations
+
+import random
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+KEYWORDS = set("and break do else elseif end false for function if in local nil not or "
+               "repeat return then true until while".split())
+COMPOUND = ("... //= ..= .. == ~= <= >= // :: << >> += -= *= /= %= ^= ->").split()
+SYMBOLS = set("+-*/%^#=<>;:,().{}[]&|~?@")
+VALID_NUMBER = re.compile(rb"""(?x)
+    (\d+\.?\d*|\.\d+)([eE][+-]?\d+)?
+  | 0[xX](([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?)
+  | 0[bB][01]+""")
+
+
+def long_level(s: bytes, i: int):
+    """Level of a long bracket whose first '[' is at i, or None."""
+    j = i + 1
+    while j < len(s) and s[j] == 61:
+        j += 1
+    return (j - i - 1, j) if j < len(s) and s[j] == 91 else (None, j)
+
+
+def number_end(s: bytes, i: int):
+    expo = b"pP" if s[i:i + 2].lower() == b"0x" else b"eE"
+    j = i
+    while j < len(s):
+        if s[j] in expo and j + 1 < len(s) and s[j + 1] in b"+-":
+            j += 2
+        elif s[j] == 95 or s[j] == 46 or chr(s[j]).isascii() and chr(s[j]).isalnum():
+            j += 1
+        else:
+            break
+    text = s[i:j].replace(b"_", b"")
+    return j, None if VALID_NUMBER.fullmatch(text) else "malformed_number"
+WS = set(b" \t\n\v\f\r")
+
+
+def ident_start(b: int) -> bool:
+    return b == 95 or 65 <= b <= 90 or 97 <= b <= 122
+
+
+def ident(b: int) -> bool:
+    return ident_start(b) or 48 <= b <= 57
+
+
+def tokens(s: bytes):
+    out, i, n = [], 0, len(s)
+    while i < n:
+        b = s[i]
+        if b in WS:
+            j = i
+            while j < n and s[j] in WS:
+                j += 1
+            out.append(("whitespace", i, j, None))
+        elif s.startswith(b"--", i):
+            k = i + 2
+            if k < n and s[k] == 91:
+                m = k + 1
+                while m < n and s[m] == 61:
+                    m += 1
+                if m < n and s[m] == 91:
+                    close = b"]" + b"=" * (m - k - 1) + b"]"
+                    e = s.find(close, m + 1)
+                    out.append(("long_comment", i, n if e < 0 else e + len(close),
+                                "unterminated_long_comment" if e < 0 else None))
+                    i = out[-1][2]
+                    continue
+            j = k
+            while j < n and s[j] not in (10, 13):
+                j += 1
+            out.append(("line_comment", i, j, None))
+        elif ident_start(b):
+            j = i
+            while j < n and ident(s[j]):
+                j += 1
+            out.append(("keyword" if s[i:j].decode() in KEYWORDS else "identifier", i, j, None))
+        elif 48 <= b <= 57 or b == 46 and i + 1 < n and 48 <= s[i + 1] <= 57:
+            j, diag = number_end(s, i)
+            out.append(("number", i, j, diag))
+        elif b == 91 and long_level(s, i)[0] is not None:
+            level, second = long_level(s, i)
+            close = b"]" + b"=" * level + b"]"
+            e = s.find(close, second + 1)
+            out.append(("long_string", i, n if e < 0 else e + len(close),
+                        "unterminated_long_string" if e < 0 else None))
+        elif b in (34, 39):
+            j, diag = i + 1, "unterminated_string"
+            while j < n:
+                c = s[j]
+                if c == b:
+                    j, diag = j + 1, None
+                    break
+                if c in (10, 13):
+                    break
+                if c == 92:
+                    pair = s[j + 1:j + 3]
+                    j = min(j + 2, n)
+                    if pair in (b"\r\n", b"\n\r"):
+                        j += 1
+                    elif pair[:1] == b"z":
+                        while j < n and s[j] in WS:
+                            j += 1
+                else:
+                    j += 1
+            out.append(("string", i, j, diag))
+        else:
+            width = 1
+            for size in (3, 2):
+                if len(s[i:i + size]) == size and s[i:i + size].decode("latin-1") in COMPOUND:
+                    width = size
+                    break
+            if b == 91 and width == 1 and i + 1 < n and s[i + 1] == 61:
+                out.append(("symbol", i, i + 1, "invalid_long_bracket"))
+            else:
+                kind = "symbol" if width > 1 or chr(b) in SYMBOLS else "unrecognized"
+                out.append((kind, i, i + width, None if kind == "symbol" else "unrecognized_byte"))
+        i = out[-1][2]
+    out.append(("eof", n, n, None))
+    return out
+
+
+def positions(s: bytes):
+    starts, i = [0], 0
+    while i < len(s):
+        c = s[i]
+        i += 1
+        if c in (10, 13):
+            if i < len(s) and s[i] in (10, 13) and s[i] != c:
+                i += 1
+            starts.append(i)
+    res = []
+    for off in range(len(s) + 1):
+        line = max(k for k, st in enumerate(starts) if st <= off)
+        res.append((line + 1, off - starts[line] + 1))
+    return res
+
+
+PIECES = [b"[[", b"[==[", b"[=", b"0x", b"0b", b"1e", b"e+", b"p-", b".5", b"_", b"1_0",
+          b"\\z", b"//", b"//=", b"::", b"<<", b">>", b"&", b"|", b"?", b"@", b"->", b"..=",
+          b"+=", b"3.25", b"0x1.8p3", b"`",
+          b"--", b"--[[", b"]]", b"--[==[", b"]==]", b"[", b"=", b"]", b"'", b'"', b"\\", b"\r\n",
+          b"\n\r", b"\n", b"\r", b" ", b"\t", b"...", b"..", b".", b"~=", b"~", b"<=", b"==",
+          b"local", b"x_1", b"end", b"42", b"\x00", b"\xff", b"\\\r\n", b"\\\n\r", b"\\\"",
+          b"--[=", b"--[==x", b"]=]", b"a", b"_", b"9z"]
+
+
+def gen(rng: random.Random) -> bytes:
+    if rng.random() < 0.3:
+        return bytes(rng.randrange(256) for _ in range(rng.randint(0, 40)))
+    return b"".join(rng.choice(PIECES) for _ in range(rng.randint(0, 25)))
+
+
+def luau_literal(b: bytes) -> str:
+    return '"' + "".join(f"\\{c}" for c in b) + '"'
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main() -> None:
+    root, luau = ROOT, sys.argv[1]
+    seed = int(sys.argv[2]) if len(sys.argv) > 2 else 20261205
+    count = int(sys.argv[3]) if len(sys.argv) > 3 else 3000
+    rng = random.Random(seed)
+    cases = [gen(rng) for _ in range(count)]
+    script = root / "tests" / "front" / f".differential_{seed}.luau"
+    lines = ['local Source = require("../../front/source")', 'local tokens = require("../../front/lexer")',
+             "local cases = {"]
+    lines += [f"  {luau_literal(c)}," for c in cases]
+    lines += ["}", "for i, bytes in cases do", "  local s = Source.new(bytes)", "  local nt = tokens(s)",
+              "  local out = {}", "  while true do", "    local t = nt()", "    if not t then break end",
+              "    out[#out+1] = t.kind .. ':' .. t.first .. ':' .. t.limit .. ':' .. tostring(t.diagnostic)",
+              "  end", "  local pos = {}", "  for off = 0, #bytes do",
+              "    local l, c = s:position(off)", "    pos[#pos+1] = l .. ',' .. c", "  end",
+              "  print(i .. '|' .. table.concat(out, ' ') .. '|' .. table.concat(pos, ' '))", "end"]
+    script.write_text("\n".join(lines))
+    try:
+        run = subprocess.run([luau, str(script)], capture_output=True, text=True, timeout=600)
+    finally:
+        script.unlink()
+    got = run.stdout.splitlines()
+    assert len(got) == count, (run.returncode, run.stderr[-2000:])
+    bad = 0
+    for i, (case, line) in enumerate(zip(cases, got), 1):
+        _, toks, pos = line.split("|")
+        want_toks = " ".join(f"{k}:{a}:{b}:{d if d else 'nil'}" for k, a, b, d in tokens(case))
+        want_pos = " ".join(f"{l},{c}" for l, c in positions(case))
+        if toks != want_toks or pos != want_pos:
+            bad += 1
+            if bad <= 5:
+                print(f"MISMATCH case {i}: {case!r}\n  luau tokens {toks}\n  want tokens {want_toks}"
+                      f"\n  luau pos {pos}\n  want pos {want_pos}")
+    if bad:
+        raise SystemExit(f"seed={seed}: {bad} of {count} inputs differ from the model")
+    print(f"lexer and positions match the model on {count} inputs (seed {seed})")
+
+
+if __name__ == "__main__":
+    main()
