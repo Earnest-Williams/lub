@@ -25,13 +25,16 @@ echo "$?"  # 42
 
 A chunk contains one parameterless `systems function main(): i32`.
 Declare locals with `local name: i32 = expression`, then return an
-expression. Expressions support signed decimal i32 literals, references
+expression. Locals can be reassigned. Nested `if ... then ... [else ...] end`
+and `while ... do ... end` accept signed i32 comparisons (`==`, `~=`,
+`<`, `<=`, `>`, `>=`). Branch and loop bodies have lexical scope and
+can return early. A final top-level return is required. Expressions support signed decimal i32 literals, references
 to earlier locals, parentheses, unary negation and binary `+`, `-`, `*`.
 Multiplication binds tighter than addition and subtraction. Binary
 operators at equal precedence associate left. ASCII whitespace and
 single-line comments are accepted. This subset rejects shadowing.
 
-Source is limited to 65,535 bytes, 64 local slots and 128 nested factor
+Source is limited to 65,535 bytes, 64 local slots 64 nested control-flow blocks and 128 nested factor
 calls. Invalid input and limit failures write a diagnostic to stderr,
 exit with status 1 and emit zero ELF bytes. An I/O failure exits with
 status 2. A successful program exposes the low byte of its return value
