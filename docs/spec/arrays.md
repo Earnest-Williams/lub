@@ -1,9 +1,9 @@
 # Arrays and tables
 
-**Status: draft, 5 December 2026. Nothing is implemented.** The direction
-is agreed (see [Decisions recorded](#decisions-recorded)); the details below
-are a first draft. Function names and the exact glyph list may change before
-the ordinary-tier half is frozen (P7).
+**Status: proposal, 5 December 2026. Nothing is implemented.** The three
+[decisions recorded](#decisions-recorded) are agreed; everything else here
+is proposed and may change. Function names and the exact glyph list will be
+settled before the ordinary-tier half is frozen (P7).
 
 ## Purpose
 
