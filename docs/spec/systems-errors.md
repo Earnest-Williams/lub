@@ -68,7 +68,7 @@ systems function read(f: *File, buf: []u8): !IoError ( usize )
   return n
 end
 
-systems function main(): !IoError ( i32 )
+systems function process_config(): !IoError ( i32 )
   local f = try open("config")
   defer f:close()
   -- ...
@@ -137,9 +137,9 @@ An output buffer that is one slot too small and an out-of-bounds write are diffe
 | Event | What the caller receives | Writes visible | Platform report |
 | --- | --- | --- | --- |
 | Buffer one slot too small (e.g. `write` into a view of length *n* when *n+1* bytes are required) | a dedicated short-buffer error | none of the attempted write | none (ordinary error return) |
-| Out-of-bounds index or pointer dereference | trap | none | trap diagnostic to stderr, exit 134 (Linux) or sandbox failure (Eidolon) |
+| Out-of-bounds view index or checked null dereference | trap | the failing checked store writes nothing; earlier completed writes remain visible | trap diagnostic to stderr, exit 134 (Linux) or sandbox failure (Eidolon) |
 
-A recoverable error never performs a partial write; this is a language guarantee, not a quality-of-implementation choice. An emitter must not perform any write that would be part of the failed operation before checking that the operation can complete. A trap never returns to the caller and never runs `defer`/`errdefer`. The platform is required only to surface the trap report; it is not required to distinguish trap causes beyond the diagnostic text.
+The no-write guarantee applies to operations that explicitly promise it, such as a bounded buffer fill on insufficient capacity. Such an operation must preflight capacity before writing. Its API defines how a shortage is reported (the bitmap `where` kernel returns the required count). Returning or propagating an error does not roll back earlier stores, completed calls or external I/O. APIs permitting partial I/O specify how callers learn the amount completed. A trap never returns to the caller and never runs `defer`/`errdefer`. The platform is required only to surface the trap report; it is not required to distinguish trap causes beyond the diagnostic text.
 
 ## Not in M1
 

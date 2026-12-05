@@ -369,8 +369,9 @@ Hand-calculated results for the expressions that pin the scalar rules. These are
 | `rem(-7, 3)` | `i32` | `-1` |
 | `u8(-1)` | — | trap |
 | `-1 as u8` | — | `255` |
-| `i32(300)` | — | trap |
-| `300 as i8` | — | `44`
+| `i8(300)` | — | trap |
+| `i32(300)` | — | `300` |
+| `300 as i8` | — | `44` |
 
 All traps name the source location of the offending operation. Constant expressions and run-time evaluation produce identical outcomes and diagnostics.
 
