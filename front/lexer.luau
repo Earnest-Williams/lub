@@ -1,0 +1,85 @@
+-- Common lexical subset. Offsets in emitted tokens are zero-based, half-open.
+local trivia
+if _VERSION == "Luau" then
+    trivia = require("./trivia")
+else
+    trivia = dofile("front/trivia.luau")
+end
+
+local keywords = {}
+for word in string.gmatch("and break do else elseif end false for function if in local nil not or repeat return then true until while", "%S+") do
+    keywords[word] = true
+end
+local compound = {["..."]=true, [".."]=true, ["=="]=true, ["~="]=true, ["<="]=true, [">="]=true}
+local symbols = "+-*/%^#=<>;:,().{}[]"
+
+local function quoted(bytes, first)
+    local quote = string.byte(bytes, first + 1)
+    local cursor = first + 1
+    while cursor < #bytes do
+        local byte = string.byte(bytes, cursor + 1)
+        if byte == quote then
+            return cursor + 1
+        elseif byte == 10 or byte == 13 then
+            break
+        elseif byte == 92 then
+            local escaped, following = string.byte(bytes, cursor + 2, cursor + 3)
+            cursor = math.min(cursor + 2, #bytes)
+            if (escaped == 13 and following == 10) or (escaped == 10 and following == 13) then
+                cursor = cursor + 1
+            end
+        else
+            cursor = cursor + 1
+        end
+    end
+    return cursor, "unterminated_string"
+end
+
+local function scan(source, first)
+    local bytes = source.bytes
+    if first == #bytes then
+        return {kind = "eof", first = first, limit = first}
+    end
+    local skipped = trivia(source, first)
+    if skipped then return skipped end
+
+    local start = first + 1
+    local char = string.sub(bytes, start, start)
+    local kind, limit, diagnostic
+    local _
+    if string.find(char, "[A-Za-z_]") then
+        _, limit = string.find(bytes, "[A-Za-z_][A-Za-z_0-9]*", start)
+        kind = keywords[string.sub(bytes, start, limit)] and "keyword" or "identifier"
+    elseif string.find(char, "[0-9]") then
+        _, limit = string.find(bytes, "[0-9]+", start)
+        kind = "decimal_digits"
+    elseif char == "'" or char == '"' then
+        kind = "string"
+        limit, diagnostic = quoted(bytes, first)
+    else
+        local width = 1
+        for size = 3, 2, -1 do
+            if first + size <= #bytes and compound[string.sub(bytes, start, first + size)] then
+                width = size
+                break
+            end
+        end
+        limit = first + width
+        if width > 1 or string.find(symbols, char, 1, true) then
+            kind = "symbol"
+        else
+            kind, diagnostic = "unrecognized", "unrecognized_byte"
+        end
+    end
+    return {kind = kind, first = first, limit = limit, diagnostic = diagnostic}
+end
+
+return function(source)
+    local cursor = 0
+    return function()
+        if cursor > #source.bytes then return nil end
+        local token = scan(source, cursor)
+        cursor = token.kind == "eof" and cursor + 1 or token.limit
+        return token
+    end
+end
