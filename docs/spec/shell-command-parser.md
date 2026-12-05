@@ -38,18 +38,35 @@ operation runs during parsing or lowering.
 ## Words, quoting, and deferred expressions
 
 - Unquoted whitespace separates words. A bare word is literal. Single
-  quotes are fully literal. Double quotes accept Lua escapes (for example
-  `\n`, `\"`, `\\`, and decimal escapes) without interpolation.
+  quotes are fully literal. Double quotes accept exactly the escapes of
+  Lua 5.4 and Luau, without interpolation:
+  - `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\"` and `\'`;
+  - a backslash before a newline (LF, CR, CR LF or LF CR), which keeps one
+    newline;
+  - `\z`, which skips the whitespace and newlines that follow it;
+  - `\xXX` with exactly two hexadecimal digits;
+  - `\ddd` with one to three decimal digits and a value of at most 255;
+  - `\u{X...}`, the UTF-8 encoding of a Unicode scalar value (at most
+    `10FFFF`, not a surrogate).
+
+  Any other backslash sequence in double quotes is an `invalid-escape`
+  diagnostic spanning the sequence.
 - Adjacent pieces with no separator join into one literal word:
   `a'b c'd` becomes `ab cd`. Retain quoting information until option
   recognition is finished. A backslash outside a quoted literal does not
   add a POSIX escape rule.
-- An entire unquoted argument of the form `(expr)` is a deferred expression.
-  Use Lub expression syntax, including its rules for nested delimiters
-  and strings, so spaces and pipes inside it do not split the command.
-  An entire unquoted `$name` lowers to the same node as `(name)` when
-  `name` is a Lub identifier. The parser validates expression syntax but
-  does not resolve names or evaluate expressions.
+- An unquoted `(` at the start of a word always begins a deferred
+  expression, which runs to its matching `)` under Lub expression syntax,
+  including its rules for nested delimiters and strings, so spaces and
+  pipes inside it do not split the command. The expression must be the
+  whole word: if anything other than whitespace, `|` or the end of the
+  line follows the closing `)`, that is an `invalid-expression`
+  diagnostic spanning the whole word. A `(` anywhere else in a word is
+  literal data, so `a(b c)` is the two words `a(b` and `c)`.
+- An entire unquoted `$name` lowers to the same node as `(name)` when
+  `name` is a Lub identifier (not a keyword). Any other word containing
+  `$`, such as `$1`, `$end` or `$name.x`, is literal. The parser validates
+  expression syntax but does not resolve names or evaluate expressions.
 - Neither form performs interpolation inside a literal. `x$name`, `*`,
   and `~` are ordinary literal data. Globbing is explicit, for example
   `(glob "*.lub")`.
@@ -66,9 +83,15 @@ operation runs during parsing or lowering.
   The next word is consumed as a value even if it starts with a dash, but
   bare `--` and a stage separator cannot be consumed as values.
 - `-abc` is a bundle of declared single-letter aliases. A valued alias must
-  be last in the bundle and consumes the next word. Repeatable options
+  be last in the bundle and consumes the next word; a valued alias
+  anywhere else is a `valued-alias-not-last` diagnostic. An undeclared
+  letter is an `undeclared-option` diagnostic. Repeatable options
   accumulate values in source order; a repeated non-repeatable option is
   a `duplicate-option` diagnostic.
+- An explicit `=value` is allowed only after a long `--name` that takes a
+  value. On a boolean option, on a `--no-name` negation, or on a short
+  bundle, it is an `unexpected-option-value` diagnostic; a boolean is set
+  with `--name` or `--no-name`, never `--name=true`.
 - Bare `--` ends option recognition for that stage, even after a positional.
   Before that marker, a bare option after the first positional is an
   `option-after-positional` diagnostic. An undeclared option in the option
@@ -120,6 +143,11 @@ end
 | `ls $p` | `Call(ls, {}, [Expr(p, path)])`; a value of `"-l"` prepares as one path |
 | `ls /tmp -l` | `option-after-positional` on `-l` |
 | `ls -x /tmp` | `undeclared-option` on `-x` |
+| `ls --long=yes /tmp` | `unexpected-option-value` on `--long=yes`; a boolean takes no value |
+| `ls a(b c)` | `Call(ls, {}, [Path("a(b"), Path("c)")])`; `(` starts an expression only at the start of a word |
+| `ls (p)x` | `invalid-expression` on `(p)x`; an expression must be the whole word |
+| `ls "\q"` | `invalid-escape` on `\q` |
+| `ls $1` | `Call(ls, {}, [Path("$1")])`; `1` is not an identifier |
 
 ## Pipelines
 
@@ -163,11 +191,12 @@ report the first diagnostic and stop.
 | `empty-command` | missing stage position |
 | `unknown-command` | command word |
 | `undeclared-option`, `duplicate-option`, `option-after-positional` | option word |
-| `missing-option-value` | option word |
+| `missing-option-value`, `unexpected-option-value`, `valued-alias-not-last` | option word |
+| `invalid-escape` | the backslash sequence |
 | `missing-positional` | end of stage |
 | `conversion-failed`, `unexpected-positional` | argument or value |
 | `unclosed-quote` | opening quote to end of input |
-| `invalid-expression` | Lub parser error span within the expression, or the unmatched opening delimiter |
+| `invalid-expression` | Lub parser error span within the expression, the unmatched opening delimiter, or the whole word when text follows the closing `)` |
 | `missing-pipe-output`, `missing-pipe-input`, `pipe-type-mismatch`, `duplicate-pipe-input` | pipe separator |
 
 The pure parser can be tested using only a string and fixture signatures.
