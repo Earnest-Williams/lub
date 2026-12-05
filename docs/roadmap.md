@@ -1,1 +1,768 @@
-PLACEHOLDER - WILL BE REPLACED BY FULL FILE CONTENT FROM /tmp/roadmap_full.md
+# Lub technical roadmap
+
+**Status: proposal, 4 December 2026. Nothing is implemented.** This roadmap
+extends [design.md](design.md). The four milestones there are kept unchanged
+and appear here as checkpoints. Phases are ordered by dependency, not by
+date. Each phase ends with something usable and an exit test that a script
+can check.
+
+Lub is meant to be able to run in every execution mode: interpreted, as a
+REPL, compiled ahead of time, JIT-compiled, tiered, transpiled and
+profile-guided. It is also meant to be Eidolon's shell language. None of those
+modes is required on its own. Together, though, they constrain the earliest
+designs, because a few decisions are cheap to make on day one and very
+expensive to change later. [Part 1](#part-1-decisions-to-make-before-code)
+lists those decisions, [Part 2](#part-2-phases) is the phased plan, and
+[Part 3](#part-3-features-not-yet-planned) collects the features that the
+design doc does not yet cover but that these modes and the shell will need.
+
+## Architecture at a glance
+
+```
+ .lua / .luau / .lub source
+        │  lexer + error-recovering parser  →  lossless syntax tree (spans, trivia)
+        ▼
+ resolved, checked tree ──(staging: compile-time Lub runs here)──┐
+        │                                                        │
+        ├── ordinary tier ──► bytecode ──► interpreter (always available)
+        │                        │            │ type feedback, counters
+        │                        │            ▼
+        │                        └──────► Lub IR (+ guards, deopt states)  
+        │                                     │
+        └── systems tier ──────────────► Lub IR (statically typed, no guards)
+                                              │
+                    ┌─────────────────────────┼─────────────────────────┐
+                    ▼                         ▼                         ▼
+             fast back end            optimizing back end         IR interpreter
+        (debug builds, REPL,       (release AOT, PGO, top-tier    (staging, constant
+          baseline JIT)                JIT, cached code)          evaluation, REPL
+                    │                         │                    before the JIT)
+                    └────────► assembler ─► object writer ─► linker / code installer
+                                  (ELF, PE/COFF, Eidolon native; JIT pages via platform)
+```
+
+Every execution mode is a path through this one picture:
+
+| Mode | Path |
+| --- | --- |
+| Interpretation | bytecode → interpreter |
+| REPL | incremental front end → bytecode (ordinary tier); IR interpreter, later the fast back end (systems tier) |
+| AOT | systems tier → optimizing back end; ordinary tier optionally → guarded native code with interpreter fallback |
+| JIT | bytecode + feedback → IR → fast back end (baseline), then optimizing back end (top tier) |
+| Tiered / hybrid | interpreter → baseline → optimized, with on-stack replacement and deoptimization; AOT systems code calls into all of them |
+| Transpilation | checked tree → Lua/Luau source (ordinary tier, staging expanded) |
+| PGO | counters and feedback → a profile file → a declared input to the optimizing back end |
+
+Two pipelines share one IR. The **fast** pipeline is the tinycc-style one:
+lower directly, use a linear-scan allocator, do no global optimization, and
+aim for compile time that is negligible beside parsing. It serves debug
+builds, the REPL and the baseline JIT. The **optimizing** pipeline runs SSA
+passes and serves release AOT, PGO and the top JIT tier.
+
+**Testing has two kinds of oracle.** The interpreters are *differential*
+oracles: every compiled path is compared with them. They cannot be the only
+oracle, because both interpreters and every compiled path share the front
+end, so a front-end miscompilation makes them all agree on a wrong answer.
+Lub therefore also keeps *independent* expected results:
+- upstream dialect suites (Lua 5.1, Luau, and later Lua 5.4) with their own
+  expected output;
+- hand-checked systems-tier programs whose results are written down, not
+  produced by Lub;
+- ABI fixtures that call to and from code built by an independent C
+  compiler, to check calling conventions, struct layout and unwinding;
+- golden encodings for the assembler, checked against an external
+  disassembler.
+
+## Part 1: decisions to make before code
+
+Each of these is cheap now and expensive to retrofit. Each should be
+recorded as a short decision note in `docs/decisions/` before the phase that
+first depends on it.
+
+1. **Value representation for the ordinary tier.** It must hold a true
+   64-bit integer subtype (needed for Lua 5.4, and for the shell's exact
+   object IDs and offsets) as well as doubles. NaN-boxing cannot hold a full
+   int64 without boxing. The candidates are a 16-byte tagged value (as in
+   Lua), or pointer tagging with boxed large integers. This choice
+   determines the interpreter, the GC, the JIT's guards and the table
+   layout. *Recommendation:* a 16-byte tagged value first, because it is
+   simple, matches Lua and keeps integers exact, and measure before
+   considering anything denser.
+
+   *What the runtime can represent* is kept separate from *what each
+   dialect may observe*. The runtime holds exact 64-bit integers. Lub code
+   observes them, so the shell can handle a 64-bit file size exactly. Luau
+   code keeps Luau's documented numeric behaviour, and design.md's 2^53
+   rule governs any value crossing into it. Lua 5.1 code sees doubles.
+2. **Lub IR.** It is SSA with block parameters and typed values, and
+   effects are explicit. The dynamic tier adds speculative *guards*, and
+   records a *deoptimization state* only where it is needed: at speculative
+   guards, and at those safepoints where execution may leave compiled code
+   (for a debugger break or an invalidation, say). Each deoptimization
+   state says:
+   - where interpretation resumes (the bytecode position);
+   - how to rebuild every live interpreter value, whether from a register,
+     a stack slot, a constant, or an object that the optimizer removed and
+     must now allocate;
+   - whether the side effect at that point has already happened, so
+     resuming neither repeats it nor skips it.
+
+   None of this is mandatory. A systems function is plain IR with no
+   guards and no deoptimization states, and the native bootstrap compiler
+   emits such functions before any VM exists (P2). The format for these
+   states is designed in P0, so that adding them later (P9) does not need
+   a second IR.
+3. **One polling protocol, with rules by context.** GC safepoints,
+   cancellation (Ctrl-C, job control), instruction and time budgets,
+   debugger breaks and JIT invalidation all need code to check in
+   periodically. Use one protocol: a poll on loop back-edges and function
+   entry that reads a per-thread (or per-CPU) flag, emitted by every code
+   generator. What a poll may *do* depends on the context it is compiled
+   for, and the compiler enforces it:
+   - *Ordinary code:* any action (collect, deoptimize, raise a
+     cancellation error, stop at a breakpoint).
+   - *Systems code in a process:* only actions the function's attributes
+     allow. A function marked `@noalloc` never collects at its polls, for
+     example.
+   - *Kernel code:* the platform states which actions are legal, such as
+     recording a cancellation request for a later check but never
+     allocating, unwinding or switching stacks.
+   - *Interrupt and exception entry, and code running with interrupts
+     masked:* no polls at all. The compiler rejects a call from such code
+     into any function that polls.
+4. **Stack maps and unwind information from every code generator.** A
+   precise GC needs to know which stack slots hold GC references, and
+   exceptions, debuggers, profilers and kernel backtraces all need to unwind
+   the stack. Define one internal format and emit it from the first back
+   end: DWARF call-frame information on Linux, and the same data in
+   Eidolon's format.
+5. **The boundary between the tiers.** Systems-tier code has no GC, and
+   ordinary code is collected. Rules:
+   - Systems code holds ordinary values only through *handles*, which are
+     roots in a handle table, or by pinning them for a bounded scope.
+   - Ordinary code sees systems memory only through *typed views*, which
+     know their bounds and their owner and are checked on every access.
+   - The GC is allowed to move objects (compaction, generations) as long as
+     nothing pinned or handled moves. Deciding this now keeps a moving
+     collector possible later.
+6. **The error and unwinding model.** Ordinary code keeps Lua's
+   `error`/`pcall`. The systems tier gets explicit results plus `defer`,
+   with no implicit unwinding. When an ordinary error crosses systems frames
+   it must use the unwind information (item 4) and run each systems frame's
+   `defer`. Lua 5.4's to-be-closed variables use the same machinery.
+   *Recommendation for the concrete form:* error unions as in Zig. A
+   function's return type may carry a set of errors; `try` propagates an
+   error to the caller; `errdefer` runs cleanup only when the function
+   returns an error. The specification is `spec/systems-errors.md`
+   ([schedule](#specifications-to-write-before-each-phase)).
+7. **Function identity, revision and cache keys are three different
+   things.** One hash cannot serve all three purposes.
+   - *Identity* names a function across edits: its module path plus its
+     qualified name (anonymous functions get their enclosing function's
+     name plus an index). Breakpoints, hot reload and the REPL's
+     redefinition follow identity.
+   - *Revision* is a hash of the function's checked tree together with the
+     revisions of everything it depends on. It changes whenever the
+     function's meaning can change. PGO profiles record the revision they
+     measured, so a stale profile is detected rather than misapplied.
+   - A *cache key* for compiled output is the revision plus the target,
+     its feature set (AVX2 or not, for example), the compiler's own
+     revision, its settings, and the hash of any profile used. Bytecode,
+     native-code and incremental-build caches use cache keys.
+
+   If these are missing, each consumer invents its own, and the versions
+   disagree.
+8. **A lossless syntax tree with error recovery.** Keep spans, comments and
+   whitespace. The REPL (incomplete input), the shell's command mode, the
+   formatter, the language server and readable staging errors all need it.
+   Throwing the tree away at parse time means writing a second parser later.
+9. **Bytecode is an artifact, not a trusted input.** Bytecode is versioned
+   and bound to the hash of its source, and is produced by Lub's own
+   compiler. Eidolon already refuses to load untrusted bytecode as a
+   security measure. A bytecode verifier is optional hardening, never the
+   boundary.
+10. **Execution modes are configurations, not dialects.** `interp`,
+    `baseline`, `tiered` and `aot` change speed only, never meaning.
+    Anything that would change meaning (for example, unchecked arithmetic)
+    belongs in the source, as a systems-tier type or attribute.
+11. **Editions.** The per-chunk dialect header (design.md) is generalised to
+    an *edition*, `lub 2027` for example, so the Lub dialect can change
+    incompatibly while old chunks keep their meaning. This costs almost
+    nothing now. It does not oblige anyone to keep compatibility code before
+    Earnest asks for it; it just makes compatibility possible.
+
+## Specifications to write before each phase
+
+The decisions above set direction. Each phase below also needs exact rules
+that its code implements, written down first so they are not invented
+during implementation. Each specification lives in `docs/spec/` and
+records the recommendation below unless Earnest decides otherwise.
+
+| Specification | Needed before | Status | Recommendation |
+| --- | --- | --- | --- |
+| [Systems-tier types](spec/systems-types.md) | P2 (M1) | Draft | Sized integers; overflow traps unless a wrapping operator is used; no type-based aliasing rules; System V layout with explicit `@packed` and `@align`; bounds-checked views; volatile only through MMIO accessors; bitfields later. |
+| [Systems-tier errors](spec/systems-errors.md) | P2 (M1) | Draft | Error unions with `try` and `errdefer` (decision 6). |
+| `abi-x86-64.md` | P2 (M1) | To write | System V for every systems function at first, so the ABI fixtures test the only convention there is. A faster internal convention only if measurement asks for it. |
+| `staging.md` | P3 | To write | Terra-style quotes and escapes. Compile-time code may use `string`, `table`, `math` and a read API limited to declared inputs. Generated code is type-checked when its function is specialised, before it is emitted. Budgets count instructions executed and bytes allocated, never wall-clock time, so whether a build fails cannot depend on the machine; the seed's interrupt and allocator hooks enforce them without a separate sandbox. |
+| `bytecode.md` | P5 (M3) | To write | Register-based, versioned and hash-bound (decision 9). |
+| `bootstrap-subset.md` | P5 (M3) | To write | A declared subset of Luau that the *compiler's own source* is restricted to and checked against (for example, no coroutines and only a few metamethods). The bootstrap VM implements exactly that subset, so M3's VM stays small. |
+| [Arrays and tables](spec/arrays.md) | P3 (systems half), P7 (ordinary half) | Proposal | APL-style whole-array operations, including everything APL and SQL share: filter, sort, group, join, set operations, aggregates and windows. Names first, APL glyphs as exact one-to-one aliases, and delimited `apl[[ ... ]]` expressions with APL's own infix rules and full glyph set. Fused by staging in systems code; one kernel call per operation in ordinary code. Deterministic orders: stable `grade`, first-appearance grouping, a fixed tree for floating-point reductions. |
+| `library-profile.md` | P6 (M4) | To write | Lub defines the capability *mechanism*: handles, attenuation, and how a program receives grants. Each platform defines its *vocabulary*; Eidolon's grants are Eidolon's. A minimal systems library (memory, views, formatting) is needed earlier, by P2. |
+
+The virtual machine and its garbage collector are inherently unsafe code,
+just as upstream Luau's C++ VM is. That is contained, not avoided: a small
+core inside audited `unsafe` blocks, tested by the upstream suites,
+differential fuzzing and the independent oracles.
+
+## Part 2: phases
+
+Each phase names its dependencies, its deliverables and its exit test.
+The design doc's milestones are marked **[M1]** to **[M4]**.
+
+### P0: infrastructure
+
+*Depends on:* nothing.
+
+- Repository layout: `front/`, `ir/`, `back/x64/`, `obj/`, `vm/`, `rt/`,
+  `platform/{linux,eidolon}/`, `tests/`, `tools/`, `docs/decisions/`.
+- The seed toolchain pinned by revision and hash: upstream Luau runs the
+  compiler until the fixed point. Tools used for testing (a reference Lua
+  5.1, upstream Luau, binutils for cross-checking disassembly) are pinned
+  too.
+- A test runner with golden tests, expected-failure markers and a
+  determinism check: build twice in different directories, in different
+  environments and with different `ASLR` layouts, then compare the bytes.
+- CI on Linux x86-64.
+- The independent-oracle harness: upstream dialect suites with their own
+  expected output, a directory of hand-checked systems programs with
+  written-down results, and ABI fixtures built by an independent C
+  compiler.
+- Decision notes for Part 1, items 1–11, including the format of
+  deoptimization states (decision 2) even though nothing emits them yet.
+
+*Exit:* CI runs a trivial golden test and the determinism check passes.
+
+### P1: front end
+
+*Depends on:* P0, decisions 7, 8 and 11.
+
+- A lexer and an error-recovering parser for Lua 5.1, Luau and Lub, selected
+  by chunk. The output is a lossless syntax tree.
+- Name resolution, constant folding and scope analysis (including what
+  later supports `goto`, labels and to-be-closed variables).
+- Luau type annotations are parsed and then erased in the ordinary tier.
+  Systems-tier types are checked: sized integers, floats, structs, pointers,
+  views, function types, layout and alignment rules.
+- Diagnostics: stable error codes, spans, notes and fix suggestions.
+- Function and module identities and revision hashes (decision 7).
+
+*Exit:* the front end parses the Lua 5.1 and Luau test suites without
+errors, re-prints them byte-for-byte, and recovers from at least one
+error in every statement form of a fuzzed corpus.
+
+### P2: systems tier to machine code, Linux [M1]
+
+*Depends on:* P1, decisions 2–4, and the systems-types, systems-errors
+and x86-64 ABI specifications.
+
+- Lub IR, the verifier and a textual form for tests.
+- Lowering from the systems tier to IR.
+- The fast back end for x86-64: instruction selection, linear-scan
+  register allocation, the System V calling convention and Lub's internal
+  calling convention.
+- An assembler that encodes x86-64 itself (no external `as`), checked
+  against binutils' disassembly as a test oracle only.
+- An ELF writer and a static linker: sections, symbols, relocations,
+  DWARF line tables and call-frame information.
+- Plain systems functions only: no VM, no GC, no guards and no
+  deoptimization states are needed to build anything in this phase.
+- The Linux platform layer: raw system calls, process entry and exit, no
+  libc.
+- The minimal systems library: memory copy, fill and compare; views;
+  integer and string formatting; allocation from a fixed arena; writing to
+  standard output and standard error.
+
+*Exit:* **M1.** A systems-tier program with a fixed-layout struct and a
+checked result builds from recorded inputs to a Linux ELF, runs, and two
+builds are byte-identical. `gdb` shows source lines and a backtrace. The
+hand-checked systems programs and the System V ABI fixtures pass.
+
+### P3: staging and the IR interpreter
+
+*Depends on:* P2 and the staging specification.
+
+- Quotes, escapes and macros as ordinary functions (Terra-style). Hygiene:
+  names introduced by a quote do not capture or get captured unless the
+  code asks for it.
+- The compile-time evaluator. At first it is the seed (upstream Luau)
+  running ordinary code, with declared inputs, budgets counted in
+  instructions and bytes, and no clock, entropy or undeclared files.
+- **An interpreter for Lub IR.** This evaluates systems-tier functions at
+  compile time (constant sizes, lookup tables, static assertions), and
+  later serves the systems tier in the REPL before there is a JIT.
+- Source maps through staging: an error in generated code points at both
+  the generated code and the quote that produced it.
+- Generics by specialisation: a function on types returns a specialised
+  function, and specialisations are cached by cache key (decision 7).
+- The systems half of [arrays](spec/arrays.md): shaped views, element-wise
+  operations, `reduce`, `scan`, `compress` and `where`, generated and fused
+  by staging. This is also the first substantial test of staging.
+
+*Exit:* a generic container (for example, a growable array of `T`) is
+specialised for three types; an error inside one specialisation names the
+quote and the instantiation site; compile-time evaluation that exceeds its
+budget fails deterministically.
+
+### P4: Eidolon platform [M2]
+
+*Depends on:* P2 (P3 helps but is not required).
+
+- Eidolon's native ABI, executable layout and system-call shims as a
+  platform layer. The back end does not change.
+- A build recipe that produces a sealed artifact matching the handoff in
+  Eidolon's `docs/lub-design.md`.
+
+*Exit:* **M2.** The M1 program is built for Eidolon and runs through `run`,
+as an Eidolon acceptance test.
+
+### P5: bytecode, the bootstrap VM and the fixed point [M3]
+
+*Depends on:* P3, decisions 1, 3, 5, 6 and 9, and the bytecode and
+bootstrap-subset specifications.
+
+- The bytecode format: register-based, versioned and hash-bound, with
+  debug information (lines, local names, upvalue names).
+- The ordinary-tier compiler, from the checked tree to bytecode.
+- A VM written in the systems tier:
+  - the interpreter loop;
+  - tables (array part plus hash part), strings (interned), closures and
+    upvalues, and coroutines (stackful, one stack per coroutine);
+  - metatables;
+  - GC version 1: a non-moving, incremental mark-and-sweep with weak
+    tables and finalizers;
+  - polls as described in decision 3.
+- A library profile just large enough for the compiler's own workload.
+- Packaging: the compiler's bytecode plus the VM become one native
+  executable.
+- Diverse double-compiling: specify the two stages, the binary compared,
+  and the independence of the second seed. A second seed must not share
+  Lub's front end or IR with the production compiler, or a translation
+  error in them would be common to both paths and invisible to the
+  comparison.
+
+*Exit:* **M3.** The packaged compiler rebuilds itself to byte-identical
+output. Diverse double-compiling is run and reported separately, with its
+claims stated as design.md requires.
+
+### P6: conformance and the full runtime [M4]
+
+*Depends on:* P5 and the library-profile specification.
+
+- The full ordinary-tier runtime: `string` (Lua patterns), `table`, `math`,
+  `utf8`, `coroutine`, and `os`/`io` backed by grants; `debug` limited.
+- The integer subtype in the ordinary tier. Lub code observes exact 64-bit
+  integers; Luau and Lua 5.1 code keep their documented numeric behaviour,
+  with design.md's 2^53 rule at the boundary (decision 1).
+- GC version 2: generational, still non-moving, unless measurement says
+  otherwise.
+- Differential fuzzing against upstream Lua 5.1 and Luau: generated
+  programs run on both, and their outputs and errors are compared.
+  Upstream is an independent oracle here, because it shares no code with
+  Lub.
+
+*Exit:* **M4.** The Lua 5.1 and Luau conformance suites pass on the Lub VM,
+apart from listed and justified exclusions (for example, the C API).
+
+### P7: the shell
+
+*Depends on:* P6. This is the phase that makes Lub Eidolon's shell, and
+[Part 3](#forced-by-the-shell) describes what it needs.
+
+- An embedding API for hosts: binding services as typed functions, passing
+  capability handles, setting budgets, and installing the poll handler.
+  This is Lub's own API, not `lua_*`.
+- An incremental REPL: input that is not yet complete continues on the
+  next line; each entry is compiled as a chunk against a persistent
+  environment; functions may be redefined; `_` holds the last result.
+- Command mode (Part 3), structured pipelines, rendering at the terminal
+  edge, and cancellation through polls.
+- Records in ordinary Lub (Part 3), so pipeline rows have named fields.
+- The ordinary half of [arrays](spec/arrays.md): array values, tables of
+  columns, and the full query set (filter, sort, group, join, set
+  operations, aggregates, windows), so pipelines run as a few array
+  operations rather than a loop per row.
+- Fast start-up: a bytecode cache keyed by cache key, and a heap snapshot
+  of the initialised shell.
+- A line editor with completion driven by command signatures and types,
+  syntax highlighting from the lossless tree, and history.
+
+*Exit:* Eidolon's existing shell workloads and tests (REPL, packages,
+recovery, the roguelike) run unchanged on Lub in place of upstream Luau.
+Cold start-up is measured, and must be no slower than the current upstream
+Luau shell.
+
+### P8: tools
+
+*Depends on:* P1 (for the language server and formatter) and P6 (for the
+debugger and profiler). It can run in parallel with P7.
+
+- A formatter that works from the lossless tree.
+- A language server: diagnostics, go to definition, hover with types and
+  completion. The same code drives the shell's completion.
+- A debugger: breakpoints, stepping and inspection in interpreted code,
+  and in systems code through DWARF, so `gdb` and `lldb` work on Linux.
+- A sampling profiler that understands interpreter frames, JIT code (Linux
+  `perf` map files) and systems frames.
+- `lub test`, `lub bench` and `lub doc`.
+
+*Exit:* a bug planted in a staged generic is found by stepping from its
+call site in the debugger and in the editor.
+
+### P9: the optimizing back end and PGO version 1
+
+*Depends on:* P2 and P5. It is needed by P10.
+
+- SSA passes: constant and copy propagation, GVN, DCE, LICM, inlining, SROA,
+  escape analysis, bounds-check elimination and block layout.
+- A better register allocator, used only in the optimizing pipeline.
+- Vector instructions for array kernels, selected by the hardware profile
+  (for example AVX2), with results identical to the scalar kernels.
+- Deoptimization states (decision 2), emitted for the first time.
+- Guarded AOT for the ordinary tier: chosen functions are compiled to
+  native code with type guards, and a failed guard resumes the interpreter
+  from the deoptimization state the guard records. This is the `@native`
+  model, available before any JIT.
+- PGO:
+  - instrumented builds write counters (block counts, call targets, value
+    types seen), each tagged with the identity *and* revision of the
+    function measured;
+  - the profile format is canonical: sorted and deterministic, so the same
+    run gives the same bytes;
+  - `lub profile merge` combines profiles;
+  - profiles are **declared build inputs**, pinned by hash like sources,
+    so a PGO build stays reproducible;
+  - functions whose revision changed since profiling are reported as
+    stale, and their profile data is ignored;
+  - the optimizer uses profiles for inlining, block layout, hot/cold
+    splitting, devirtualising dynamic calls, and choosing which ordinary
+    functions get guarded AOT.
+
+*Exit:* the compiler built with PGO from a profile of building itself is
+measurably faster, and that PGO build is itself byte-identical across two
+runs.
+
+### P10: JIT and tiering
+
+**The JIT is an explicit design goal, but its implementation is gated on
+a workload.** Before P10 starts, the bytecode interpreter and both AOT
+pipelines are measured. The trigger is a long-running workload with
+dynamically loaded code, where native specialization at run time pays back
+its compilation time within the same session and AOT (guarded or not)
+cannot do the same. The decisions in Part 1 keep the JIT possible in the
+meantime.
+
+*Depends on:* P9, and on the platform installing code (on Eidolon, the
+kernel under an explicit sandbox relaxation, as design.md says).
+
+- Type feedback in the interpreter: inline caches for table access and
+  calls, and value profiles at guard points.
+- Table *shapes* (hidden classes) for tables used like records, so that
+  field access becomes a check plus a load.
+- A baseline JIT that uses the fast pipeline on hot functions.
+- An optimizing JIT that uses feedback and the optimizing pipeline.
+- On-stack replacement into hot loops, and deoptimization back to the
+  interpreter through deoptimization states.
+- Code installation: pages are never writable and executable at once;
+  invalidation when an assumption breaks (for example, a metatable change).
+- Hardening for untrusted code: constant blinding, CET-compatible code
+  (`endbr64`, shadow-stack-safe returns), and speculation barriers where the
+  sandbox requires them.
+- Export from JIT to AOT: JIT feedback written as a PGO profile, so a
+  shell's long-running session can feed a release build.
+- Differential testing: every program runs on the interpreter, the baseline
+  JIT, the optimizing JIT, and with deoptimization forced at every guard,
+  and all results must match.
+
+*Exit:* the triggering workload is measurably faster across a session,
+compilation time included; sustained numeric and table-heavy benchmarks
+reach a set fraction of LuaJIT (fixed in the decision note, not here);
+forced deoptimization
+passes the full conformance suite; interpreter-only mode still passes
+everything.
+
+### P11: kernel-ready systems tier, more targets and transpilers
+
+These can be pulled forward independently.
+
+- **Kernel features** (some are needed earlier, by Eidolon's recoverable
+  component test):
+  - a freestanding profile with no red zone and no implicit SIMD;
+  - interrupt and exception entry conventions, and naked functions;
+  - sections and linker scripts; per-CPU state through GS;
+  - the polling rules for kernel and interrupt contexts (decision 3);
+  - MMIO accessors that are never merged or reordered;
+  - atomics with a defined memory model;
+  - packed structs and bitfields; layout static asserts;
+  - privileged instructions as intrinsics;
+  - CET and IBT code generation.
+- **Targets:** AArch64 second, as a second 64-bit target that also fits
+  Eidolon's planned ARM testing; with it come the AAPCS64 ABI fixtures.
+  RISC-V moves ahead only if a particular RISC-V board becomes the next
+  machine Eidolon brings up. The IR and the fast pipeline are designed so
+  a new target is an instruction selector, an assembler and a calling
+  convention.
+- **Transpilers:**
+  - Lub → Lua/Luau source: ordinary-tier code with staging already
+    expanded and Lub types erased, so Lub libraries can run on stock
+    runtimes.
+  - Later and optional: WebAssembly, if Eidolon's portable cells or a
+    browser playground want it.
+- **Cached native code** (deferred in design.md): JIT or AOT output stored
+  under its cache key (decision 7), so revisions, dependencies, target
+  features, compiler settings and profiles are all distinguished. It is
+  validated and relocated on load.
+
+### P12: later
+
+- Lua 5.4 (it must justify itself when scheduled, per design.md).
+- Isolates for concurrency in the ordinary tier (Part 3).
+- A moving GC, if measurement asks for it; decision 5 keeps it possible.
+- A native-code compiler: the compiler itself built by the optimizing back
+  end instead of carried as bytecode.
+
+### Critical paths
+
+- **Eidolon's Lub-only image** (Eidolon acceptance test): P0 → P1 → P2 →
+  P3 → P4 → P5 → P6 → P7, plus the kernel features from P11.
+- **The shell on Lub:** P0 → … → P6 → P7. The JIT (P10) is not on this
+  path; interpreter-only is a supported configuration.
+- **Speed:** P9 → P10. Nothing else waits on it.
+
+## Part 3: features not yet planned
+
+These are the features that the design doc does not yet cover, grouped by
+what forces them. Each says where it lands in Part 2.
+
+### Forced by having many execution modes
+
+- **The IR interpreter** (P3). It gives the systems tier a REPL and
+  compile-time evaluation without a JIT, and gives every compiled path a
+  reference implementation.
+- **Deoptimization states** (decision 2, P9, P10), recorded only at
+  speculative guards and the safepoints that need them. These are what let
+  guarded AOT, the JIT and the debugger fall back to the interpreter.
+- **One polling protocol, with rules by context** (decision 3).
+- **Unwind and stack-map information** (decision 4). Without it there is
+  no precise GC in compiled code, no profiler and no debugger.
+- **Identity, revision and cache keys** (decision 7).
+- **Differential testing across tiers, plus independent oracles** (P0, P6,
+  P10). With six ways to run the same function, comparing them is the
+  main correctness tool. It is never the only one, because all six share
+  the front end.
+- **The Lua/Luau transpiler** (P11). It expands staging and erases Lub
+  types, so Lub libraries run on stock runtimes.
+- **A canonical profile format as a build input** (P9). This is how PGO
+  coexists with reproducible builds.
+- **Heap snapshots** (P7). These matter for shell start-up, and later for
+  saving REPL sessions.
+- **Hot reload** (P7). Redefining a function in the REPL installs a new
+  revision under the same identity, so breakpoints follow it; frames
+  already running keep the old revision.
+  Compiled callers are invalidated, just as for a JIT assumption.
+
+### Forced by the shell
+
+- **Command mode** (decided). Typing `ls -l /tmp` must feel familiar,
+  and a language call such as `ls{long = true, "/tmp"}` must stay exact.
+  Command mode is a surface syntax that *lowers* each command line into
+  an ordinary Lub call. It is not POSIX shell; POSIX compatibility belongs
+  to a separate shell or personality. The rules below are the starting
+  specification; the decision note before P7 settles the details.
+
+  *Where it applies.* Command mode is enabled per chunk: always in the
+  REPL, and in scripts that declare it in their header. The same rules
+  apply in both. Ordinary library code never sees it.
+
+  *Choosing the mode.* If a line parses as a Lub statement, it is Lub.
+  Otherwise, if its first word names a command in scope, it is a command
+  line. Otherwise it is a syntax error that reports both readings. The
+  rule is deterministic, never a heuristic.
+
+  *Words and quoting.* Arguments are literal by default: nothing is
+  globbed, expanded or split after the line is read.
+  - Unquoted whitespace separates words. A bare word is a literal string.
+  - `'...'` is fully literal, with no escapes.
+  - `"..."` takes Lua's escape sequences (`\n`, `\"`, `\\` and so on)
+    and no interpolation.
+  - Adjacent pieces with no whitespace between them join into one word,
+    so `a'b c'd` is the single word `ab cd`.
+  - A word that is exactly `(expr)` evaluates the Lub expression and
+    passes its value as *one* argument, whatever its type; `$name` is
+    shorthand for `(name)`. Nothing else is evaluated, so `$` inside a
+    word, `*` and `~` are ordinary characters. Globbing is an explicit
+    command or function (`(glob "*.lub")`).
+
+  *Options.* Each command declares typed parameters, and options bind to
+  them by name.
+  - `--name` sets a boolean parameter to true, and `--no-name` sets it to
+    false.
+  - `--name value` and `--name=value` set a valued parameter. The value is
+    converted by the parameter's type, and a conversion failure is an
+    error before the command runs.
+  - `-abc` is the bundle `-a -b -c` of single-letter aliases the command
+    declares. A single-letter option that takes a value takes the next word.
+  - A parameter typed as a list accumulates repeated options.
+  - `--` ends option parsing; every later word is positional, even if it
+    starts with `-`.
+  - An option the command does not declare is an error. Options are never
+    passed through as text.
+  - Remaining words bind to positional parameters in order, each converted
+    by its type.
+
+  *Paths.* A word bound to a path-typed parameter becomes a path value,
+  resolved against the *caller's* directory grants. In native Eidolon,
+  `/tmp` means whatever grant the caller holds at `/tmp`. If no grant
+  covers the path, the command fails with an error that names the path
+  and the missing grant. There is no ambient filesystem to fall back on.
+
+  *Pipelines.* `a x | b y | c` lowers to calls in which each stage
+  receives the previous stage's output stream as its `input` parameter:
+  roughly `c{input = b{input = a{x}, y}}`, except that all stages are
+  created first and then run together, so streaming, back-pressure and
+  cancellation apply. A command that declares no `input` parameter cannot
+  follow `|`, and that is reported before anything runs. An external
+  program in a pipeline exchanges bytes, and a codec named in the
+  pipeline (`lines`, `json-lines`, `bytes`) converts them to values.
+
+  *Not in the first version:* redirection operators (use `| save path`),
+  `&&` and `||` (use Lub's `if`), background `&` (use the job commands),
+  and here-documents.
+
+  Because commands are typed, options are parsed, completed, documented
+  and checked from one definition.
+- **Structured pipelines.** These are lazy streams of values with
+  back-pressure and cancellation; values are rendered only at the terminal.
+  External programs are spawned with explicit argv, and their byte
+  streams are converted only by explicitly chosen codecs (bytes, lines,
+  JSON Lines). This matches Eidolon's scripting-runtime design.
+- **Records** (decided; P7). Ordinary Lub has a record type with named
+  fields, and pipeline rows are records. A record behaves identically in
+  the interpreter, the debugger and compiled code: the same fields, the
+  same printing, the same equality and the same errors. Whether a
+  particular record is allocated on the heap, kept in registers or split
+  into its fields is the optimizer's business and never observable.
+  Records also give the JIT a fixed shape without having to infer one.
+- **Exact integers and byte strings** for object IDs, offsets, file sizes
+  and binary data. The runtime represents exact 64-bit integers, and Lub
+  code observes them; Luau and Lua 5.1 code keep their documented
+  behaviour (decision 1). Strings stay byte strings, with `utf8` helpers
+  and explicit, checked decoding.
+- **Capability handles as values.** Grants are unforgeable values that
+  can be passed, attenuated (for example, narrowed to read-only) and
+  dropped, but never created from a number or a string. This is already
+  Eidolon's model; the language must make sure no reflection or `debug`
+  facility can forge a handle.
+- **Budgets and cancellation.** Instruction and time budgets, Ctrl-C, and
+  job control all go through polls. A host binding that is stuck is the
+  supervisor's job, not the language's.
+- **Pretty printing and inspection.** Printing must be safe on cycles,
+  truncate deep or long values, and be extensible through a metamethod.
+- **Completion, highlighting and help** come from the same tree and types
+  as the language server (P8).
+- **Agents** use the same language through the shell's embedding, with
+  only the handles their job needs. A deterministic evaluation mode, with
+  ordered iteration and no clock unless granted, makes agent scripts
+  replayable.
+
+### Forced by the systems tier and kernels
+
+- **Memory safety by default.** Views (pointer plus length) are
+  bounds-checked; unchecked access needs an explicit `unsafe` block that is
+  easy to audit. The optimizer removes checks it can prove redundant.
+- **A defined memory model and atomics** (P11), before any code is shared
+  between cores. Eidolon already runs on many cores.
+- **C interop:** `extern "C"` imports and exports with the System V ABI.
+  This allows calling Linux libraries during development and linking with
+  Eidolon's C while the migration is under way. Importing C headers through
+  staging is possible but large; generating bindings from a declaration
+  file is the cheap first step.
+- **Attributes**, a single extensible mechanism: `@inline`, `@cold`,
+  `@nopoll`, `@noalloc`, `@interrupt`, `@section`, `@align`, `@native`.
+- **Sanitizer profiles:** a debug build with checked arithmetic, poisoned
+  uninitialised memory and use-after-free detection for explicit
+  allocators.
+
+### Forced by being a language people keep
+
+- **Modules and separate compilation.** Explicit imports, an interface hash
+  per module (only interface changes recompile dependents), and Luau
+  `require` support for Luau chunks.
+- **A build system in Lub.** Staging already runs Lub at compile time with
+  declared inputs, so a build description is ordinary staged Lub. Its lock
+  file is the list of pinned hashes, which is exactly what Eidolon's
+  sealed-artifact handoff consumes.
+- **Isolates for concurrency** (decided; P12). Lua states are
+  single-threaded, and Lub keeps that within an isolate.
+  - Each isolate has its own heap and its own GC. Isolates communicate
+    only by messages, so no concurrent collector is needed.
+  - Messages copy ordinary values. Frozen (`table.freeze`) values may be
+    shared without copying.
+  - Large payloads move by explicit *transfer of buffer ownership*: the
+    sender's handle becomes invalid, and the receiver gets the buffer
+    without a copy.
+  - An isolate's identity is independent of the thread that runs it. An
+    isolate is a schedulable unit that a host may run on any thread, so
+    Eidolon can place isolates on its core pools and move them between
+    cores.
+  - Coroutines stay as they are, within an isolate.
+- **Deterministic iteration.** `pairs` order over tables keyed by
+  addresses is not deterministic. An opt-in ordered table, or a
+  deterministic mode, gives reproducible output for build scripts, tests
+  and agents. Compile-time code already needs this (design.md).
+- **A specification.** A written spec for Lub's additions (systems tier,
+  staging, command mode, editions) and a conformance suite for them,
+  alongside the Lua and Luau suites.
+
+## Not planned
+
+- A tracing JIT. A method JIT with type feedback behaves more
+  predictably for shell commands, and Eidolon's runtime notes already
+  list trace variability as a risk to measure.
+- The `lua_*` C embedding API (design.md).
+- Running untrusted bytecode or native code from a cache without
+  validation (decision 9).
+- Treating execution modes as dialects (decision 10).
+
+- A Lub → C translator as a planned deliverable. If diverse
+  double-compiling later justifies one, it lives outside the native build,
+  is optional, and its documentation must show how independent it is of
+  the production compiler. A translator that shares Lub's front end and IR
+  would share their translation errors too, so it would prove little.
+
+## Decisions recorded
+
+Agreed by Earnest on 4 December 2026:
+
+1. **Shell syntax:** commands are lowered into ordinary calls, with the
+   exact rules specified under [command mode](#forced-by-the-shell).
+   Arguments are literal by default. POSIX shell compatibility belongs to
+   a separate shell or personality. In native Eidolon, paths resolve only
+   through the caller's directory grants.
+2. **Heap model:** isolates with messages, a heap per isolate, explicit
+   transfer of buffer ownership, and isolate identity independent of the
+   host thread.
+3. **Records** are part of ordinary Lub, with identical observable
+   behaviour everywhere.
+4. **Second architecture:** AArch64. RISC-V moves ahead only if a RISC-V
+   board becomes the next machine to bring up.
+5. **JIT:** an explicit design goal, with implementation gated on a
+   workload (P10).
+
+Agreed on 5 December 2026:
+
+6. **Arrays:** APL-style whole-array operations are built in, including
+   everything APL and SQL share. Names are primary; glyphs are supported
+   where a glyph's use matches a Lub function exactly, and infix APL is
+   available inside delimited `apl[[ ... ]]` expressions
+   ([arrays](spec/arrays.md)).
+
