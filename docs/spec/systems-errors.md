@@ -7,8 +7,8 @@ errors. The semantics are meant to be exact. The **syntax is provisional** and
 may change before P1 freezes the grammar.
 
 Related specifications: [systems-types.md](systems-types.md) (scalars, views,
-structs) and the still-to-be-written `abi-x86-64.md` (how error unions are
-passed under the System V calling convention).
+structs) and [abi-x86-64.md](abi-x86-64.md) (how error unions are passed
+under the System V calling convention).
 
 ## Principles
 
@@ -56,8 +56,9 @@ end
 - Error sets may be combined: `!A !B ( T )` means an error from either set.
   The order of sets does not matter.
 
-In M1 an error is a simple tag (a small integer, layout defined by the ABI
-specification). Payload-carrying errors (error structs) are deferred.
+In M1 an error is a simple tag. The ABI specification lays it out as a
+`u32` discriminant at offset 0 of the error-union aggregate.
+Payload-carrying errors (error structs) are deferred.
 
 ## Returning and propagating errors
 
