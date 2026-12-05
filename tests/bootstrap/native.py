@@ -1,4 +1,5 @@
 """Run the seed compiler and its generated ELF programs on Linux x86-64."""
+import operator
 import os
 from pathlib import Path
 import random
@@ -32,37 +33,69 @@ def main():
         assert seed.read_bytes() == other.read_bytes()
         program = first / "result"
 
-        def run(body, expected):
-            result = compile_source(seed, PREFIX + body + " end")
+        def run(body, expected, diagnostic=b"", compiler=seed):
+            result = compile_source(compiler, PREFIX + body + " end")
             assert result.returncode == 0, (body, result.stderr)
             assert result.stdout[:7] == b"\x7fELF\x02\x01\x01"
             assert struct.unpack_from("<Q", result.stdout, 96)[0] == len(result.stdout)
             program.write_bytes(result.stdout)
             os.chmod(program, 0o700)
-            status = subprocess.run([program], timeout=3).returncode
-            assert status == expected, (body, status, expected)
+            execution = subprocess.run([program], capture_output=True, timeout=3)
+            assert execution.returncode == expected, (body, execution.returncode, expected)
+            assert execution.stderr == diagnostic, (body, execution.stderr, diagnostic)
+            assert not execution.stdout
             return result.stdout
 
-        sample = "local x:i32=8 local xx:i32=x+2 return xx*5-x"
-        artifact = run(sample, 42)
-        assert compile_source(other, PREFIX + sample + " end").stdout == artifact
+        sample = """local a:i32=1071 local b:i32=462
+                    while a ~= b do
+                        if a > b then a=a-b else b=b-a end
+                    end return a"""
+        artifact = run(sample, 21)
+        assert run(sample, 21, compiler=other) == artifact
         run("return 2+3*4", 14)
         run("return (2+3)*4", 20)
         run("return 20-7-2", 11)
         run("return -2147483648 + 2147483647", 255)
-        run("return 2147483647 + 1", 125)
-        run("return -2147483648 - 1", 125)
-        run("return 50000 * 50000", 125)
-        run("return -(-2147483648)", 125)
+        run("return 125", 125)
+        traps = [("return 2147483647 + 1", "+", 0),
+                 ("return -2147483648 - 1", "-", 1),
+                 ("return 50000 * 50000", "*", 0),
+                 ("return -(-2147483648)", "-", 0),
+                 ("-- π\r\nreturn 1 + 2147483646 + 1", "+", 1)]
+        for body, op, occurrence in traps:
+            pieces = body.split(op)
+            offset = len((PREFIX + op.join(pieces[:occurrence + 1])).encode())
+            message = f"lub0: i32 overflow '{op}' at byte {offset}\n".encode()
+            run(body, 125, message)
         run("-- leading comment\r\nreturn 6 -- ignore x\n + 4", 10)
         run(" ".join(f"local v{i}:i32={i}" for i in range(64)) + " return v63", 63)
         rng = random.Random(42)
-        for _ in range(64):
-            a, b, c = [rng.randrange(-100, 101) for _ in range(3)]
-            run(f"local n:i32={a} return (n + {b}) * {c} - n", ((a+b)*c-a) % 256)
+        def full_width(expr, expected):
+            run(f"local v:i32={expr} if v == {expected} then return 0 end return 1", 0)
+
+        for expr, expected in [("300-45", 255), ("128+128", 256),
+                               ("256*256", 65536), ("(-32768)*17", -557056),
+                               ("2147483647 + (-2147483646)", 1),
+                               ("-2147483648 + 2147483647", -1)]:
+            full_width(expr, expected)
+
+        def tree(depth):
+            if not depth or rng.randrange(4) == 0:
+                value = rng.randint(-100000, 100000)
+                return str(value), value
+            left, a = tree(depth-1)
+            right, b = tree(depth-1)
+            symbol, operation = rng.choice([("+", operator.add), ("-", operator.sub),
+                                            ("*", operator.mul)])
+            value = operation(a, b)
+            if not -(1 << 31) <= value < (1 << 31):
+                return left, a
+            return f"({left} {symbol} {right})", value
+
+        for _ in range(128):
+            full_width(*tree(4))
 
         # Execute every signed branch in both directions and at equality.
-        import operator
         comparisons = {"<": operator.lt, "<=": operator.le, ">": operator.gt,
                        ">=": operator.ge, "==": operator.eq, "~=": operator.ne}
         for token, predicate in comparisons.items():
