@@ -18,7 +18,9 @@ Terra-style compile-time staging.
 Linux x86-64 comes first, then [Eidolon](https://github.com/Earnest-Williams/eidolon).
 The long-term goal is a Lub-only Eidolon build alongside the Clang build.
 
-Status: design only. See [docs/design.md](docs/design.md).
+The native fixed point and Lub VM are goals, not delivered milestones.
+See [docs/design.md](docs/design.md) and the
+[technical roadmap](docs/roadmap.md) for what each stage must prove.
 
 ## Licence
 
