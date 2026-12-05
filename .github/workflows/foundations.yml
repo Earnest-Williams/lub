@@ -20,6 +20,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y lua5.4
       - run: lua5.4 tests/front/source.luau
       - run: lua5.4 tests/front/trivia.luau
+      - run: lua5.4 tests/front/lexer.luau
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: luau-lang/luau
@@ -30,3 +31,4 @@ jobs:
       - run: cmake --build .seed/build --target Luau.Repl.CLI --parallel 4
       - run: .seed/build/luau tests/front/source.luau
       - run: .seed/build/luau tests/front/trivia.luau
+      - run: .seed/build/luau tests/front/lexer.luau
