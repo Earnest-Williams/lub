@@ -1,12 +1,13 @@
 # Systems-tier types
 
-**Status: draft for M1, 4 December 2026. Nothing is implemented.** This
+**Status: draft for M1, 5 December 2026. The subset the
+[bootstrap seed](bootstrap-subset.md) accepts is implemented there.** This
 specification covers the subset of the systems tier that milestone M1
 needs: scalars, pointers, views, arrays, structs and functions, with their
 layout and their checked operations. The semantics here are meant to be
-exact. The **syntax is provisional** and may change before P1 freezes the
-grammar. [Decisions to confirm](#decisions-to-confirm) lists the choices
-this draft makes that Earnest has not yet confirmed.
+exact. The syntax of the forms listed in decision 7 is decided; P1 writes
+the full grammar around it. [Decisions to confirm](#decisions-to-confirm)
+lists which choices are decided and which Earnest has not yet confirmed.
 
 Related specifications:
 [systems-errors.md](systems-errors.md) (error unions, `try`, `errdefer`) and
@@ -50,6 +51,10 @@ sanitizer profile traps on it.
 - A float literal takes `f32` or `f64` from its context, defaulting to
   `f64`. Converting it to `f32` rounds to nearest, ties to even.
 - `true` and `false` are `bool`.
+- A unary `-` whose operand is an integer literal is part of the literal
+  for range checking, as in Rust and Zig: `-2147483648` is a valid `i32`
+  and `-128` a valid `i8`. Parenthesising the literal, `-(128)`, makes
+  it an ordinary negation of a literal that must itself fit.
 
 ### Conversions
 
@@ -181,6 +186,9 @@ together. It refers to `#v` consecutive `T`s that it does not own.
   `unsafe` code from a pointer and a length (`view_from(p, n)`).
 - An empty view (`#v == 0`) may have any pointer value, including one
   that must not be dereferenced; indexing it always traps.
+- A `[]T` is accepted where a `[]const T` is expected. This is the only
+  implicit conversion between different types; the reverse requires
+  `unsafe`.
 
 ## Arrays
 
@@ -242,6 +250,22 @@ end
 false; it is evaluated by the IR interpreter once that exists (P3) and is
 limited to these queries and literal arithmetic before then.
 
+## Static storage
+
+```lua
+systems static buffer: [65536]u8 = {..zero}
+systems static count: i64 = 0
+```
+
+`systems static` declares storage at chunk level that lives for the whole
+run and that every systems function in the chunk may read and assign. Its
+initializer must be a compile-time constant: a literal, `true`, `false`,
+an array or struct literal of constants, or `{..zero}`. The bytes of a
+static are fixed by its type and initializer, so an image containing it is
+reproducible. Systems functions still cannot capture locals; statics are
+not upvalues. Thread-local storage and statics shared with the ordinary
+tier come later.
+
 ## Functions
 
 ```lua
@@ -297,6 +321,11 @@ location and the check that failed.
 - On Eidolon, the platform layer reports the trap as a sandbox failure.
 - In the kernel profile (P11), a trap enters a handler the platform
   supplies.
+
+Exhausting the stack is a trap too, never a crash or undefined behaviour.
+Where it happens depends on the platform's stack limit, not on the source
+alone: the same program may trap at a different recursion depth under a
+different limit, but it either completes or traps.
 
 A trap is not an error value and cannot be caught by systems code. Failures
 that callers are expected to handle are errors
@@ -400,11 +429,22 @@ behind a branch not taken must not trap and must not reject the build.
 3. **Zero-based indexing for views and arrays,** while ordinary-tier tables
    stay one-based. Views are memory offsets, and kernel code depends on
    that; the difference is visible at the boundary between the tiers.
+   *(decided)*
 4. **`//` and `%` follow Lua** (floor division, the remainder takes the
    divisor's sign), with C's truncating forms as `quot` and `rem`. *(resolved)*
 5. **Pointers are dereferenceable in checked code** without a lifetime
    checker: the systems tier promises bounds, null and type safety, not
    freedom from use after free.
-6. **Conditions must be `bool`.**
-7. **The syntax** (`systems function`, `struct ... end`, `*T`, `?*T`, `[]T`,
-   `unsafe ... end`) is provisional.
+6. **Conditions must be `bool`.** *(decided)*
+7. **The syntax** `systems function`, `struct ... end`, `*T`, `?*T`, `[]T`,
+   `[N]T`, `name: T` annotations and `unsafe ... end`. *(decided)* The
+   error-union syntax is decided separately, in
+   [systems-errors.md](systems-errors.md#decisions-to-confirm).
+8. **Static storage** is `systems static name: T = constant`, with
+   constant initializers only. Added for the
+   [bootstrap subset](bootstrap-subset.md), whose compiler keeps its
+   tables in statics.
+9. **A minus sign applied directly to an integer literal** belongs to the
+   literal for range checking.
+10. **`[]T` converts implicitly to `[]const T`,** and nothing else
+    converts implicitly.
