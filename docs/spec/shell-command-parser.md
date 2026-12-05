@@ -23,8 +23,9 @@ types, and which options are boolean, valued or repeatable; it also supplies
 the ordered positionals (including which may be omitted and at most one
 variadic tail), and optional stream input and output types. Named options
 are optional. The map contains well-formed signatures: option spellings
-(including generated boolean negations) don't collide. The parser looks up each stage's first literal word in the
-map. It does not evaluate a command name, load a signature from disk, or
+(including generated boolean negations) don't collide. The parser looks
+up each stage's first literal word in the map. It does not evaluate a
+command name, load a signature from disk, or
 search a PATH. An unregistered name is an `unknown-command` diagnostic.
 
 A `Call` keeps named bindings, ordered positionals, and their source spans;
@@ -91,8 +92,11 @@ effects of argument expressions already evaluated.
 A literal bound to a `path` parameter becomes a lexical path value. If an
 expression is bound to a `path` parameter, preparation accepts a path value
 or converts a string to one; another type fails conversion. The parser
-neither resolves nor rewrites paths. At use, the sandbox resolves the path
-against its directory grants; no ambient filesystem is a fallback.
+neither resolves nor rewrites paths. At use, a stage resolves paths only
+through directory grants supplied by the launcher from the caller's
+authority; a stage may receive fewer grants than the caller has. A path
+value neither carries a grant nor creates one. There is no ambient
+filesystem fallback.
 
 ## Concrete cases
 
