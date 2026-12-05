@@ -96,18 +96,18 @@ For `i32` (and the same rules scaled to other integer widths):
 
 | Expression | Result | Notes |
 | --- | --- | --- |
-| `i32.MAX + 1` | trap | checked addition overflows |
-| `i32.MAX +% 1` | `i32.MIN` | wrapping addition |
-| `-i32.MIN` | trap | negation of minimum value |
-| `i32.MIN // -1` | trap | floor division overflow |
+| `2147483647 + 1` | trap | checked addition overflows |
+| `2147483647 +% 1` | `-2147483648` | wrapping addition |
+| `-(-2147483648)` | trap | negation of minimum value |
+| `-2147483648 // -1` | trap | floor division overflow |
 | `-7 // 3` | `-3` | floor division (towards -∞) |
 | `-7 % 3` | `2` | floor remainder (sign of divisor) |
 | `-7 // -3` | `2` | floor division |
 | `-7 % -3` | `-1` | floor remainder |
 
-`quot` and `rem` follow truncating (towards zero) division and remainder, with the same traps on zero divisor and on signed `MIN // -1` / `MIN % -1`.
+`quot` and `rem` follow truncating (towards zero) division and remainder, with the same traps on zero divisor and on signed minimum value divided or remaindered by -1.
 
-These outcomes are identical whether the expression is evaluated at compile time (constant expression) or at run time. A trap in a constant expression is a compile-time error that names the source location; a trap at run time reports the same location and exits as specified in the ABI.
+These outcomes are identical whether the expression is evaluated at compile time (constant expression) or at run time. A trap in a constant expression is a compile-time error that names the source location; a trap at run time reports the same location and exits with status 134 (see [Trap reporting](abi-x86-64.md#trap-reporting)).
 
 ### Floating point
 
@@ -357,10 +357,10 @@ Hand-calculated results for the expressions that pin the scalar rules. These are
 
 | Source | Type context | Outcome |
 | --- | --- | --- |
-| `i32.MAX + 1` | — | trap |
-| `i32.MAX +% 1` | — | `i32.MIN` |
-| `-i32.MIN` | — | trap |
-| `i32.MIN // -1` | — | trap |
+| `2147483647 + 1` | — | trap |
+| `2147483647 +% 1` | — | `-2147483648` |
+| `-(-2147483648)` | — | trap |
+| `-2147483648 // -1` | — | trap |
 | `-7 // 3` | `i32` | `-3` |
 | `-7 % 3` | `i32` | `2` |
 | `-7 // -3` | `i32` | `2` |
@@ -370,7 +370,7 @@ Hand-calculated results for the expressions that pin the scalar rules. These are
 | `u8(-1)` | — | trap |
 | `-1 as u8` | — | `255` |
 | `i32(300)` | — | trap |
-| `300 as i8` | — | `44` |
+| `300 as i8` | — | `44`
 
 All traps name the source location of the offending operation. Constant expressions and run-time evaluation produce identical outcomes and diagnostics.
 
