@@ -391,6 +391,7 @@ apart from listed and justified exclusions (for example, the C API).
   columns, and the full query set (filter, sort, group, join, set
   operations, aggregates, windows), so pipelines run as a few array
   operations rather than a loop per row.
+- Verify the scalar file-table query and join against the [hand-worked cases](spec/arrays.md#observable-behaviour). Then exercise the caller-owned bitmap `where` kernel. At P9 compare scalar and AVX2 values, validity, order, traps, callback traces and writes. Measure built-ins and callback workloads separately.
 - Fast start-up: a bytecode cache keyed by cache key, and a heap snapshot
   of the initialised shell.
 - A line editor with completion driven by command signatures and types,
