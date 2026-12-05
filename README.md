@@ -1,5 +1,7 @@
 # Lub
 
+<p align="center"><img src="docs/art/bootstrap.webp" width="240" alt="Bootstrap, Lub’s horned Forge-Imp, holds a hammer and rolled plans with a glowing coal in its furnace belly"></p>
+
 Lub (Lua, Lub) brings Lua and Luau together with a typed systems tier and
 Terra-style compile-time staging.
 
