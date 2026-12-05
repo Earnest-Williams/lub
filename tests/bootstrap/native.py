@@ -119,13 +119,28 @@ def main():
             "local t:i32=6 return t", 6)
         run("if 1==1 then " * 64 + "return 31 " + "end " * 64 + "return 0", 31)
 
+        run("if 1==1 then return 7 -- comment\n else return 9 end return 0", 7)
+        run("if 1==0 then return 7 else return 9 -- comment\n end return 0", 9)
+        for source, stream in [(PREFIX + "return 0 end", "stdout"), ("invalid", "stderr")]:
+            reader, writer = os.pipe()
+            os.close(reader)
+            with os.fdopen(writer, "wb") as closed_pipe:
+                result = subprocess.run([seed], input=source.encode(), timeout=3,
+                                        **{stream: closed_pipe})
+                assert result.returncode == 2, (stream, result.returncode)
+
         invalid = ["return 2147483648", "return -2147483649", "return z",
                    "local z:i32=z return z", "local z:i32=0 local z:i32=2 return z",
                    "return 2*", "return (1+2", "return 123x", "return 1 end extra",
                    "local if:i32=1 return 1", "return 1\x00", "--[=[ ignored\nreturn 3",
                    "return " + "(" * 129 + "1" + ")" * 129,
                    " ".join(f"local v{i}:i32=0" for i in range(65)) + " return 1"]
-        invalid.extend(["if 1 then return 1 end return 0",
+        invalid.extend(["if 1==1 then return 7 local x:i32=1 end return 0",
+                        "local x:i32=0 while x==0 do return 7 x=1 end return 0",
+                        "if 1==0 then else return 7 return 8 end return 0",
+                        "if 1==1 then return 7 elsewhere end return 0",
+                        "while 1==1 do return 1 else end return 0",
+                        "if 1 then return 1 end return 0",
                         "if 1==1 then local t:i32=1 end return t",
                         "if 1==1 then else else end return 0",
                         "while 1==1 do else end return 0",
