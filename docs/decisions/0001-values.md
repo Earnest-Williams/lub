@@ -14,3 +14,12 @@ to arguments, results and observed table entries.
 The C fixture in tests/abi is an independently compiled layout and numeric
 boundary oracle for the future Lub implementation. Its two numeric tag
 values are fixture-local. Run python3 tools/check.py on Linux x86-64.
+
+The C/assembly call fixture checks the 16-byte value in registers and
+distinguishes two System V AMD64 cases. At entry to an ordinary function
+in these tests, `(rsp + 8) % 16 == 0` because `call` pushed a return
+address. This is not a process-entry rule. A by-value `MEMORY` argument
+goes on the stack without consuming an integer argument register. A
+`MEMORY` result instead uses caller-provided storage: the caller passes
+its address in `rdi` and the callee returns that address in `rax`.
+The fixture tests the host ABI, not generated Lub code.
