@@ -16,9 +16,9 @@ under the System V calling convention).
    Traps (overflow, bounds, null) stop the program deterministically and cannot
    be caught. Errors can be inspected, propagated or recovered from. See
    [Traps](systems-types.md#traps).
-2. **No implicit unwinding in systems code.** A systems function does not
-   automatically run cleanup when an error is returned. Cleanup is explicit via
-   `defer` or `errdefer`.
+2. **Systems error values are returned normally.** Returning or propagating
+   an error does not unwind unrelated caller frames. Cleanup runs only
+   where explicitly registered with `defer` or `errdefer`.
 3. **Error sets are part of the type.** A function that may return an error
    declares the set of error values it can produce. The compiler checks that
    every possible error is handled or declared.
@@ -68,7 +68,7 @@ systems function read(f: *File, buf: []u8): !IoError ( usize )
   return n
 end
 
-systems function main(): !IoError ( i32 )
+systems function process_config(): !IoError ( i32 )
   local f = try open("config")
   defer f:close()
   -- ...
@@ -92,7 +92,7 @@ end
 ```lua
 systems function process(path: []const u8): !IoError ( i32 )
   local f = try open(path)
-  defer f:close()               -- always runs on any exit
+  defer f:close()               -- runs on successful and error returns
 
   local buf = try alloc(4096)
   errdefer free(buf)            -- runs only if this function returns an error
@@ -103,8 +103,8 @@ end
 ```
 
 - `defer stmt` schedules `stmt` to run when the current function returns,
-  whether by a normal `return` or by an error return. Defers run in reverse
-  order of declaration (last-in, first-out).
+  whether by a normal `return` or by an error return. Registered defers run
+  in reverse registration order (last-in, first-out).
 - `errdefer stmt` is the same, but runs only when the function returns an
   error. It does not run on a successful return.
 - Both may appear anywhere a statement may appear. They do not affect the
@@ -116,11 +116,30 @@ end
   before the ordinary error continues to unwind. This uses the stack maps
   and unwind information from roadmap decision 4.
 
-## Interaction with traps
+## Recoverable errors and traps
 
-A trap never runs `defer` or `errdefer`. It stops the program immediately
-(or enters the kernel trap handler). This is intentional: a trap means a
-programming error, not a recoverable failure.
+A recoverable error is an ordinary return. A trap is not a return, cannot
+be caught by systems code, and does not run `defer` or `errdefer`. If a
+cleanup action itself traps, subsequent cleanup actions do not run.
+
+| Event | Result | Effect on writes |
+| --- | --- | --- |
+| An operation promises not to modify its output on insufficient capacity, and the buffer is one slot too small | The operation's documented shortage result | The promised output span is unchanged |
+| A checked store attempts an out-of-bounds index or fails its checked null test | Trap, reported by the platform | That store does not write; earlier writes and other effects are not undone |
+| A call performs I/O and then returns an error, directly or via `try` | Ordinary error return, with declared cleanup | Earlier effects are not automatically undone; the I/O API defines how to learn what completed |
+
+The first row is an operation contract, not a feature of all error unions
+or all checked code. For a bounded buffer fill that specifies unchanged
+output on shortage, check capacity before modifying that output; its API
+defines whether to return an error, the required count (as with bitmap
+`where`), or another shortage result. It does not imply transactional
+memory, rollback of completed calls, or reversal of external effects.
+
+A run-time trap supplies a source location and the failed check to its
+platform reporter. Linux M1 attempts stderr output and terminates with
+`exit_group(134)` (see [ABI trap reporting](abi-x86-64.md#trap-reporting)).
+Eidolon reports a sandbox failure. A trap does not authorize the failed
+sandbox to publish a draft.
 
 ## Ordinary tier
 
@@ -139,9 +158,9 @@ function (to be specified with the minimal systems library).
 
 ## Decisions to confirm
 
-1. **Error unions modelled on Zig** (`!E (T)`, `try`, `errdefer`).
-2. **No implicit unwinding** in systems code; cleanup is always explicit.
-3. **`defer` always runs, `errdefer` only on error.**
+1. **Error unions modelled on Zig** (`!E (T)`, `try`, `errdefer`). *(resolved for M1)*
+2. **Systems errors are normal returns**, with explicitly registered cleanup.
+3. **`defer` runs on a return; `errdefer` only on an error return.** Neither runs on a trap.
 4. **Ordinary errors run systems `defer`s** when crossing the boundary, using
    unwind information.
 5. **Errors are tags only** in M1; payloads later.
