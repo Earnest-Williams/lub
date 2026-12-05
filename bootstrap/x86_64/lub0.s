@@ -643,8 +643,17 @@ reserved: .asciz "local","return","end","function","systems","i32","if","else","
 prologue:
     jmp program_entry
 report_overflow:
-    mov eax, edi
-    mov r8d, esi
+    # Ignore SIGPIPE first, so a broken stderr pipe cannot replace the
+    # trap's exit status with a signal (docs/spec/abi-x86-64.md).
+    mov r8d, esi                 # syscall preserves r8 and r9
+    mov r9d, edi
+    mov eax, 13                  # rt_sigaction(SIGPIPE, SIG_IGN, NULL, 8)
+    mov edi, 13
+    lea rsi, [rip + pipe_ignored]
+    xor edx, edx
+    mov r10d, 8
+    syscall
+    mov eax, r9d
     sub rsp, 64
     lea rdi, [rsp+63]
     mov byte ptr [rdi], 10
@@ -678,12 +687,14 @@ report_overflow:
     sub rdx, rax
     jnz .report_write
 .report_exit:
-    mov edi, 125
-    mov eax, 60
+    mov edi, 134                 # M1 trap status
+    mov eax, 231                 # exit_group
     syscall
 prefix: .ascii "lub0: i32 overflow '"
 operator_char: .ascii "?' at byte "
 prefix_end:
+.balign 8
+pipe_ignored: .quad 1, 0, 0, 0   # struct sigaction with SIG_IGN
 program_entry: .byte 0x48,0x89,0xe5,0x48,0x81,0xec,0,1,0,0
 prologue_end:
 plus: .byte 0x89,0xc1,0x58,0x01,0xc8
@@ -691,7 +702,7 @@ minus: .byte 0x89,0xc1,0x58,0x29,0xc8
 times: .byte 0x89,0xc1,0x58,0x0f,0xaf,0xc1
 epilogue:
     mov edi, eax
-    mov eax, 60
+    mov eax, 231                 # exit_group
     syscall
 epilogue_end:
 bad: .ascii "lub0: invalid or unsupported source\n"

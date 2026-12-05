@@ -1,5 +1,12 @@
-"""Run from the checkout with python3 -m unittest discover -s tests/arrays -p file_table.py."""
+"""Check the scalar file-table reference against the arrays spec fixture.
+
+Run directly (python3 tests/arrays/file_table.py) or through unittest.
+"""
+import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from reference.file_table import I64_MAX, group_files, join_files, totals_by_extension
 
@@ -34,3 +41,7 @@ class FileTableTests(unittest.TestCase):
     def test_zero_pairs(self):
         self.assertEqual(join_files([(None, 0)], [(None, 0)], max_pairs=0), [])
         self.assertEqual(join_files([], RIGHT, left_join=True, max_pairs=0), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
