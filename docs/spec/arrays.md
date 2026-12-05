@@ -1,9 +1,6 @@
 # Arrays and tables
 
-**Status: proposal, 5 December 2026. Nothing is implemented.** The three
-[decisions recorded](#decisions-recorded) are agreed; everything else here
-is proposed and may change. Function names and the exact glyph list will be
-settled before the ordinary-tier half is frozen (P7).
+**Status: partially agreed specification, 5 December 2026. Nothing is implemented.** The [recorded decisions](#decisions-recorded) and [observable behaviour](#observable-behaviour) are agreed. Other details remain proposals, including function names and the exact glyph list.
 
 ## Purpose
 
@@ -35,11 +32,7 @@ machine-learning tensor framework.
 
 ## Why whole-array operations suit Lub
 
-1. **They make the interpreter fast without a JIT.** The interpreter pays
-   its overhead once per array operation, not once per element; the
-   element loops run in compiled systems-tier code. Data work in the shell
-   gets most of a JIT's benefit while the JIT stays gated on a workload
-   (roadmap, P10).
+1. **Built-in operations amortise interpreter dispatch.** A built-in kernel loops over elements in systems code. An ordinary callback passed to `each` may enter the VM for every element.
 2. **Staging makes them fast in systems code.** An expression such as
    `a + b * c` is fused at compile time into one loop with no temporary
    arrays, specialised for its element type. The hardware profile, a build
@@ -55,14 +48,13 @@ An array has an **element type**, a **shape** (a list of non-negative
 lengths, one per axis; its length is the *rank*) and its elements.
 
 - **Element types:** the systems tier's sized integers (`i8` to `i64`, `u8`
-  to `u64`), `f32`, `f64`, and **`bool`, stored one bit per element**. Exact
+  to `u64`), `f32`, `f64`, and **`bool`, stored one bit per element**. Tables also support byte-string columns (see below). Exact
   64-bit integers are available in both tiers.
 - **Rank:** 0 (a scalar) and up. Scalars, vectors (rank 1) and matrices
   (rank 2) are the common cases; nothing limits rank to 2.
 - **Major cells:** the sub-arrays along the first axis. The rows of a matrix
   are its major cells. Operations such as `grade`, `unique` and `index_of`
-  work on major cells, so a matrix of key columns sorts, deduplicates and
-  joins on whole rows (composite keys).
+  work on major cells, so homogeneous matrix rows can be compared as units.
 - **Layout:** elements are stored in row-major order. A *shaped view* adds
   strides, so a transpose, a column, a sub-matrix or a reversal is a view of
   the same memory and copies nothing.
@@ -221,9 +213,7 @@ column, filling with missing values, as SQL's window functions do.
 | `t:semi_join(u, on)` | — | `WHERE EXISTS` | rows of `t` with a match (`member`) |
 | `t:anti_join(u, on)` | — | `WHERE NOT EXISTS` | rows of `t` without a match |
 
-A join on several columns is a join on the rows of the matrix those columns
-form, using major cells. Joins that match one key to many rows use
-`grade` and `interval_index`, so their cost is a sort, not a nested loop.
+A composite key is an ordered tuple of fields from independently typed columns. Compare corresponding fields in their declared types. Duplicate keys require all matching row pairs. A sorted interval lookup can find each matching range; execution cost also includes emitting every output pair.
 
 ## Rules that keep results deterministic
 
@@ -234,16 +224,94 @@ the same output, so these orders are part of the specification:
   SQL leaves the order of ties unspecified; Lub does not.
 - **`unique`, `union` and `key` keep first-appearance order.** Groups come
   out in the order their keys first appear. Sorting is always explicit.
-- **Floating-point reductions use one specified order:** the array is split
-  into fixed-size blocks, each block is reduced left to right, and the
-  block results are combined in a fixed binary tree. The result is
-  bit-identical whatever the SIMD width, core count or tier. Integer
-  reductions are exact and need no such rule; they follow the tier's
-  integer arithmetic rules on overflow (in the systems tier, a trap unless
-  a wrapping function is used).
+- Numeric grouping, overflow and reproducibility follow the contracts below.
 - **Comparisons of floats** in `grade`, `unique`, `index_of` and `key` use a
   total order: `-0` equals `+0`, and every NaN equals every other NaN and
   sorts after all numbers.
+
+## Observable behaviour
+
+### Reductions and scans
+
+`reduce(f, a)` folds each selected axis from the right. For three elements
+the inner call is `f(b,c)`, followed by `f(a,result)`. A checked operation
+may trap at either call. The existing identity and missing-value rules apply.
+`scan(f, a)` gives the right reduction of each successive nonempty prefix.
+For subtraction over `[10,7,2]`, the reduction is 5 and the scan is
+`[10,3,5]`. The initial generic scan supports pure callbacks; effectful
+scan callbacks require a specified invocation order and count before admission.
+
+Named integer `sum` skips missing elements, computes the mathematical
+total, and checks the declared result type once. An all-missing or empty
+input gives missing. For an i64 result, `[MAX,1,-1]` sums to MAX and
+`[MAX,1]` overflows. A two-word accumulator suffices for 64-bit elements
+and a 64-bit element count. Checked generic addition retains its per-call
+overflow semantics.
+
+Named floating-point `sum` requires a single versioned scalar algorithm:
+specify block length, traversal, rounding at each addition, pairing of
+block totals, treatment of an odd tail and placement of missing elements
+before freezing its golden bits. Scalar, SIMD and parallel kernels must
+match those bits, including for cancellation across block boundaries.
+
+### Table keys and materialisation
+
+Store each string column as offsets into a byte buffer with optional
+validity. Compare strings by bytes in lexicographic order. Empty strings
+are present values. Group missing keys together when their other fields
+match. Equality joins require every key field to be present and equal.
+Enumerate results in left input order, then right input order within each
+match. A left join emits one missing right side for an unmatched left row.
+Check output cardinality, byte-size arithmetic and the job's allocation
+budget before materialising results. Failure leaves both inputs intact.
+
+A scalar reference must pass this file-table fixture. Let N be exactly
+2^53. The left rows (extension, i64 size), in order, are
+`[("x",N), ("",1), ("x",N+1), (missing,2), ("x",N), (missing,3)]`.
+Group by extension in first-appearance order. The expected rows
+(extension, sum of sizes, row count, present extension count) are
+`[("x",3*N+1,3,3), ("",1,1,1), (missing,5,2,0)]`.
+Here `count()` counts rows and `count("ext")` counts present values.
+Filtering to present extensions and sorting totals descending gives
+`[("x",3*N+1), ("",1)]`.
+
+Join on both fields against right rows
+`[("x",N), ("x",N+1), ("x",N), (missing,2), ("x",N)]`.
+The expected inner-join row pairs (ordinary indexes) are
+`[(1,1),(1,3),(1,5),(3,2),(5,1),(5,3),(5,5)]`. The left join also
+retains rows 2, 4 and 6 at their input positions with missing right fields.
+
+### Positions across tiers
+
+Index vectors carry position semantics. The same position reads as 1 in
+ordinary code and 0 in systems code for the first row. Implementations
+can store zero-based offsets and convert at observation. The lookup miss
+reads as length+1 in ordinary code and length in systems code. Subscripting
+with it fails bounds checking. Joins carry match validity separately.
+
+Grade `[20,10]` in ordinary Lub, apply the permutation in systems Lub,
+and return it: the observed indexes are `[2,1]`, `[1,0]`, then `[2,1]`,
+and both tiers select `[10,20]`. Also exercise an empty input, repeated
+positions, a lookup miss in each direction and a plain i64 vector whose
+numbers survive both crossings unchanged.
+
+### Effects, fusion and bounded output
+
+APL expression evaluation proceeds right to left. Reduction grouping is
+defined above. `each` traverses elements in logical row-major order.
+Fusion must preserve callback order and count, the first reported trap
+and its location, and caller-visible writes up to failure. Compare scalar
+and fused execution with two logging callbacks, competing traps in
+successive operations, and overlapping input and output views. Use scalar
+execution whenever an optimisation cannot preserve those observations.
+
+The first Eidolon-facing kernel is bitmap `where` into caller-owned
+storage. Count live positions within the logical bit length. If capacity
+is insufficient, return the required count and leave the entire output
+untouched. Check empty, partial-byte, exact-capacity and one-short cases
+with guard values around the output. For logical bits `[1,0,1]` the systems
+result is `[0,2]`; capacity one reports two and preserves the guard values
+and output slot.
 
 ## Glyphs
 
@@ -310,7 +378,7 @@ local scaled = apl[[ 2 × 3 + 4 ]]           -- 14, as in APL
   - `?` (roll and deal), which needs entropy; a granted random source may
     allow it later;
   - all system names (`⎕` and `⍞`), and input and output;
-  - `⍕` (format) until string columns exist;
+  - `⍕` (format) pending a formatting contract;
   - any operation whose argument or result would be a nested array, such
     as `⊂`, `⊃`, `⊆`, monadic `↑` and `↓`, and `⍳` of a vector. These
     follow whatever is decided for [nested arrays](#open-questions).
@@ -333,8 +401,7 @@ local scaled = apl[[ 2 × 3 + 4 ]]           -- 14, as in APL
 - Long-bracket levels work as in Lua: `apl[==[ a[b[1]] ]==]` may contain
   `]]`.
 - The block lowers to the same array operations as the named functions, so
-  it fuses in systems code and makes one kernel call per operation in
-  ordinary code.
+  it fuses in systems code and dispatches built-ins to native kernels in ordinary code. User callbacks retain their observable effects.
 - Errors point at the glyph inside the block, and name the APL construct.
 - Under the kernel profile, a block that would allocate is a compile-time
   error, as for the named functions.
@@ -360,8 +427,7 @@ local scaled = apl[[ 2 × 3 + 4 ]]           -- 14, as in APL
 ## The ordinary tier
 
 - An array is a value of its own type, holding typed elements in one buffer.
-  Each array operation is a single call into a systems-tier kernel, so the
-  interpreter's cost is per operation, not per element.
+  Built-ins dispatch to systems-tier kernels. A user callback may incur interpreter work per element.
 - Arrays and tables are shared across isolates by transferring their
   buffers' ownership, or by freezing them.
 - In the shell, tables are what pipelines carry, and the terminal renders
@@ -378,6 +444,8 @@ Agreed by Earnest on 5 December 2026:
 3. **Infix APL is included, inside delimited APL expressions**
    (`apl[[ ... ]]`), with APL's own rules and every relevant glyph,
    including glyphs that are Lua or Lub tokens outside the delimiters.
+
+4. The reduction, table-key, cross-tier position, callback and bounded-output contracts in [Observable behaviour](#observable-behaviour) are accepted.
 
 ## Open questions
 
@@ -399,7 +467,7 @@ Each has a recommendation that Earnest has not yet confirmed.
   `compress` expresses them, with their cost visible.
 - **Nested arrays.** *Recommendation: one level of list columns, not
   general boxing.* As in Apache Arrow, a list column is an offsets array
-  plus one flat array of values. It covers string columns, tags and groups
+  plus one flat array of values. It covers tags and groups
   kept as values, without a pointer per element. APL's arbitrary nesting
   stays out.
 - **Missing values in the systems tier.** *Recommendation: explicit only.*
