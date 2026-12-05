@@ -443,8 +443,8 @@ behind a branch not taken must not trap and must not reject the build.
 8. **Static storage** is `systems static name: T = constant`, with
    constant initializers only. Added for the
    [bootstrap subset](bootstrap-subset.md), whose compiler keeps its
-   tables in statics.
+   tables in statics. *(decided)*
 9. **A minus sign applied directly to an integer literal** belongs to the
-   literal for range checking.
+   literal for range checking. *(decided)*
 10. **`[]T` converts implicitly to `[]const T`,** and nothing else
-    converts implicitly.
+    converts implicitly. *(decided)*

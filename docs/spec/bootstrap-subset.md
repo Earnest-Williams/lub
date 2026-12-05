@@ -419,10 +419,8 @@ The subset rests on three decisions of
   annotations, used throughout.
 
 It also depends on three additions recorded in systems-types.md with this
-draft and not yet confirmed: static storage (`systems static`), negative
-literals and the `[]T` to `[]const T` conversion (decisions 8 to 10).
-Changing any of them changes S2 or S3 before `lub1` is written against
-it.
+draft, also decided: static storage (`systems static`), negative literals
+and the `[]T` to `[]const T` conversion (decisions 8 to 10).
 
 ## Not in the subset
 
