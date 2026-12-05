@@ -56,7 +56,8 @@ def main():
         run("return (2+3)*4", 20)
         run("return 20-7-2", 11)
         run("return -2147483648 + 2147483647", 255)
-        run("return 125", 125)
+        run("return 134", 134)
+        run("return 390", 134)
         traps = [("return 2147483647 + 1", "+", 0),
                  ("return -2147483648 - 1", "-", 1),
                  ("return 50000 * 50000", "*", 0),
@@ -66,7 +67,13 @@ def main():
             pieces = body.split(op)
             offset = len((PREFIX + op.join(pieces[:occurrence + 1])).encode())
             message = f"lub0: i32 overflow '{op}' at byte {offset}\n".encode()
-            run(body, 125, message)
+            run(body, 134, message)
+        # A trap's status survives a broken stderr pipe: no SIGPIPE death.
+        reader, writer = os.pipe()
+        os.close(reader)
+        broken = subprocess.run([program], stderr=writer, timeout=3)
+        os.close(writer)
+        assert broken.returncode == 134, broken.returncode
         run("-- leading comment\r\nreturn 6 -- ignore x\n + 4", 10)
         run(" ".join(f"local v{i}:i32={i}" for i in range(64)) + " return v63", 63)
         rng = random.Random(42)

@@ -13,6 +13,13 @@ jobs:
       - run: python3 tools/check.py
         env:
           CC: ${{ matrix.cc }}
+  arrays:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 tests/arrays/bitmap_where.py
+      - run: python3 tests/arrays/bitmap_where_guard.py
+      - run: python3 tests/arrays/file_table.py
   source-spans:
     runs-on: ubuntu-24.04
     steps:
