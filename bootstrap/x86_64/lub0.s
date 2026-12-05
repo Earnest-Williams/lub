@@ -4,6 +4,14 @@
 .global _start
 .section .text
 _start:
+    mov eax, 13                 # rt_sigaction(SIGPIPE, SIG_IGN, NULL, 8)
+    mov edi, 13
+    lea rsi, [rip + ignore_pipe]
+    xor edx, edx
+    mov r10d, 8
+    syscall
+    test rax, rax
+    js io_error
     lea r12, [rip + source]
     mov r13, r12
 .read:
@@ -105,7 +113,18 @@ _start:
     mov ecx, epilogue_end - epilogue
     call emit
     cmp dword ptr [rip + block_depth], 0
-    jne .statement
+    je .function_end
+    call skip
+    mov rdi, r12
+    call identifier
+    lea rsi, [rip + kw_else]
+    call equal_word
+    je block_else
+    lea rsi, [rip + kw_end]
+    call equal_word
+    je block_end
+    jmp syntax
+.function_end:
     lea rsi, [rip + kw_end]
     call expect
     call skip
@@ -581,6 +600,13 @@ fail:
     mov eax, 1
     mov edi, 2
     syscall
+    cmp rax, -4
+    je fail
+    test rax, rax
+    jle io_error
+    add rsi, rax
+    sub rdx, rax
+    jne fail
     mov edi, 1
     jmp exit
 io_error:
@@ -589,6 +615,8 @@ exit:
     mov eax, 60
     syscall
 .section .rodata
+.balign 8
+ignore_pipe: .quad 1, 0, 0, 0
 signature: .asciz "systems","function","main","(",")",":","i32"
 .byte 0
 decl_type: .asciz ":","i32","="
