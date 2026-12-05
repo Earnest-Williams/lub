@@ -257,11 +257,87 @@ gives with the tier's index origin. The tables above list every alias.
   about its meaning (monadic `↑`, for example).
 - Glyphs are called like functions: `⍋(sizes)`, `⍴(shape, a)`. For an
   operator glyph the function comes first: `⌿(add, a)`, `⌸(f, k, v)`.
-- **Infix use** in APL style (`a ⍴ b`, with right-to-left evaluation) is
-  not part of this draft. It needs precedence rules that interact with Lua's
-  grammar, and is an [open question](#open-questions).
+- **Infix use** is never part of Lub's own grammar. Mixing APL's rule (no
+  precedence, right to left) with Lua's precedence would make expressions
+  such as `2 × 3 + 4` mean different things in the two languages. Infix APL
+  is available instead inside [APL expressions](#apl-expressions), where
+  APL's rules apply exactly.
 - The formatter can convert between names and glyphs in either direction,
   so neither style is locked in by the source.
+
+## APL expressions
+
+`apl[[ ... ]]` is an expression written in APL, with APL's own rules, inside
+Lub code:
+
+```lua
+local mask   = apl[[ sizes > 1E6 ]]
+local big    = apl[[ mask / names ]]
+local totals = apl[[ exts {+/⍵}⌸ sizes ]]
+local scaled = apl[[ 2 × 3 + 4 ]]           -- 14, as in APL
+```
+
+### Rules inside the delimiters
+
+- **APL's grammar and evaluation:** infix functions, no precedence, right
+  to left, monadic and dyadic forms, operators binding to their operands,
+  strands (`1 2 3`), high minus (`¯1`), parentheses, `⍬`.
+- **Every relevant glyph is available, including those that are Lua or Lub
+  tokens outside the delimiters,** with its APL meaning: `,` `/` `\` `~` `|`
+  `*` `-` `+` `<` `>` `=` as well as `⍴ ≢ ⍪ ⌽ ⊖ ⍉ ↑ ↓ ⍳ ⍸ ∊ ⍷ ∪ ∩ ⍋ ⍒ ⌿ ⍀`
+  `× ÷ ⌈ ⌊ ⍟ ○ ! ∧ ∨ ⍲ ⍱ ≤ ≥ ≠ ≡`, the operators `¨ ⍨ ∘ ⍤ ⍥ ⍣ ⌸ ⌺ .`
+  and `∘.`, and `⊣ ⊢`. For example, `|` is residue, `~` is not and
+  without, `*` is power, and `,` is ravel and catenate.
+- **The reference is Dyalog APL** (version 19), configured with
+  `⎕IO` equal to the tier's index origin, `⎕ML←1`, and `⎕CT←0` and
+  `⎕DCT←0` so that comparisons are exact, as everywhere else in Lub. These
+  are all standard Dyalog settings, so where the semantics below do not
+  differ, an expression gives the same result as Dyalog.
+- **Names** inside the delimiters refer to Lub variables in scope. A Lub
+  function used as an APL function is called with one argument in monadic
+  position and two (`⍺`, then `⍵`) in dyadic position.
+- **Local assignment and statements:** `x←expr` creates a name local to the
+  block; `⋄` separates statements; the block's value is the value of its
+  last statement. Nothing inside the block can assign to a Lub variable
+  outside it: results leave only as the block's value.
+- **Direct functions** (`{⍺+⍵}`, a single expression using `⍺` and `⍵`) are
+  supported. Guards (`:`) and self-reference (`∇`) are deferred.
+
+### What is excluded, and the intended differences from Dyalog
+
+- **Excluded, as compile-time errors:**
+  - `⍎` (execute) and anything else that evaluates text at run time;
+  - `?` (roll and deal), which needs entropy; a granted random source may
+    allow it later;
+  - all system names (`⎕` and `⍞`), and input and output;
+  - `⍕` (format) until string columns exist;
+  - any operation whose argument or result would be a nested array, such
+    as `⊂`, `⊃`, `⊆`, monadic `↑` and `↓`, and `⍳` of a vector. These
+    follow whatever is decided for [nested arrays](#open-questions).
+- **Integer overflow:** Dyalog silently converts an overflowing integer
+  result to floating point. Lub does not: overflow follows the tier's
+  integer rules (an error in ordinary code, a trap in systems code).
+- **Element types:** Lub arrays have fixed element types (`u8`, `i64`,
+  `f64` and so on), while APL chooses representations internally. The type
+  of each result follows Lub's rules for element types, so a result can
+  differ from Dyalog's only where Dyalog's value would not fit Lub's type,
+  and that case is an error, never a silent change.
+
+### How it is compiled
+
+- `apl[[ ... ]]` is already valid Lua syntax: a call of `apl` with a long
+  string. In a Lub-dialect chunk, when `apl` names the built-in (it is not
+  shadowed by a local), the compiler treats the string as APL source and
+  **parses it at compile time through staging.** There is no parsing and no
+  evaluation at run time.
+- Long-bracket levels work as in Lua: `apl[==[ a[b[1]] ]==]` may contain
+  `]]`.
+- The block lowers to the same array operations as the named functions, so
+  it fuses in systems code and makes one kernel call per operation in
+  ordinary code.
+- Errors point at the glyph inside the block, and name the APL construct.
+- Under the kernel profile, a block that would allocate is a compile-time
+  error, as for the named functions.
 
 ## The systems tier
 
@@ -299,15 +375,36 @@ Agreed by Earnest on 5 December 2026:
    Lub function exactly, one to one.
 2. **The full data-query set is included:** everything APL and SQL have in
    common, not only numeric arrays.
+3. **Infix APL is included, inside delimited APL expressions**
+   (`apl[[ ... ]]`), with APL's own rules and every relevant glyph,
+   including glyphs that are Lua or Lub tokens outside the delimiters.
 
 ## Open questions
 
-- **Infix glyphs:** whether `a ⍴ b` style is ever wanted, and with what
-  precedence.
-- **Nested arrays:** whether APL's boxed arrays are needed beyond tables.
-- **Missing values in the systems tier:** whether shaped views carry a
-  validity bitmap, or only the ordinary tier does.
-- **Joins beyond equality:** range and as-of joins (common in time series)
-  could build on `interval_index`.
-- **Persistence:** whether a table can be stored as EidolonFS objects (one
-  object per column) and mapped back without parsing.
+Each has a recommendation that Earnest has not yet confirmed.
+
+- **Persistence.** *Recommendation: yes.* Store a table as a small manifest
+  object listing one EidolonFS object per column, with element types and
+  validity bitmaps. Generations version a table; deduplication shares every
+  unchanged chunk of an appended-to column; columns can be mapped read-only
+  without parsing once Eidolon's shared-mapping rules exist. This needs a
+  canonical encoding (fixed byte order and layout), and tables below a size
+  threshold are stored inline as one object.
+- **Range and as-of joins.** *Recommendation: yes, right after equality
+  joins.* They cost a sort and a search, using `grade` and
+  `interval_index`. Eidolon's data is mostly ordered in time (logs,
+  receipts, generations, accounting), and an as-of join answers "which
+  generation was live at time t" for a whole column at once. General
+  joins on arbitrary conditions are not added; `outer` followed by
+  `compress` expresses them, with their cost visible.
+- **Nested arrays.** *Recommendation: one level of list columns, not
+  general boxing.* As in Apache Arrow, a list column is an offsets array
+  plus one flat array of values. It covers string columns, tags and groups
+  kept as values, without a pointer per element. APL's arbitrary nesting
+  stays out.
+- **Missing values in the systems tier.** *Recommendation: explicit only.*
+  A plain view stays a pointer and a length with no hidden validity bits.
+  Systems code that handles data with missing values uses an explicit
+  masked type (a view paired with a validity bitmap), and kernels that
+  accept missing values say so in their types. The ordinary tier's arrays
+  convert to and from that pair at the boundary.
