@@ -4,17 +4,23 @@
 yet.** Lub started as the self-hosting language for
 [Eidolon](https://github.com/Earnest-Williams/eidolon). The language and its
 toolchain live here; Eidolon's integration contract (build authority, the
-sealed-artifact handoff, trial and promotion) stays in Eidolon's own
-`docs/lub-design.md`.
+sealed-artifact handoff, trial and promotion) stays in
+[Eidolon's integration contract](https://github.com/Earnest-Williams/eidolon/blob/main/docs/lub-design.md).
 
 ## Goal
 
 Lub (Lua, Lub) is a superset of Lua and Luau with a typed systems tier and
-compile-time staging, and a compiler small enough to understand. Lua code
-works. Luau code works. Lub code can go all the way down: a runtime, a
-compiler, eventually an operating system kernel. Lub is meant to be
-*sufficient* to build the systems it targets, never the only way to build
-them.
+compile-time staging, and a compiler small enough to understand. Lub
+targets Lua and Luau source compatibility for the supported dialects.
+The systems tier can implement the compiler, the VM and eventually an
+operating system kernel.
+
+The native bootstrap starts from a small assembly or machine-code seed.
+It builds Lub from Lub source, with no C or C++ compiler, runtime or
+prebuilt object required by the toolchain. Ultimately Eidolon can use
+that toolchain to build, try and recover from a successor image. Lub is
+meant to be *sufficient* to build Eidolon. Clang remains a supported build
+path.
 
 ## Platforms
 
@@ -72,13 +78,23 @@ errors) and on coroutine close.
 **Two tiers.**
 
 - The **ordinary tier** is Lua and Luau as written today: dynamic, garbage
-  collected, memory safe.
+  collected and memory safe within the VM. Native calls cross the FFI
+  boundary described below.
 - The **systems tier** takes its central idea from Terra. It has static
   types whose annotations change meaning (unlike Luau, where types are
   erased): sized integers, floats, fixed-layout structs, pointers and
   memory views, explicit allocation and no garbage collection. Privileged
   instructions are intrinsics. Systems-tier code is compiled to machine
   code ahead of time.
+
+**Native interop.** A LuaJIT-style FFI lets ordinary code call declared
+native functions and access native data with declared layouts. Lub
+declarations describe the function signature, layout and calling
+convention. This can include the platform's C ABI without C source,
+headers or a C compiler in the Lub build. The FFI is distinct from the
+C `lua_*` embedding API. The platform controls which native calls and
+memory regions are available to a program. On Eidolon, those bindings
+must respect the sandbox's grants.
 
 **Staging.** Ordinary code runs at compile time and generates or
 specialises systems-tier code: quotes, escapes and macros are ordinary
@@ -94,23 +110,25 @@ process.
 
 ## The compiler
 
-One front end, with outputs added as they are justified:
+One front end supports two compilation paths.
 
-1. **Systems tier to machine code** for x86-64, emitting ELF (and PE/COFF
-   where a platform needs it, such as a UEFI image), with its own assembler and linker. Each
-   function's declarations are resolved and its staging expanded before
-   it is emitted, which allows forward references, recursive types, layout
-   checks and readable errors from generated code. The emitter stays small
-   and direct; there is no "one pass" constraint.
-2. **Ordinary tier to bytecode** for the VM.
-3. **Later and off the critical path:** a JIT, then cached native code. See
+1. **Systems tier to native code ahead of time.** Take TinyCC as a model
+   for a small, fast compiler. For the first milestone, emit x86-64
+   machine code directly into a minimal Linux ELF. The compiler can also
+   emit assembly for a declared assembler. Both routes go from Lub to
+   machine code without generating C or C++. Add object formats, general
+   assembly and linking support as targets need them, including PE/COFF
+   for a UEFI image. As the compiler grows, resolve declarations and
+   expand staging before emitting each function so it can check layouts,
+   handle forward references and report errors in generated code.
+2. **Ordinary tier to bytecode.** Compile Lua, Luau and ordinary Lub to
+   bytecode interpreted by a VM written in systems-tier Lub. A LuaJIT-style
+   JIT can later compile hot ordinary-tier code to machine code. See
    [deferred work](#deferred-work).
 
-The compiler's logic is written in ordinary Luau. At first it runs on the
-C++ Luau (upstream Luau). It is closed into a native executable by
-compiling it to bytecode and packaging that bytecode with a VM built from
-the systems tier. Running the compiler itself as native machine code is a
-separate, later goal.
+The first self-hosting compiler is written in a small subset of the
+systems tier and runs as native machine code. It can build the VM once
+the systems path supports the VM's workload.
 
 ## Determinism
 
@@ -125,10 +143,24 @@ Reproducible builds are required from the first milestone.
 
 ## Bootstrap
 
-The claim for each stage names what actually runs and which tools and
-prebuilt inputs it may use. "No C compiler or prebuilt C objects were used
-to produce this executable" can be tested. "No C anywhere" cannot, while
-the seed runs on C++ Luau.
+1. **Start with a small x86-64 seed.** Supply machine code directly or
+   assemble the seed from x86-64 assembly with a declared tool. Record the
+   seed's source or byte listing, its digest, how it was produced and the
+   host ABI it expects. The seed only needs to compile the systems subset
+   used to write the first Lub compiler.
+2. **Build the first compiler from Lub source.** Run it to rebuild the
+   same source, then use that build to rebuild it again. Compare the last
+   two compiler binaries byte for byte. This establishes the fixed point
+   before the ordinary-tier VM exists.
+3. **Build the remaining toolchain in Lub.** Add the ordinary-tier
+   compiler and build its VM using the systems path.
+
+Record every tool and prebuilt input used, including anything needed to
+turn the seed source into executable bytes. The native bootstrap and
+build path uses no C or C++ tools, runtimes or prebuilt C/C++ objects. The host OS is a declared
+prerequisite. An assembler implemented in C can support development on a
+separate path. An upstream Luau prototype or reference implementation can also
+support development independently of the native bootstrap.
 
 - **Fixed point (repeatability):** the Lub-built toolchain rebuilds itself
   and the result is byte-identical.
@@ -149,13 +181,19 @@ Each is useful on its own.
 1. **Systems-tier compiler, Linux:** a small systems-tier program, with a
    fixed-layout struct and a checked result, compiled to a Linux ELF from
    recorded inputs; two builds are byte-identical.
-2. **Eidolon platform:** the same program built for Eidolon's native ABI.
-   Running it through Eidolon's `run` is an Eidolon acceptance test.
-3. **Bootstrap VM and fixed point:** the smallest VM that runs the
-   compiler's own workload, built from the systems tier, carries the
-   compiler's bytecode and rebuilds the compiler to identical bytes.
-   Diverse double-compiling is checked separately.
-4. **Conformance:** Lua 5.1 and Luau suites pass on the Lub VM.
+2. **Native compiler fixed point:** build the systems-tier compiler from
+   the x86-64 seed and rebuild it to identical bytes. Record the seed,
+   host and toolchain inputs for each stage. Diverse double-compiling is
+   checked separately.
+3. **Eidolon platform:** build the same smoke-test program for Eidolon's
+   native ABI and run it through `run`. Then use the toolchain inside
+   Eidolon to build a scalar or AVX2 component from declared inputs. The
+   controller checks the sealed output independently before promoting it
+   and keeps the confirmed component when a trial fails.
+4. **Ordinary-tier VM and conformance:** build the VM with the systems
+   compiler, run ordinary-tier bytecode, and exercise a declared native
+   call through the FFI. Check Lua 5.1 and Luau compatibility with their
+   conformance suites under the supported library profile.
 
 ## The systems tier and kernels
 
@@ -166,6 +204,9 @@ milestones above.
 
 ## Risks
 
+- **Bootstrap scope.** The seed's subset has to be expressive enough to
+  write a compiler. Keep it small enough to review and extend it against
+  the compiler's actual needs.
 - **Divergence from Luau.** The systems tier has its own semantics and
   type rules. Upstream Luau's type checker (about 100,000 lines of C++) is
   not part of the compiler.
@@ -179,11 +220,10 @@ Each needs its own justification when scheduled, and none is needed for
 the acceptance tests above.
 
 - **Full Lua compatibility,** including Lua 5.4.
-- **A full replacement for upstream Luau's runtime.** The bootstrap VM only
-  has to run the compiler's own workload. Replacing upstream Luau for a
-  platform's programs needs the Lub VM to match upstream semantics and that
-  platform's embedding (on Eidolon: its package loader, health checks,
-  budget hooks, libraries and native ABI).
+- **A full replacement for upstream Luau's runtime on Eidolon.** Running
+  the language suites is one step. Replacing upstream Luau also requires
+  compatibility with Eidolon's package loader, health checks, budget
+  hooks, libraries and native ABI.
 - **A JIT.** Dynamic code needs guards, interpreter fallback and
   coordination with the garbage collector, beyond reusing the emitter.
   Code is installed read-and-execute by the platform, so no page is ever
