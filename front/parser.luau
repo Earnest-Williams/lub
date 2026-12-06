@@ -29,6 +29,7 @@ local binops = {
 
 local function parse(source, options)
     options = options or {}
+    local dialect = options.dialect or "luau"
     local raw = tokensMod(source)
     if #raw == 1 and raw[1].kind == "eof" then
         local eof = syntax.token("eof", 0, 0, raw[1].leading or {}, nil)
@@ -36,6 +37,17 @@ local function parse(source, options)
     end
     local i = 1
     local diagnostics = {}
+
+    local function checkDialect(tok, feature)
+        if dialect == "lua51" then
+            diagnostics[#diagnostics + 1] = {
+                code = "dialect_unsupported",
+                first = tok.first,
+                limit = tok.limit,
+                detail = feature,
+            }
+        end
+    end
 
     local function peek()
         return raw[i]
@@ -77,6 +89,9 @@ local function parse(source, options)
         elseif tok.kind == "number" then
             return syntax.node("NumberExpr", {wrap(tok)})
         elseif tok.kind == "string" or tok.kind == "long_string" or tok.kind == "interp_simple" or tok.kind == "interp_begin" then
+            if tok.kind == "interp_simple" or tok.kind == "interp_begin" then
+                checkDialect(tok, "interpolated_string")
+            end
             return syntax.node("StringExpr", {wrap(tok)})
         elseif t == "..." then
             return syntax.node("VarargExpr", {wrap(tok)})
@@ -229,6 +244,7 @@ local function parse(source, options)
         elseif t == "break" then
             return syntax.node("BreakStat", {wrap(advance())})
         elseif t == "continue" then
+            checkDialect(tok, "continue")
             return syntax.node("ContinueStat", {wrap(advance())})
         elseif t == ";" then
             return syntax.node("EmptyStat", {wrap(advance())})
