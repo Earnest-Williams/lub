@@ -197,7 +197,10 @@ compile-time constant `usize`. Its size is `N * size(T)` and its alignment
 is that of `T`. Indexing is zero-based and checked as for views. Arrays are
 copied when assigned or passed by value. `[0]T` is allowed and has size 0.
 An array literal `{a, b, c}` takes its type from its context and must have
-exactly `N` elements; `{..zero}` is the all-zero array.
+exactly `N` elements; `{..zero}` is the all-zero array. An array that is
+addressable (a static or a local) has the methods of a view: `arr:view()`
+is the view of all its elements, with the array's constness, and
+`arr:sub(lo, hi)` is `arr:view():sub(lo, hi)`.
 
 ## Structs
 
