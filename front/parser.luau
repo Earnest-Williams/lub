@@ -207,6 +207,22 @@ local function parse(source, options)
                 if text(source, nextTok) == "end" then break end
             end
             return syntax.node("DoStat", children)
+        elseif t == "while" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "end" then break end
+            end
+            return syntax.node("WhileStat", children)
+        elseif t == "if" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "end" then break end
+            end
+            return syntax.node("IfStat", children)
         else
             -- Fall back to expression statement or raw
             return nil

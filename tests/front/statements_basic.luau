@@ -18,4 +18,6 @@ end
 check("return 1", "ReturnStat")
 check("break", "BreakStat")
 check("do end", "DoStat")
+check("while true do end", "WhileStat")
+check("if true then end", "IfStat")
 print("basic statement tests passed")
