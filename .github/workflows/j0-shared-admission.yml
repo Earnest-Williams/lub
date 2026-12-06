@@ -1,0 +1,47 @@
+name: Shared ELF admission
+on: [push, pull_request]
+permissions:
+  contents: read
+
+env:
+  EIDOLON_ABI_PIN: 5224234241d2555bcae5e1abb89285dc8db107a5
+  EIDOLON_ADMISSION_TOOL_PIN: 227d966cb7588901c06d3f36de033b85f556cc8c
+
+jobs:
+  elf-admit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Earnest-Williams/eidolon
+          ref: ${{ env.EIDOLON_ABI_PIN }}
+          path: .j0/abi
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Earnest-Williams/eidolon
+          ref: ${{ env.EIDOLON_ADMISSION_TOOL_PIN }}
+          path: .j0/tool
+          persist-credentials: false
+      - name: Build with the pinned Eidolon runtime
+        run: |
+          test "$(git -C .j0/abi rev-parse HEAD)" = "$EIDOLON_ABI_PIN"
+          test "$(git -C .j0/tool rev-parse HEAD)" = "$EIDOLON_ADMISSION_TOOL_PIN"
+          sh .j0/tool/tools/build_elf_admit.sh "$RUNNER_TEMP/elf-admit" .j0/abi
+      - name: Exercise Eidolon's admission fixtures
+        run: |
+          python3 .j0/tool/tests/check_elf_admit.py "$RUNNER_TEMP/elf-admit" --fixture-dir "$RUNNER_TEMP/elf-fixtures"
+      - name: Require admission through the Lub gate
+        run: |
+          python3 tests/bootstrap/check_eidolon_layout.py "$RUNNER_TEMP/elf-admit" "$RUNNER_TEMP/elf-fixtures/conforming.elf"
+      - name: Verify the Lub gate fails on a refused layout
+        run: |
+          if python3 tests/bootstrap/check_eidolon_layout.py "$RUNNER_TEMP/elf-admit" "$RUNNER_TEMP/elf-fixtures/writable-text.elf" > "$RUNNER_TEMP/admit-negative.log" 2>&1; then
+            cat "$RUNNER_TEMP/admit-negative.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/admit-negative.log"
+          grep -Fx 'refuse: invalid stored ELF' "$RUNNER_TEMP/admit-negative.log"
