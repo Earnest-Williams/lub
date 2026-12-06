@@ -181,6 +181,14 @@ local function parse(source, options)
             local tok = peek()
             if not tok then break end
             local t = text(source, tok)
+            if t == "::" then
+                advance()
+                -- Stub type: accept a name or simple token sequence until we hit a statement boundary
+                local typeTok = advance()
+                left = syntax.node("TypeAssertionExpr", {left, wrap(tok), wrap(typeTok or tok)})
+                -- Continue in case of further suffixes, but for the prototype stop here
+                break
+            end
             local info = binops[t]
             if not info or info[1] < minPrec then break end
             advance()
