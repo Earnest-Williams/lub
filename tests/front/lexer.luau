@@ -43,9 +43,18 @@ for _, good in ipairs({"0", "42", "3.", ".5", "3.25", "1e10", "1E+5", "2.5e-3", 
                 "0b1010", "1_000_000", "0xFF_FF", "0B1_0"}) do
     check(good, {{"number", good}})
 end
-for _, bad in ipairs({"1..2", "42...", "3x", "1e", "1e+", "0x", "0xg", "0b2", "1.2.3", "08z", "0x.8", "0x1.8p3", "0x1p4", "0x1P-2"}) do
+for _, bad in ipairs({"1..2", "42...", "3x", "1e", "1e+", "0x", "0xg", "0b2", "1.2.3", "08z", "0x1p4"}) do
     check(bad, {{"number", bad, "malformed_number"}})
 end
+for _, dialect in ipairs({"luau", "lua51"}) do
+    for _, head in ipairs({"0x1", "1e2", "0x1e", ".5e1"}) do
+        check(head .. "..2", {{"number", head}, {"symbol", ".."}, {"number", "2"}}, nil, dialect)
+    end
+    check("0x.8", {{"number", "0x", "malformed_number"}, {"number", ".8"}}, nil, dialect)
+    check("0x1.8p3", {{"number", "0x1"}, {"number", ".8p3", "malformed_number"}}, nil, dialect)
+    check("0x1P-2", {{"number", "0x1P", "malformed_number"}, {"symbol", "-"}, {"number", "2"}}, nil, dialect)
+end
+check("0b1..2", {{"number", "0b1"}, {"symbol", ".."}, {"number", "2"}})
 check("0x1p4", {{"number", "0x1p4"}}, nil, "lua51")
 check("a..5", {{"identifier","a"}, {"symbol",".."}, {"number","5"}})
 check("x.y", {{"identifier","x"}, {"symbol","."}, {"identifier","y"}})
@@ -116,6 +125,11 @@ check("x\n#!", {{"identifier", "x"}, {"whitespace", "\n"}, {"symbol", "#"}, {"un
 check("[[x[[y]]", {{"long_string", "[[x[[y]]", "nested_long_bracket"}}, nil, "lua51")
 check("[[x[[y]]", {{"long_string", "[[x[[y]]"}})
 check("[=[x[[y]=]", {{"long_string", "[=[x[[y]=]"}}, nil, "lua51")
+check("#!", {{"symbol", "#"}, {"unrecognized", "!", "unrecognized_byte"}})
+check("#!", {{"shebang", "#!"}}, nil, "lua51")
+check("[[x\0y]]", {{"long_string", "[[x", "unterminated_long_string"},
+    {"unrecognized", "\0", "unrecognized_byte"}, {"identifier", "y"}, {"symbol", "]"}, {"symbol", "]"}})
+check("[[x\0y]]", {{"long_string", "[[x\0y]]"}}, nil, "lua51")
 check("", {})
 for byte = 0, 255 do
     check(string.char(byte))

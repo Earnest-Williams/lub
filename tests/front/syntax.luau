@@ -1,11 +1,13 @@
 -- Unit tests for syntax constructors, printer and checker.
-local syntax, Source
+local syntax, Source, parse
 if _VERSION == "Luau" then
     syntax = require("../../front/syntax")
     Source = require("../../front/source")
+    parse = require("../../front/parser")
 else
     syntax = dofile("front/syntax.luau")
     Source = dofile("front/source.luau")
+    parse = dofile("front/parser.luau")
 end
 
 local function assertEqual(a, b, msg)
@@ -109,3 +111,42 @@ assertEqual(mixed.limit, 4)
 assertEqual(syntax.print(syntax.node("Chunk", {a,b,missingOnly,tail}), words), words.bytes)
 
 print("15 invalid syntax trees rejected; ordered trivia, child fields, and spans verified")
+
+
+local _, discovery = parse(Source.new("("))
+assertEqual(#discovery, 3)
+local discoveredFirst, discoveredSecond, discoveredThird = discovery[1], discovery[2], discovery[3]
+assertEqual(discoveredFirst.first, 1)
+assertEqual(discoveredSecond.first, 1)
+assertEqual(discoveredThird.first, 0)
+local ordered = syntax.sorted_diagnostics(discovery)
+assert(ordered ~= discovery)
+assertEqual(#ordered, #discovery)
+assertEqual(ordered[1], discoveredThird)
+assertEqual(ordered[2], discoveredFirst)
+assertEqual(ordered[3], discoveredSecond)
+assertEqual(discovery[1], discoveredFirst)
+assertEqual(discovery[2], discoveredSecond)
+assertEqual(discovery[3], discoveredThird)
+
+local wide = {first = 1, limit = 3, code = "wide"}
+local tieA = {first = 1, limit = 2, code = "tie_a"}
+local tieB = {first = 1, limit = 2, code = "tie_b"}
+local earlier = {first = 0, limit = 3, code = "earlier"}
+local spans = {wide, tieA, earlier, tieB}
+local ranked = syntax.sorted_diagnostics(spans)
+assertEqual(#ranked, #spans)
+assertEqual(ranked[1], earlier)
+assertEqual(ranked[2], tieA)
+assertEqual(ranked[3], tieB)
+assertEqual(ranked[4], wide)
+assertEqual(spans[1], wide)
+assertEqual(spans[2], tieA)
+assertEqual(spans[3], earlier)
+assertEqual(spans[4], tieB)
+local empty = {}
+local sortedEmpty = syntax.sorted_diagnostics(empty)
+assert(sortedEmpty ~= empty)
+assertEqual(#sortedEmpty, 0)
+
+print("diagnostic sorting preserves discovery order and record identity")

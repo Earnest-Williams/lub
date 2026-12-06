@@ -23,9 +23,7 @@ local function literal_diagnostics(token, source, report, dialect)
     if token.kind == "number" then
         if not lua51 then return end
         local spelling = source:slice(token.first, token.limit):lower()
-        if spelling:sub(1, 2) == "0b" or spelling:find("_", 1, true)
-            or (spelling:sub(1, 2) == "0x" and spelling:find("[.]"))
-            or spelling:match("^0x%x+p[+-]") then
+        if spelling:sub(1, 2) == "0b" or spelling:find("_", 1, true) then
             report("dialect_unsupported", token, "numeral")
         end
         return

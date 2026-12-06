@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from functools import lru_cache
 import json
 from pathlib import Path
 import random
 
-from differential import tokens
+from differential import long_level, tokens
 from oracle import reference_files
 
 KINDS = ("delete", "duplicate", "insert", "swap", "truncate", "literal")
@@ -68,9 +69,9 @@ def token_spans(source: bytes, dialect: str) -> list[tuple[int, int]]:
 
 
 @lru_cache(maxsize=256)
-def literal_bytes(source: bytes, dialect: str) -> list[int]:
-    offsets: list[int] = []
-    for kind, first, limit, _ in tokens(source, dialect):
+def literal_bytes(source: bytes, dialect: str) -> dict[int, str]:
+    offsets: dict[int, str] = {}
+    for kind, first, limit, diagnostic in tokens(source, dialect):
         if kind in {
             "string",
             "interp_simple",
@@ -78,9 +79,17 @@ def literal_bytes(source: bytes, dialect: str) -> list[int]:
             "interp_mid",
             "interp_end",
         }:
-            offsets.extend(range(first + 1, limit - 1))
+            body_first, body_limit = first + 1, limit - 1
         elif kind == "number":
-            offsets.extend(range(first, limit))
+            body_first, body_limit = first, limit
+        elif kind in {"long_string", "long_comment"} and diagnostic is None:
+            opener = first + 2 if kind == "long_comment" else first
+            level, second = long_level(source, opener)
+            assert level is not None
+            body_first, body_limit = second + 1, limit - level - 2
+        else:
+            continue
+        offsets.update((at, kind) for at in range(body_first, body_limit))
     return offsets
 
 
@@ -99,10 +108,11 @@ def mutate(
     while True:
         kind = rng.choice(operations)
         if kind == "literal":
-            at = rng.choice(literals)
-            changed = rng.choice(
-                [char for char in b"0129xupG{}\\.\r\n" if char != source[at]]
-            )
+            at = rng.choice(tuple(literals))
+            replacement = b"0129xupG{}\\.\r\n#"
+            if literals[at] != "number":
+                replacement += b"\x00"
+            changed = rng.choice([char for char in replacement if char != source[at]])
             return kind, at, at + 1, bytes((changed,))
         index = rng.randrange(len(spans) - (kind == "swap"))
         first, limit = spans[index]
@@ -148,10 +158,19 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     counts = dict.fromkeys(KINDS, 0)
+    literal_counts: Counter[str] = Counter()
+    nul_counts: Counter[str] = Counter()
     suffix = "lua" if args.dialect == "lua51" else "luau"
     for index in range(args.count):
         path, data = rng.choice(sources)
         kind, first, limit, inserted = mutate(data, rng, args.dialect)
+        literal_kind = (
+            literal_bytes(data, args.dialect)[first] if kind == "literal" else None
+        )
+        if literal_kind is not None:
+            literal_counts[literal_kind] += 1
+            if inserted == b"\x00":
+                nul_counts[literal_kind] += 1
         out = args.out / f"{index:05}.{suffix}"
         out.write_bytes(data[:first] + inserted + data[limit:])
         out.with_suffix(".json").write_text(
@@ -159,6 +178,7 @@ def main() -> None:
                 {
                     "original": str(path),
                     "mutation": kind,
+                    "literalKind": literal_kind,
                     "offset": first,
                     "oldLimit": limit,
                     "newLimit": first + len(inserted),
@@ -172,6 +192,9 @@ def main() -> None:
     if args.count >= 100 and not counts["literal"]:
         arg.error("no in-literal edits generated")
     print(f"{args.count} mutations (seed {args.seed}): {counts}")
+    print(
+        f"Literal edits by token: {dict(sorted(literal_counts.items()))}; NUL: {dict(sorted(nul_counts.items()))}"
+    )
 
 
 if __name__ == "__main__":

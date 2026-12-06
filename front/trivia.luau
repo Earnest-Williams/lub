@@ -16,8 +16,9 @@ local function scan(source, offset, dialect)
         return {kind = "whitespace", first = offset, limit = limit}
     end
 
-    if offset == 0 and string.sub(bytes, 1, 2) == "#!" then
-        local newline = string.find(bytes, "\n", 3, true)
+    if offset == 0 and byte == 35
+        and (dialect == "lua51" or (#bytes > 2 and string.byte(bytes, 2) == 33)) then
+        local newline = string.find(bytes, "\n", 2, true)
         return {kind = "shebang", first = offset, limit = newline and newline - 1 or #bytes}
     end
 
@@ -35,9 +36,16 @@ local function scan(source, offset, dialect)
             local close = "]" .. string.rep("=", level) .. "]"
             local closing, last = string.find(bytes, close, cursor + 1, true)
             local diagnostic = not last and "unterminated_long_comment" or nil
-            if dialect == "lua51" and level == 0
-                and string.find(string.sub(bytes, cursor + 1, (closing or #bytes + 1) - 1), "[[", 1, true) then
-                diagnostic = "nested_long_bracket"
+            local body = string.sub(bytes, cursor + 1, (closing or #bytes + 1) - 1)
+            if dialect == "lua51" then
+                if level == 0 and string.find(body, "[[", 1, true) then
+                    diagnostic = "nested_long_bracket"
+                end
+            else
+                local nul = string.find(body, "\0", 1, true)
+                if nul then
+                    last, diagnostic = cursor + nul - 1, "unterminated_long_comment"
+                end
             end
             return {kind = "long_comment", first = offset, limit = last or #bytes, diagnostic = diagnostic}
         end

@@ -41,9 +41,14 @@ local function longString(bytes, first, dialect)
     local level, second = longLevel(bytes, first + 1)
     local close = "]" .. string.rep("=", level) .. "]"
     local closing, last = string.find(bytes, close, second + 1, true)
-    if dialect == "lua51" and level == 0
-        and string.find(string.sub(bytes, second + 1, (closing or #bytes + 1) - 1), "[[", 1, true) then
-        return last or #bytes, "nested_long_bracket"
+    local body = string.sub(bytes, second + 1, (closing or #bytes + 1) - 1)
+    if dialect == "lua51" then
+        if level == 0 and string.find(body, "[[", 1, true) then
+            return last or #bytes, "nested_long_bracket"
+        end
+    else
+        local nul = string.find(body, "\0", 1, true)
+        if nul then return second + nul - 1, "unterminated_long_string" end
     end
     if last then
         return last
@@ -56,30 +61,26 @@ end
 -- '_' separators and 0b binary literals.
 local function numeral(bytes, first, dialect)
     local start = first + 1
-    local exponent = "[Ee]"
-    local prefix = string.lower(string.sub(bytes, start, start + 1))
-    if prefix == "0x" then
-        exponent = "[Pp]"
-    end
     local cursor = start
-    while true do
-        local char = string.sub(bytes, cursor, cursor)
-        local sign = string.sub(bytes, cursor + 1, cursor + 1)
-        if string.find(char, exponent) and (sign == "+" or sign == "-") then
-            cursor = cursor + 2
-        elseif char ~= "" and string.find(char, "[%w_.]") then
-            cursor = cursor + 1
-        else
-            break
-        end
+    local mantissa = dialect == "lua51" and "[0-9.]" or "[0-9._]"
+    while string.find(string.sub(bytes, cursor, cursor), mantissa) do
+        cursor = cursor + 1
+    end
+    local char = string.sub(bytes, cursor, cursor)
+    if char == "e" or char == "E" then
+        cursor = cursor + 1
+        local sign = string.sub(bytes, cursor, cursor)
+        if sign == "+" or sign == "-" then cursor = cursor + 1 end
+    end
+    while string.find(string.sub(bytes, cursor, cursor), "[A-Za-z0-9_]") do
+        cursor = cursor + 1
     end
     local text = string.gsub(string.sub(bytes, start, cursor - 1), "_", "")
     local valid = string.find(text, "^%d+%.?%d*$") or string.find(text, "^%.%d+$")
         or string.find(text, "^%d+%.?%d*[Ee][+-]?%d+$") or string.find(text, "^%.%d+[Ee][+-]?%d+$")
         or string.find(text, "^0[Xx]%x+$") or string.find(text, "^0[Bb][01]+$")
     if not valid and dialect == "lua51" then
-        valid = string.find(text, "^0[Xx]%x+%.?%x*$") or string.find(text, "^0[Xx]%.%x+$")
-            or string.find(text, "^0[Xx]%x+%.?%x*[Pp][+-]?%d+$") or string.find(text, "^0[Xx]%.%x+[Pp][+-]?%d+$")
+        valid = string.find(text, "^0[Xx]%x+[Pp]%d+$")
     end
     return cursor - 1, not valid and "malformed_number" or nil
 end

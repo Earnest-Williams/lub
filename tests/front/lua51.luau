@@ -48,9 +48,6 @@ local unsupported = {
     {"return 0b101", "0b101"},
     {"return 0B101", "0B101"},
     {"return 1_000", "1_000"},
-    {"return 0x1.2", "0x1.2"},
-    {"return 0x1.2p2", "0x1.2p2"},
-    {"return 0x1p-2", "0x1p-2"},
     {"return 'hello\\z\nworld'", "\\z"},
 }
 for _, case in ipairs(unsupported) do check(case[1], case[2]) end
@@ -75,4 +72,10 @@ for _, entry in ipairs({
 }) do
     assert(dialect.dialect_for(entry[1], Source.new(entry[2])) == entry[3], entry[1])
 end
-print((#unsupported + #valid + 10) .. " Lua 5.1 dialect and span cases passed")
+for _, bytes in ipairs({"return 0x1.2", "return 0x1.2p2", "return 0x1p-2"}) do
+    local source = Source.new(bytes)
+    local tree, diagnostics = parse(source, {dialect = "lua51"})
+    assert(syntax.print(tree, source) == bytes and #syntax.check(tree, source) == 0, bytes)
+    assert(#diagnostics > 0 and diagnostics[1].code ~= "dialect_unsupported", bytes)
+end
+print((#unsupported + #valid + 13) .. " Lua 5.1 dialect and span cases passed")

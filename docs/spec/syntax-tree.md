@@ -11,9 +11,11 @@ against upstream Luau revision
 Offsets are zero-based byte offsets. Spans are half-open `[first, limit)`.
 The existing lexer emits whitespace, line comments and long comments.
 Each trivia item belongs to the `leading` list of the next real token,
-including the final `eof` token for trailing trivia. A byte-zero `#!`
-line is one `shebang` trivia item in either dialect, up to the first
-LF if present; the LF remains whitespace. It is not a shebang after leading whitespace.
+including the final `eof` token for trailing trivia. In Lua 5.1, a
+byte-zero `#` starts a `shebang` trivia item, matching `luac5.1` file
+loading. In Luau, this requires a byte-zero `#!` and at least one more
+byte, matching the pinned file loader. The first LF, if present, remains
+whitespace. Leading whitespace precludes this trivia in either dialect.
 
 A token has `tag = "token"`, a `kind`, its own `first` and `limit`,
 and a `leading` list. Kinds are `keyword`, `identifier`, `number`,
@@ -50,6 +52,10 @@ bytes, reproducing the input exactly even after recovery.
 | `TypeFunctionStat` | The pin serializes the function directly as `AstExprFunction` in the statement list. Compare its name, body and function span there; the wrapper span and export marker are checked in the CST. |
 | `EmptyStat` | A legal trailing separator has no separate node. The pin **rejects** a lone semicolon. |
 | `ErrorStat` | `AstStatError` for a stray `)`; other errors can preserve the original kind (for example `local = 1` still yields `AstStatLocal`). |
+
+The pinned Luau parser rejects type functions that capture an outer local.
+P1 still produces a `TypeFunctionStat` without diagnostics for that case:
+enforcing capture requires semantic name resolution, outside this contract.
 
 ## Expressions and function parts
 
@@ -131,9 +137,15 @@ In Luau it also covers incomplete hexadecimal escapes and malformed
 or out-of-range Unicode escapes in quoted strings and every interpolated
 fragment. `malformed_number` includes hexadecimal float spellings in Luau.
 Lua 5.1 mode reports `nested_long_bracket` for nested `[[` in a level-zero
-long string or long comment. Real tokens bearing diagnostics are retained.
+long string or long comment. In Luau, a NUL in a long string or long
+comment is diagnosed as unterminated; line comments can contain NUL.
+The original bytes are retained even on malformed input.
 Discovery order need not match offset order: `(` alone can diagnose the
 missing expression at EOF before diagnosing the statement at byte zero.
+`syntax.sorted_diagnostics(diagnostics)` returns a new array sorted by
+`first`, then `limit`, then original discovery index. Its entries are the
+original diagnostic tables; it neither changes the input array nor
+changes the discovery order returned by `parse`.
 
 ## Statement boundaries verified for Step 4
 
@@ -222,7 +234,10 @@ than at the earlier call.
 The mutation harness edits lexer token boundaries and preserves word
 separation with trivia so an insertion or swap does not inadvertently
 join neighboring words. It also replaces one byte inside a literal
-to exercise spelling and newline handling. Sidecars record exact source and edit intervals.
+or inside a long comment to exercise spelling and newline handling. NUL
+edits target string and comment bodies, not numerals: the file oracles
+can treat NUL between tokens as end of input, whereas P1 diagnoses it
+and preserves the remainder. Sidecars record exact source and edit intervals.
 For recovery quality, the original trailing semicolon belongs to its
 statement; the statement immediately following the damaged one is the
 synchronization boundary. We compare every later unchanged statement's

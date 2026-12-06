@@ -48,6 +48,7 @@ done
 python3 tests/front/robustness.py --interpreter "$runtime"
 echo "$((units + 1)) standalone Lua test suites passed, plus the round-trip entry point below"
 python3 tests/front/test_oracle.py
+python3 tests/front/test_mutate.py
 python3 tests/front/test_interpolation.py
 python3 tests/front/test_locations.py --interpreter "$runtime"
 python3 tests/front/differential.py "$runtime" "${seeds[0]}" 5000

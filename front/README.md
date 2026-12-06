@@ -13,18 +13,23 @@ nesting. `syntax.print(tree, source)` reconstructs the original bytes, and
 
 P1 is a parser prototype, not a compiler or type checker. Lub systems syntax,
 Lua 5.4 syntax, evaluation, and semantic name resolution are out of scope.
-In particular, the parser does not enforce type-function capture rules.
-The numeral scanner still rejects tight concatenation after some numerals
-that the pin accepts, such as `0x1..2` and `1e2..3`; put whitespace
-around `..`. The two file loaders have different hash-line edge cases.
-The parser consistently treats a byte-zero `#!` line as trivia and rejects
-Unicode escape values above U+10FFFF even if the pinned decoder wraps them.
+In particular, P1 accepts references to outer locals in type functions;
+the pinned Luau parser rejects them. P1 does not perform that semantic check.
+P1 rejects Unicode escape values above U+10FFFF even if the pinned
+decoder wraps them. Following `luac5.1` file loading, Lua 5.1 treats any
+byte-zero `#` line as trivia. The pinned Luau file loader does so only
+for `#!` when at least one more byte follows. Neither mode skips a
+hash line preceded by whitespace. P1 diagnoses a NUL between tokens
+instead of treating it as end of input and ignoring the remaining bytes.
 Lua 5.4 runs the test harness; it is not an input dialect. Recovery can lose the
 structure of damaged statements, never their bytes. The 200-level nesting limit
 keeps the unfinished statement and all later tokens in one error node.
 The Luau oracle is excluded for measured nesting above 100; those cases
 still run the local invariants. Diagnostics are ordered by discovery,
-not by source offset. The lexer scans the whole source before parsing;
+not by source offset. Use `syntax.sorted_diagnostics(diagnostics)` for a new
+array ordered by start, end, then original discovery order; entries are
+shared, and the original array is unchanged. The lexer scans the whole
+source before parsing;
 source-size, token, diagnostic and cancellation limits are not implemented.
 [The syntax-tree contract](../docs/spec/syntax-tree.md) describes the pinned
 oracle's JSON and location conventions and what can be compared.
@@ -61,19 +66,29 @@ git diff --stat origin/main...front/p1-parser
 
 Both profiles run the standalone Lua unit suites; verify all 180 pinned
 sources and project fixtures; check pinned AST structure and locations;
-run the lexer differential, handwritten acceptance table, generated
-rejection gates for both dialects, and Python lint; and benchmark
+run the lexer differential, handwritten acceptance table, rejection
+gates for both dialects, and Python lint; and benchmark
 a 1 MiB conformance file. CI uses 1,000 programs per Luau generator kind,
 1,000 Lua 5.1 programs, and 2,000 mutations. The full P1 profile uses
 2,000 programs per Luau generator kind for each of seeds 1 and 2,
 2,000 Lua 5.1 programs, and 10,000 Luau mutations across the reference
 and generated corpora, including typed chunks and one-byte edits inside
-literals. Pass two distinct seeds to reproduce a rotated full run.
-The workflow also runs the full profile weekly on the default branch
-and supports manual runs; it prints both seeds and uses the workflow
-run number as the first seed unless manually supplied. It requires successful recovery of all valid
-statement kinds and at least 90% untouched-suffix preservation; an
-additional 1,000 Lua 5.1 mutations check that dialect's recovery.
+literals and long comments. Rejection cases come from a fixed set of
+parameterised templates, selected in rotation by case index; this is
+separate from random mutation testing. The full gate requires recovery
+of all valid statement kinds and at least 90% untouched-suffix
+preservation. An additional 1,000 Lua 5.1 mutations check that dialect.
+
+The weekly workflow runs only on the default branch, so it starts after
+merge. A scheduled run uses its workflow run number `N` as the first
+seed and `N+1` as the second. Take both from the log's `seeds:` line.
+To reproduce it, set `N` and run the following, substituting `lua5.4`
+for the other host. Manual runs can supply a first seed.
+
+```sh
+bash tests/front/milestone.sh full luau "$N" "$((N+1))"
+```
+
 Milestone results, including the measured timings, are recorded in
 [PR #19](https://github.com/Earnest-Williams/lub/pull/19).
 

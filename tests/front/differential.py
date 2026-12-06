@@ -11,6 +11,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 KEYWORDS = set(
@@ -24,9 +25,11 @@ NUMBER_PATTERN = rb"""(?x)
   | 0[xX][0-9a-fA-F]+
   | 0[bB][01]+"""
 VALID_NUMBER = re.compile(NUMBER_PATTERN)
-LEGACY_HEX_NUMBER = re.compile(
-    rb"0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?\d+)?"
-)
+LEGACY_HEX_NUMBER = re.compile(rb"0[xX][0-9a-fA-F]+[pP]\d+")
+NUMBER_SCAN = {
+    "luau": re.compile(rb"[0-9._]+(?:[eE][+-]?)?[A-Za-z0-9_]*"),
+    "lua51": re.compile(rb"[0-9.]+(?:[eE][+-]?)?[A-Za-z0-9_]*"),
+}
 
 
 def long_level(s: bytes, i: int) -> tuple[int | None, int]:
@@ -38,15 +41,9 @@ def long_level(s: bytes, i: int) -> tuple[int | None, int]:
 
 
 def number_end(s: bytes, i: int, dialect: str) -> tuple[int, str | None]:
-    expo = b"pP" if s[i : i + 2].lower() == b"0x" else b"eE"
-    j = i
-    while j < len(s):
-        if s[j] in expo and j + 1 < len(s) and s[j + 1] in b"+-":
-            j += 2
-        elif s[j] == 95 or s[j] == 46 or chr(s[j]).isascii() and chr(s[j]).isalnum():
-            j += 1
-        else:
-            break
+    match = NUMBER_SCAN[dialect].match(s, i)
+    assert match is not None
+    j = match.end()
     text = s[i:j].replace(b"_", b"")
     valid = VALID_NUMBER.fullmatch(text) is not None or (
         dialect == "lua51" and LEGACY_HEX_NUMBER.fullmatch(text) is not None
@@ -106,8 +103,8 @@ def tokens(s: bytes, dialect: str = "luau") -> list[Token]:
     braces: list[bool] = []
     while i < n:
         b = s[i]
-        if i == 0 and s.startswith(b"#!"):
-            j = s.find(b"\n", 2)
+        if i == 0 and (dialect == "lua51" and b == 35 or n > 2 and s.startswith(b"#!")):
+            j = s.find(b"\n", 1)
             out.append(("shebang", 0, n if j < 0 else j, None))
         elif b in WS:
             j = i
@@ -128,9 +125,11 @@ def tokens(s: bytes, dialect: str = "luau") -> list[Token]:
                     diag = "unterminated_long_comment" if e < 0 else None
                     if dialect == "lua51" and level == 0 and b"[[" in s[m + 1 : stop]:
                         diag = "nested_long_bracket"
-                    out.append(
-                        ("long_comment", i, n if e < 0 else e + len(close), diag)
-                    )
+                    nul = s.find(b"\x00", m + 1, stop) if dialect != "lua51" else -1
+                    limit = n if e < 0 else e + len(close)
+                    if nul >= 0:
+                        limit, diag = nul, "unterminated_long_comment"
+                    out.append(("long_comment", i, limit, diag))
                     i = out[-1][2]
                     continue
             j = k
@@ -160,7 +159,11 @@ def tokens(s: bytes, dialect: str = "luau") -> list[Token]:
                 and b"[[" in s[second + 1 : stop]
             ):
                 diag = "nested_long_bracket"
-            out.append(("long_string", i, n if e < 0 else e + len(close), diag))
+            nul = s.find(b"\x00", second + 1, stop) if dialect != "lua51" else -1
+            limit = n if e < 0 else e + len(close)
+            if nul >= 0:
+                limit, diag = nul, "unterminated_long_string"
+            out.append(("long_string", i, limit, diag))
         elif b in (34, 39):
             j, diag = i + 1, "unterminated_string"
             while j < n:
@@ -338,7 +341,6 @@ def main() -> None:
     count = int(sys.argv[3]) if len(sys.argv) > 3 else 3000
     rng = random.Random(seed)
     cases = [gen(rng) for _ in range(count)]
-    script = root / "tests" / "front" / f".differential_{seed}.luau"
     lines = [
         "local Source, tokens",
         'if _VERSION == "Luau" then',
@@ -372,7 +374,15 @@ def main() -> None:
         "  end",
         "end",
     ]
-    script.write_text("\n".join(lines))
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        dir=root / "tests" / "front",
+        prefix=".differential-",
+        suffix=".luau",
+        delete=False,
+    ) as temp:
+        temp.write("\n".join(lines))
+        script = Path(temp.name)
     try:
         run = subprocess.run(
             [luau, str(script)], cwd=root, capture_output=True, text=True, timeout=600

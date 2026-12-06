@@ -236,6 +236,21 @@ local function compact(node)
     return "(" .. table.concat(parts, " ") .. ")"
 end
 
+local function sorted_diagnostics(diagnostics)
+    local order, sorted = {}, {}
+    for index = 1, #diagnostics do order[index] = index end
+    table.sort(order, function(left, right)
+        local a, b = diagnostics[left], diagnostics[right]
+        if a.first ~= b.first then return a.first < b.first end
+        if a.limit ~= b.limit then return a.limit < b.limit end
+        return left < right
+    end)
+    for index, original in ipairs(order) do
+        sorted[index] = diagnostics[original]
+    end
+    return sorted
+end
+
 return {
     token = token,
     missing = missing,
@@ -243,4 +258,5 @@ return {
     print = print,
     check = check,
     compact = compact,
+    sorted_diagnostics = sorted_diagnostics,
 }

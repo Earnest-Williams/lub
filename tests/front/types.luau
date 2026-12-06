@@ -18,7 +18,7 @@ local function check(bytes, rejection)
     assert((#diagnostics > 0) == not not rejection, bytes
         .. (diagnostics[1] and ": " .. diagnostics[1].code .. " " .. tostring(diagnostics[1].detail) or ""))
     tested = tested + 1
-    return tree.children[1]
+    return tree.children[1], tree
 end
 
 local cases = {
@@ -90,6 +90,16 @@ local exportedTypeFunction = check("export type function wrap<T>(value: T): T re
 assert(exportedTypeFunction.kind == "TypeFunctionStat" and exportedTypeFunction.exported)
 assert(#exportedTypeFunction.body.generics.parameters == 1)
 assert(exportedTypeFunction.body.returns.items[1].kind == "TypeReference")
+
+-- The pin rejects outer-local captures, a semantic rule outside P1's scope.
+-- This fixture documents that the P1 syntax tree keeps that name without a diagnostic.
+local capture = "local x = 1 type function f() return x end"
+local _, captureTree = check(capture)
+local capturedTypeFunction = captureTree.children[2]
+assert(capturedTypeFunction.kind == "TypeFunctionStat")
+local captured = capturedTypeFunction.body.body.children[1].values[1]
+assert(captured.kind == "NameExpr")
+assert(Source.new(capture):slice(captured.first, captured.limit) == "x")
 
 local attributed = "local f = @native @checked function() return true end"
 local expression = check(attributed).values[1]
