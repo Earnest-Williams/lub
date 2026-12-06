@@ -1,0 +1,2 @@
+-- string literal
+return "hello"
