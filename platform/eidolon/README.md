@@ -1,0 +1,93 @@
+# Eidolon target for the native S3 compiler
+
+Build the Linux-hosted compiler for the Eidolon target with the frozen
+seed, then compile S3 source on standard input:
+
+```sh
+sh tools/build_lub1_eidolon.sh build/lub1-eidolon
+build/lub1-eidolon < program.lub > program.elf
+elf-admit program.elf
+```
+
+This driver selects the Eidolon unit through the same manifest slot used
+for the Linux unit. It changes no S3 parser, code generation, ELF writer
+or seed. The compiler executable built by the command is still a Linux
+tool. Running the compiler itself on Eidolon is not part of J2.
+
+The default Linux driver retains the full 1 GiB S3 static-storage limit.
+The Eidolon unit checks the planned file and mapped image against the
+ABI pin's 4 MiB limit before writing an ELF. The fixed, page-separated
+mapping then occupies at most 1,024 image pages. The language validates
+the whole program before these checks: an S3 refusal is never renamed to
+a platform refusal. A platform refusal exits 1, writes
+`lub1: platform limit exceeded at byte N` to standard error (where
+`N` is the input size in bytes), and emits no ELF.
+
+## Native entry and I/O
+
+The [convergence plan][plan] specifies the ABI. At entry the stub checks
+the startup version, argument and capability counts. It exits 125 on
+refusal. It subtracts eight bytes from the entry stack pointer before
+calling the static initializer and `main`, and returns neither on
+refusal nor after `main`.
+
+The stub sets the common stack-limit register `r15` to `0x10020d000`,
+16 KiB above the bottom of the mapped stack. Only the platform code
+uses the two words at the bottom of that reserved area to hold the
+first file-read handle and its current offset, so it needs no new
+reserved register or ELF segment. Programs without file grants get
+`-1` from `sys_read`, including for empty views. With a grant, an empty
+view returns 0 without a native call. Each nonempty read may short-read
+at 4,096 bytes and advances the offset by the exact size received;
+end-of-file success leaves the offset unchanged.
+
+`sys_write` on 1 and 2 uses the same console and splits writes at 4,096
+bytes. Even an empty write checks the grant. Zero means success for
+`GU_OUTPUT`; a returned refusal becomes `-1`. Budget exhaustion is
+different at the pin: it ends the worker with `reason=fault` and
+`detail=output-limit`, rather than returning a result. The resident
+renders nonprintable bytes other than tab and newline as `?`; it is not
+a raw stream. Other descriptors are refused. The trap stub attempts the
+same diagnostic and exits 134 even if a console grant is absent.
+An ordinary exit is masked to eight bits, so status 134 alone is not a
+trap report.
+
+The stub bytes can be checked with an independent x86 disassembler.
+The first 4-byte displacement in the entry stub goes to the static
+initializer, and the second to `main`; the other stub branches are
+internal. The stub uses `int 0x80` for native I/O and exit and does not
+expect any caller-saved register to survive it.
+
+## Verification
+
+The **Eidolon S3 platform** workflow checks all original S3 fixtures and
+3,000 generated or mutated cases per seed (1 and 20261205). It checks
+compile-time refusals against the independent model, builds each
+accepted input twice, runs pinned Eidolon's `elf-admit` on each output,
+and disassembles the entire file-backed executable segment with
+GNU `objdump`. It distinguishes a real `syscall` instruction from
+the same two bytes in an immediate operand. It also checks the exact
+4 MiB image boundary and reports the two 1 GiB platform refusals
+separately from S3 language refusals.
+
+The optional Q35 smoke test exercises the emitted programs directly
+using the ABI pin's existing guest test entry points. Use a fresh build
+directory for the pinned guest image. The test requires QEMU/OVMF and
+Eidolon's normal native launch build prerequisites:
+
+```sh
+# EIDOLON_ABI: a checkout at EIDOLON_ABI_PIN from j0-shared-admission.yml.
+# EFI_BUILD: an absolute output directory for that pinned checkout.
+# ELF_ADMIT: the admission tool built against the same ABI pin.
+make -C "$EIDOLON_ABI" OUT="$EFI_BUILD" "$EFI_BUILD/guest-native-launch/BOOTX64.EFI"
+python3 tests/bootstrap/check_eidolon_s3_runtime.py \
+    build/lub1-eidolon "$ELF_ADMIT" "$EIDOLON_ABI" "$EFI_BUILD"
+```
+
+The tests cover both NVMe sector sizes, two read grants in order,
+offsets and EOF, chunked output, console refusals in children,
+normal exits and checked traps, stack exhaustion, and the pinned
+output-budget fault. This is Q35 emulation evidence, not physical
+hardware timing or the full J4 corpus run.
+
+[plan]: https://github.com/Earnest-Williams/eidolon/blob/130b108a36c06e97ae77e2b0f2cd74bb345a8b35/docs/lub-convergence.md

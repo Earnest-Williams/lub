@@ -1,0 +1,42 @@
+name: Eidolon S3 platform
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  s3-eidolon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [20261205, 1]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the Eidolon target with the frozen native seed
+        run: sh tools/build_lub1_eidolon.sh "$RUNNER_TEMP/lub1-eidolon"
+      - name: Build the shared pinned admission tool
+        run: |
+          abi_pin=$(sed -n 's/^  EIDOLON_ABI_PIN: //p' .github/workflows/j0-shared-admission.yml)
+          tool_pin=$(sed -n 's/^  EIDOLON_ADMISSION_TOOL_PIN: //p' .github/workflows/j0-shared-admission.yml)
+          pin_checkout() {
+            pin=$1
+            dir=$2
+            [[ "$pin" =~ ^[0-9a-f]{40}$ ]]
+            git init -q "$dir"
+            git -C "$dir" fetch --no-tags --depth=1 https://github.com/Earnest-Williams/eidolon.git "$pin"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$pin"
+          }
+          pin_checkout "$abi_pin" "$RUNNER_TEMP/eidolon-abi"
+          pin_checkout "$tool_pin" "$RUNNER_TEMP/eidolon-tool"
+          sh "$RUNNER_TEMP/eidolon-tool/tools/build_elf_admit.sh" "$RUNNER_TEMP/elf-admit" "$RUNNER_TEMP/eidolon-abi"
+      - name: Compile the S3 corpus, admit each ELF and disassemble each executable segment
+        env:
+          CASE_SEED: ${{ matrix.seed }}
+        run: |
+          python3 tests/bootstrap/check_eidolon_s3.py "$RUNNER_TEMP/lub1-eidolon" "$RUNNER_TEMP/elf-admit" --seed "$CASE_SEED"
