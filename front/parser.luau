@@ -30,6 +30,10 @@ local binops = {
 local function parse(source, options)
     options = options or {}
     local raw = tokensMod(source)
+    if #raw == 1 and raw[1].kind == "eof" then
+        local eof = syntax.token("eof", 0, 0, raw[1].leading or {}, nil)
+        return syntax.node("Chunk", {eof}), {}
+    end
     local i = 1
     local diagnostics = {}
 
@@ -200,7 +204,7 @@ local function parse(source, options)
             while peek() do
                 local nextTok = peek()
                 local nt = text(source, nextTok)
-                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nt == "eof" then
+                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nextTok.kind == "eof" then
                     break
                 end
                 children[#children + 1] = wrap(advance())
@@ -295,6 +299,9 @@ local function parse(source, options)
     end
 
     if #statements > 0 and (not peek() or peek().kind == "eof") then
+        if peek() and peek().kind == "eof" then
+            statements[#statements + 1] = wrap(advance())
+        end
         local chunk = syntax.node("Chunk", statements)
         return chunk, diagnostics
     end

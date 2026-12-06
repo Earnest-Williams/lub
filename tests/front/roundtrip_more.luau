@@ -30,6 +30,8 @@ for _, bytes in ipairs(cases) do
     local printed = syntax.print(tree, source)
     assert(printed == bytes, "round-trip failed for: " .. bytes)
     assert(#diags == 0)
+    local violations = syntax.check(tree, source)
+    assert(#violations == 0, "invariant violations: " .. table.concat(violations, "; "))
     passed = passed + 1
 end
 print(passed .. " round-trip cases passed")
