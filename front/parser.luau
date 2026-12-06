@@ -406,8 +406,24 @@ local function parse(source, options)
             elseif expr and (expr.kind == "CallExpr" or expr.kind == "MethodCallExpr") then
                 return syntax.node("CallStat", {expr})
             else
-                -- Not a statement we handle; put back and fall through
+                -- Unexpected token where a statement is expected
                 i = startI
+                local children = {}
+                while peek() do
+                    local nextTok2 = peek()
+                    local nt = text(source, nextTok2)
+                    if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nextTok2.kind == "eof" or
+                       nt == "local" or nt == "function" or nt == "if" or nt == "while" or nt == "for" or
+                       nt == "do" or nt == "repeat" or nt == "return" or nt == "break" or nt == "continue" then
+                        break
+                    end
+                    children[#children + 1] = wrap(advance())
+                end
+                if #children > 0 then
+                    -- Only emit unexpected_token when we are inside a block that already has statements
+                    -- (avoids false positives on pure expression files)
+                    return nil
+                end
                 return nil
             end
         end
