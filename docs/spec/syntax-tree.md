@@ -63,7 +63,7 @@ bytes, reproducing the input exactly even after recovery.
 | `BinaryExpr`, `UnaryExpr`, `ParenExpr` | `AstExprBinary`, `AstExprUnary`, `AstExprGroup` |
 | `IfExpr`, `TypeAssertionExpr`, `ErrorExpr` | `AstExprIfElse`, `AstExprTypeAssertion`, `AstExprError` |
 | `FunctionBody`, `Param` | Function fields (including `body` as `AstStatBlock`); `args` entries are `AstLocal` with optional `luauType` |
-| `GenericList` | No list node. The pinned encoder emits empty `generics`/ `genericPacks` arrays even with explicit declarations. Pack references are observable in annotations. |
+| `GenericList` | No list node. The pinned encoder emits empty `generics`/ `genericPacks` arrays even with explicit declarations. Multiple generic parameters can yield a comma-only array (invalid JSON); the oracle normalizes these empty slots without inventing parameter nodes. Pack references are observable in annotations. |
 | `Attribute` | `AstAttr` in the function's `attributes` array; tested with `native` and `checked` |
 
 ## Luau types
@@ -119,3 +119,14 @@ The parser contract adds `unterminated_interpolation`, `expected_token`
 `ambiguous_call`, `dialect_unsupported` (with the feature name), and
 `nesting_too_deep`. The reference parser decides grammar edge cases;
 this section does not claim that diagnostics are already implemented.
+
+## Statement boundaries verified for Step 4
+
+The pinned oracle permits `continue` as an identifier in assignments
+and calls. As a loop-control statement, it must be inside a loop and is
+last in its block, as are `break` and `return`. A semicolon after a
+statement is retained as a Lub `EmptyStat` separator but omitted from
+the structural comparison; a stand-alone semicolon is diagnosed.
+A call's opening parenthesis on a later line is ambiguous under the
+pin, including after a method name. No location equivalence is
+asserted by this structural comparison.

@@ -74,9 +74,51 @@ def expr(rng: random.Random, depth: int, vararg: bool = False) -> str:
     return f"f()({e()}):g{{1}}.x"
 
 
+def statement(rng: random.Random, depth: int, inside_loop: bool = False) -> str:
+    n = rng.randrange(1000)
+    value = expr(rng, 1 + rng.randrange(3))
+    simple = (
+        f"local x{n}, y{n} = ({value}), {n}",
+        f"x{n}, a{n}.field, b[{n}] = ({value}), 1, 2",
+        f"acc{n} {rng.choice(('+=' , '-=', '*=', '/=', '//=', '%=', '^=', '..='))} ({value})",
+        f"f{n}(({value}), {n})",
+        f"obj{n}:method{{index = {n}}}",
+        f"continue = ({value}); continue({n})",
+        f"type({n}); export({n})",
+    )
+    if depth <= 0 or rng.randrange(3) == 0:
+        return rng.choice(simple)
+    mode = rng.randrange(10)
+
+    def fragment(loop: bool = inside_loop) -> str:
+        return statement(rng, depth - 1, loop)
+
+    if mode == 0:
+        return f"do {fragment()} end"
+    if mode == 1:
+        return f"if ({value}) then {fragment()} elseif x then {fragment()} else {fragment()} end"
+    if mode == 2:
+        return f"while ({value}) do {fragment(True)}; break end"
+    if mode == 3:
+        return f"repeat {fragment(True)} until ({value})"
+    if mode == 4:
+        return f"for i = 1, {n + 1}, 2 do {fragment(True)}; continue end"
+    if mode == 5:
+        return f"for k, v in next, items do {fragment(True)} end"
+    if mode == 6:
+        return f"function a{n}.b:c(p, ...) {fragment(False)}; return p, ... end"
+    if mode == 7:
+        return f"local function f{n}(x) {fragment(False)}; return x end"
+    if mode == 8:
+        return f"@native function f{n}(x) {fragment(False)}; return x end"
+    if inside_loop:
+        return f"do {rng.choice(('break', 'continue'))} end"
+    return f"do {fragment()}; return ({value}) end"
+
+
 def main() -> None:
     arg = argparse.ArgumentParser(description=__doc__)
-    arg.add_argument("--kind", choices=("expr",), required=True)
+    arg.add_argument("--kind", choices=("expr", "chunk"), required=True)
     arg.add_argument("--count", type=int, required=True)
     arg.add_argument("--seed", type=int, required=True)
     arg.add_argument("--out", type=Path, required=True)
@@ -86,8 +128,13 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     for i in range(args.count):
-        value = expr(rng, 1 + i % 8)
-        (args.out / f"{i:05}.luau").write_text(f"return {value}\n", encoding="utf-8")
+        if args.kind == "expr":
+            value = "return " + expr(rng, 1 + i % 8)
+        else:
+            body = [statement(rng, i % 5) for _ in range(1 + i % 4)]
+            body.append("return (" + expr(rng, 1 + i % 4) + ")")
+            value = ";\n".join(body)
+        (args.out / f"{i:05}.luau").write_text(value + "\n", encoding="utf-8")
     print(f"generated {args.count} {args.kind} inputs (seed {args.seed})")
 
 

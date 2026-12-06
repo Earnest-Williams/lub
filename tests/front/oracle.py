@@ -67,9 +67,26 @@ def _run_luau(path: Path, binary: Path) -> subprocess.CompletedProcess[bytes]:
     )
 
 
+def _normalize_empty_generic_slots(raw: bytes) -> bytes:
+    # The pinned encoder emits separators but no elements for generic declarations.
+    for field in (b'"generics":[', b'"genericPacks":['):
+        search = 0
+        while (at := raw.find(field, search)) != -1:
+            start = at + len(field)
+            end = start
+            while raw[end : end + 1] == b",":
+                end += 1
+            if end > start and raw[end : end + 1] == b"]":
+                raw = raw[:start] + raw[end:]
+            search = start
+    return raw
+
+
 def luau_tree(path: Path, luau_ast: Path = LUAU_AST) -> dict[str, object]:
     result = _run_luau(path, luau_ast)
-    tree: object = json.loads(_normalize_byte_escapes(result.stdout))
+    tree: object = json.loads(
+        _normalize_empty_generic_slots(_normalize_byte_escapes(result.stdout))
+    )
     if not isinstance(tree, dict) or not isinstance(tree.get("root"), dict):
         raise ValueError(f"{path}: luau-ast output has no root object")
     if not isinstance(tree.get("commentLocations"), list):

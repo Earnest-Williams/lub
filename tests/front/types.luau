@@ -45,6 +45,6 @@ local function checkStmt(bytes, expectedKind)
 end
 
 checkStmt("type Foo = number", "TypeAliasStat")
-checkStmt("export type Bar = string", "ExportTypeStat")
+checkStmt("export type Bar = string", "TypeAliasStat")
 
 print("basic type assertion tests passed")

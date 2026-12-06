@@ -2,8 +2,9 @@
 
 P1 Step 0 verifies the reference parsers and mappings. Step 1 lexes
 interpolated strings. Step 2 establishes lossless token ownership and
-checking. Step 3 parses expressions with a simple type stub. Full statements,
-full types, error recovery and the hosted milestone gate
+checking. Step 3 parses expressions with a simple type stub. Step 4
+covers statements and nested blocks. Full types, error recovery and the
+hosted milestone gate
 are later work.
 
 From the repository root, build the revision used by the foundations
@@ -84,3 +85,21 @@ python3 tests/front/compare.py /tmp/lub-expr-2
 operators, values, names, ordered children and function parameters.
 It ignores semantic name resolution and source locations. For Lua
 5.4, pass `--interpreter lua5.4`.
+
+For Step 4, run the statement cases, verify the untyped subset of the
+pinned corpus, and check two seeded sets of generated chunks:
+
+```sh
+.seed/build/luau tests/front/statements.luau
+python3 tests/front/compare.py --untyped-corpus
+python3 tests/front/gen.py --kind chunk --count 2000 --seed 1 --out /tmp/lub-chunk-1
+python3 tests/front/compare.py /tmp/lub-chunk-1
+python3 tests/front/gen.py --kind chunk --count 2000 --seed 2 --out /tmp/lub-chunk-2
+python3 tests/front/compare.py /tmp/lub-chunk-2
+```
+
+`--untyped-corpus` selects by the upstream AST, never by Lub's
+success or failure. It reports the ten files deferred for full types.
+Both typed and untyped files are still included in the independent
+round-trip run. For Step 3 expression structure or Step 4 statements,
+the Python comparison supports both pinned Luau and Lua 5.4.

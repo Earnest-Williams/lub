@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from oracle import LUAU_AST, LUAU_SOURCE, ROOT, luau_tree, luau_valid, reference_files
 from roundtrip import literal
+from test_oracle import test_reference_corpus
 
 Ast = dict[str, Any]
 Shape = tuple[object, ...]
@@ -57,7 +58,11 @@ def unescape(s: str) -> str:
             i += 2
         elif ch == "u":
             stop = s.index("}", i)
-            result.append(chr(int(s[i + 1 : stop], 16)).encode().decode("latin-1"))
+            result.append(
+                chr(int(s[i + 1 : stop], 16))
+                .encode(errors="surrogatepass")
+                .decode("latin-1")
+            )
             i = stop + 1
         elif ch in "0123456789":
             start = i - 1
@@ -161,6 +166,27 @@ def upstream_func(n: Ast) -> Shape:
     )
 
 
+def lub_binding(n: Ast) -> Shape:
+    return ("Binding", txt(field(n, "name")), lub_type(optional(n, "annotation")))
+
+
+def upstream_binding(n: Ast) -> Shape:
+    return ("Binding", n["name"], ast_type(n.get("luauType")))
+
+
+def lub_if(n: Ast) -> Shape:
+    after = optional(n, "otherwise")
+    tail = lub_block(field(after, "body")) if after else None
+    for clause in reversed(fields(n, "clauses")):
+        tail = (
+            "If",
+            lub(field(clause, "condition")),
+            lub_block(field(clause, "body")),
+            tail,
+        )
+    return ("If", lub(field(n, "condition")), lub_block(field(n, "yes")), tail)
+
+
 def lub(n: Ast) -> Shape:
     k = n["kind"]
     if k in {"NilExpr", "TrueExpr", "FalseExpr", "VarargExpr"}:
@@ -216,6 +242,62 @@ def lub(n: Ast) -> Shape:
         return ("AssertType", lub(field(n, "inner")), lub_type(field(n, "annotation")))
     if k == "ReturnStat":
         return ("Return", *(lub(v) for v in fields(n, "values")))
+    if k == "LocalStat":
+        return (
+            "Local",
+            tuple(lub_binding(v) for v in fields(n, "names")),
+            tuple(lub(v) for v in fields(n, "values")),
+        )
+    if k == "AssignStat":
+        return (
+            "Assign",
+            tuple(lub(v) for v in fields(n, "targets")),
+            tuple(lub(v) for v in fields(n, "values")),
+        )
+    if k == "CompoundAssignStat":
+        return (
+            "Compound",
+            txt(field(n, "op"))[:-1],
+            lub(field(n, "target")),
+            lub(field(n, "value")),
+        )
+    if k == "CallStat":
+        return ("CallStat", lub(field(n, "call")))
+    if k == "DoStat":
+        return lub_block(field(n, "body"))
+    if k in {"WhileStat", "RepeatStat"}:
+        return (k, lub(field(n, "condition")), lub_block(field(n, "body")))
+    if k == "IfStat":
+        return lub_if(n)
+    if k == "NumericForStat":
+        step = optional(n, "step")
+        return (
+            "NumericFor",
+            lub_binding(field(n, "name")),
+            lub(field(n, "start")),
+            lub(field(n, "finish")),
+            lub(step) if step else None,
+            lub_block(field(n, "body")),
+        )
+    if k == "GenericForStat":
+        return (
+            "GenericFor",
+            tuple(lub_binding(v) for v in fields(n, "names")),
+            tuple(lub(v) for v in fields(n, "values")),
+            lub_block(field(n, "body")),
+        )
+    if k in {"FunctionStat", "LocalFunctionStat"}:
+        name = field(n, "name")
+        attrs = tuple(txt(field(a, "name")) for a in fields(n, "attributes"))
+        return (
+            k,
+            txt(name) if k == "LocalFunctionStat" else lub(name),
+            optional(n, "method") is not None,
+            attrs,
+            lub_func(field(n, "body")),
+        )
+    if k in {"BreakStat", "ContinueStat"}:
+        return (k,)
     if k in {"Chunk", "Block"}:
         return lub_block(n)
     raise ValueError(f"unexpected Lub node {k}")
@@ -278,6 +360,63 @@ def upstream(n: Ast) -> Shape:
         return ("AssertType", upstream(n["expr"]), ast_type(n["annotation"]))
     if k == "AstStatReturn":
         return ("Return", *(upstream(v) for v in n["list"]))
+    if k == "AstStatLocal":
+        return (
+            "Local",
+            tuple(upstream_binding(v) for v in n["vars"]),
+            tuple(upstream(v) for v in n["values"]),
+        )
+    if k == "AstStatAssign":
+        return (
+            "Assign",
+            tuple(upstream(v) for v in n["vars"]),
+            tuple(upstream(v) for v in n["values"]),
+        )
+    if k == "AstStatCompoundAssign":
+        return ("Compound", OP[n["op"]], upstream(n["var"]), upstream(n["value"]))
+    if k == "AstStatExpr":
+        return ("CallStat", upstream(n["expr"]))
+    if k in {"AstStatWhile", "AstStatRepeat"}:
+        return (
+            k.removeprefix("AstStat") + "Stat",
+            upstream(n["condition"]),
+            upstream_block(n["body"]),
+        )
+    if k == "AstStatIf":
+        return (
+            "If",
+            upstream(n["condition"]),
+            upstream_block(n["thenbody"]),
+            upstream(n["elsebody"]) if n.get("elsebody") else None,
+        )
+    if k == "AstStatFor":
+        return (
+            "NumericFor",
+            upstream_binding(n["var"]),
+            upstream(n["from"]),
+            upstream(n["to"]),
+            upstream(n["step"]) if n.get("step") else None,
+            upstream_block(n["body"]),
+        )
+    if k == "AstStatForIn":
+        return (
+            "GenericFor",
+            tuple(upstream_binding(v) for v in n["vars"]),
+            tuple(upstream(v) for v in n["values"]),
+            upstream_block(n["body"]),
+        )
+    if k in {"AstStatFunction", "AstStatLocalFunction"}:
+        local = k == "AstStatLocalFunction"
+        name, func = n["name"], n["func"]
+        return (
+            "LocalFunctionStat" if local else "FunctionStat",
+            name["name"] if local else upstream(name),
+            bool(func.get("self")),
+            tuple(a["name"] for a in func["attributes"]),
+            upstream_func(func),
+        )
+    if k in {"AstStatBreak", "AstStatContinue"}:
+        return (k.removeprefix("AstStat") + "Stat",)
     if k == "AstStatBlock":
         return upstream_block(n)
     raise ValueError(f"unexpected upstream node {k}")
@@ -318,9 +457,26 @@ def reference(path: Path, binary: Path) -> Ast:
     return cast(Ast, luau_tree(path, binary)["root"])
 
 
+def uses_luau_types(value: object) -> bool:
+    if isinstance(value, dict):
+        kind = value.get("type")
+        return (
+            isinstance(kind, str)
+            and (
+                kind.startswith(("AstType", "AstStatDeclare"))
+                or kind in {"AstStatTypeAlias", "AstExprTypeAssertion"}
+            )
+        ) or any(uses_luau_types(item) for item in value.values())
+    if isinstance(value, list):
+        return any(uses_luau_types(item) for item in value)
+    return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("files", nargs="*", type=Path)
+    parser.add_argument("--untyped-corpus", action="store_true")
+    parser.add_argument("--luau-source", type=Path, default=LUAU_SOURCE)
     parser.add_argument("--interpreter", default=str(ROOT / ".seed/build/luau"))
     parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
     args = parser.parse_args()
@@ -331,6 +487,14 @@ def main() -> None:
             for p in (reference_files(q) if q.is_dir() else [q])
         }
     )
+    corpus = (
+        {p.resolve() for p in reference_files(args.luau_source)}
+        if args.untyped_corpus
+        else set()
+    )
+    if args.untyped_corpus:
+        test_reference_corpus(args.luau_source, args.luau_ast)
+    paths = sorted(set(paths) | corpus)
     if not paths:
         parser.error("no source files")
     runtime = (
@@ -339,15 +503,27 @@ def main() -> None:
         else args.interpreter
     )
     failures = 0
+    compared = 0
+    skipped = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
         for i in range(0, len(paths), 48):
             batch = paths[i : i + 48]
-            for p, ours, theirs in zip(
-                batch,
-                dump_batch(batch, runtime),
-                pool.map(lambda path: reference(path, args.luau_ast), batch),
-                strict=True,
+            oracle_rows = pool.map(lambda path: reference(path, args.luau_ast), batch)
+            selected = []
+            for path, tree in zip(batch, oracle_rows, strict=True):
+                if path in corpus and uses_luau_types(tree):
+                    print(
+                        f"typed (Step 5): {path.relative_to(args.luau_source.resolve())}"
+                    )
+                    skipped += 1
+                else:
+                    selected.append((path, tree))
+            if not selected:
+                continue
+            for (p, theirs), ours in zip(
+                selected, dump_batch([p for p, _ in selected], runtime), strict=True
             ):
+                compared += 1
                 try:
                     if (
                         ours["diagnostics"]
@@ -366,9 +542,11 @@ def main() -> None:
                     if failures <= 8:
                         print(f"{p}: {error}")
     print(
-        f"{len(paths)-failures}/{len(paths)} files agree structurally with pinned luau-ast"
+        f"{compared - failures}/{compared} files agree structurally with pinned luau-ast"
     )
-    if failures:
+    if corpus:
+        print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
+    if failures or not compared:
         raise SystemExit(1)
 
 

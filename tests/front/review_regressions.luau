@@ -32,14 +32,14 @@ end
 assert(found, "expected expected_token diagnostic for missing )")
 
 -- Incomplete binary
-local source3 = Source.new("1 +")
+local source3 = Source.new("return 1 +")
 local tree3, diags3 = parse(source3, {})
 assert(#diags3 > 0, "expected diagnostic for incomplete binary")
 
 -- Unary vs power
 local function kind(node) return node.kind end
-local source2 = Source.new("-x^2")
+local source2 = Source.new("return -x^2")
 local tree2 = parse(source2, {})
-local expr = tree2.children[1]
+local expr = tree2.children[1].values[1]
 assert(kind(expr) == "UnaryExpr", "expected UnaryExpr for -x^2")
 print("review regression tests passed")

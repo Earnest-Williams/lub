@@ -18,8 +18,8 @@ local cases = {
     "local a, b = 1, 2",
     "if true then print(1) end",
     "for i = 1, 10 do print(i) end",
-    "`simple`",
-    "`a{1}b`",
+    "return `simple`",
+    "return `a{1}b`",
     "local s = `hello {name}`",
 }
 
@@ -29,7 +29,7 @@ for _, bytes in ipairs(cases) do
     local tree, diags = parse(source, {})
     local printed = syntax.print(tree, source)
     assert(printed == bytes, "round-trip failed for: " .. bytes)
-    assert(#diags == 0)
+    assert(#diags == 0, "unexpected diagnostic for: " .. bytes)
     local violations = syntax.check(tree, source)
     assert(#violations == 0, "invariant violations: " .. table.concat(violations, "; "))
     -- Basic location sanity: root should have a span when it has children
