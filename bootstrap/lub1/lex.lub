@@ -1,0 +1,268 @@
+systems static scan: i64 = 0
+
+systems function byte_at(at: i64): i64
+    if at >= source_size then return -1 end
+    return i64(source_bytes[at])
+end
+
+systems function alpha_at(ch: i64): bool
+    return (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95
+end
+
+systems function numeric_at(ch: i64): bool
+    return ch >= 48 and ch <= 57
+end
+
+systems function hex_at(ch: i64): i64
+    if numeric_at(ch) then return ch - 48 end
+    if ch >= 65 and ch <= 70 then return ch - 55 end
+    if ch >= 97 and ch <= 102 then return ch - 87 end
+    return -1
+end
+
+systems function same_text(at: i64, edge: i64, word: []const u8): bool
+    local len: i64 = i64(#word)
+    if edge - at ~= len then return false end
+    local n: i64 = 0
+    while n < len do
+        if source_bytes[at+n] ~= word[n] then return false end
+        n = n+1
+    end
+    return true
+end
+
+systems function same_name(a: i64, b: i64): bool
+    return same_text(i64(token_lo[a]), i64(token_hi[a]), source_bytes:sub(token_lo[b], token_hi[b]))
+end
+
+systems function word_kind(at: i64, edge: i64): i32
+    if same_text(at, edge, "systems") then return 10 end
+    if same_text(at, edge, "function") then return 11 end
+    if same_text(at, edge, "static") then return 12 end
+    if same_text(at, edge, "end") then return 13 end
+    if same_text(at, edge, "if") then return 14 end
+    if same_text(at, edge, "then") then return 15 end
+    if same_text(at, edge, "elseif") then return 16 end
+    if same_text(at, edge, "else") then return 17 end
+    if same_text(at, edge, "while") then return 18 end
+    if same_text(at, edge, "do") then return 19 end
+    if same_text(at, edge, "local") then return 20 end
+    if same_text(at, edge, "return") then return 21 end
+    if same_text(at, edge, "break") then return 22 end
+    if same_text(at, edge, "true") then return 23 end
+    if same_text(at, edge, "false") then return 24 end
+    if same_text(at, edge, "i32") then return 25 end
+    if same_text(at, edge, "i64") then return 26 end
+    if same_text(at, edge, "bool") then return 27 end
+    if same_text(at, edge, "u8") then return 28 end
+    if same_text(at, edge, "usize") then return 29 end
+    if same_text(at, edge, "const") then return 30 end
+    if same_text(at, edge, "zero") then return 31 end
+    if same_text(at, edge, "sys_read") then return 32 end
+    if same_text(at, edge, "sys_write") then return 33 end
+    if same_text(at, edge, "sys_exit") then return 34 end
+    if same_text(at, edge, "or") then return 150 end
+    if same_text(at, edge, "and") then return 151 end
+    if same_text(at, edge, "not") then return 152 end
+    if same_text(at, edge, "quot") then return 153 end
+    if same_text(at, edge, "rem") then return 154 end
+    if same_text(at, edge, "for") or same_text(at, edge, "goto") or same_text(at, edge, "in") or same_text(at, edge, "nil") or same_text(at, edge, "repeat") or same_text(at, edge, "until") then return 155 end
+    if same_text(at, edge, "continue") or same_text(at, edge, "export") or same_text(at, edge, "type") or same_text(at, edge, "typeof") then return 155 end
+    if same_text(at, edge, "struct") or same_text(at, edge, "unsafe") or same_text(at, edge, "as") or same_text(at, edge, "error") or same_text(at, edge, "try") or same_text(at, edge, "defer") or same_text(at, edge, "errdefer") then return 155 end
+    if same_text(at, edge, "i8") or same_text(at, edge, "i16") or same_text(at, edge, "u16") or same_text(at, edge, "u32") or same_text(at, edge, "u64") or same_text(at, edge, "isize") or same_text(at, edge, "f32") or same_text(at, edge, "f64") then return 155 end
+    if same_text(at, edge, "size") or same_text(at, edge, "align") or same_text(at, edge, "offset") or same_text(at, edge, "static_assert") or same_text(at, edge, "must") or same_text(at, edge, "bitcast") or same_text(at, edge, "fma") or same_text(at, edge, "view_from") then return 155 end
+    return 1
+end
+
+systems function add_constant_byte(ch: i64)
+    if constants_size >= i64(#constants_bytes) then day_limit() end
+    constants_bytes[constants_size] = u8(ch)
+    constants_size = constants_size+1
+end
+
+systems function lexer_string(at: i64)
+    token_value[token_count] = constants_size
+    local stop: bool = false
+    scan = scan+1
+    while not stop do
+        local ch: i64 = byte_at(scan)
+        if ch < 0 or ch == 10 or ch == 13 then reject_at(at, false) end
+        scan = scan+1
+        if ch == 34 then
+            stop = true
+        else
+            if ch == 92 then
+                ch = byte_at(scan)
+                scan = scan+1
+                if ch == 110 then ch = 10
+                elseif ch == 114 then ch = 13
+                elseif ch == 116 then ch = 9
+                elseif ch == 120 then
+                    local first_hex: i64 = hex_at(byte_at(scan))
+                    local next_hex: i64 = hex_at(byte_at(scan+1))
+                    if first_hex < 0 or next_hex < 0 then reject_at(at, false) end
+                    ch = first_hex*16+next_hex
+                    scan = scan+2
+                elseif numeric_at(ch) then
+                    ch = ch-48
+                    local over: i64 = 1
+                    while over < 3 and numeric_at(byte_at(scan)) do
+                        ch = ch*10+byte_at(scan)-48
+                        scan = scan+1
+                        over = over+1
+                    end
+                    if ch > 255 then reject_at(at, false) end
+                elseif ch ~= 34 and ch ~= 39 and ch ~= 92 then
+                    reject_at(at, false)
+                end
+            end
+            add_constant_byte(ch)
+        end
+    end
+    token_aux[token_count] = i32(constants_size-token_value[token_count])
+end
+
+systems function lexer_number(at: i64)
+    local base: i64 = 10
+    local second_byte: i64 = byte_at(scan+1)
+    if byte_at(scan) == 48 and (second_byte == 120 or second_byte == 88) then
+        base = 16
+        scan = scan+2
+    end
+    local beginning: i64 = scan
+    local val: i64 = 0
+    local digit: i64 = hex_at(byte_at(scan))
+    while digit >= 0 and digit < base do
+        if val < 0 then reject_at(at, false) end
+        if base == 10 then
+            if val > 1844674407370955161 or (val == 1844674407370955161 and digit > 5) then reject_at(at, false) end
+        elseif val > 0x0fffffffffffffff then
+            reject_at(at, false)
+        end
+        val = val *% base +% digit
+        scan = scan+1
+        digit = hex_at(byte_at(scan))
+    end
+    local after_num: i64 = byte_at(scan)
+    if scan == beginning or alpha_at(after_num) or after_num == 46 then reject_at(at, false) end
+    token_value[token_count] = val
+    token_aux[token_count] = i32(base)
+end
+
+systems function is_space(ch: i64): bool
+    return ch == 32 or (ch >= 9 and ch <= 13)
+end
+
+systems function lex_all()
+    while scan < source_size do
+        local at: i64 = scan
+        local ch: i64 = byte_at(at)
+        local nx: i64 = byte_at(at+1)
+        if is_space(ch) then
+            scan = scan+1
+        elseif ch == 45 and nx == 45 then
+            scan = scan+2
+            if byte_at(scan) == 91 then
+                local probe: i64 = scan+1
+                while byte_at(probe) == 61 do probe = probe+1 end
+                if byte_at(probe) == 91 then reject_at(at, false) end
+            end
+            while scan < source_size and byte_at(scan) ~= 10 and byte_at(scan) ~= 13 do
+                scan = scan+1
+            end
+        else
+            local kind: i32 = 0
+            if alpha_at(ch) then
+                scan = scan+1
+                while alpha_at(byte_at(scan)) or numeric_at(byte_at(scan)) do scan = scan+1 end
+                kind = word_kind(at, scan)
+            elseif numeric_at(ch) then
+                lexer_number(at)
+                kind = 2
+            elseif ch == 34 then
+                lexer_string(at)
+                kind = 3
+            else
+                scan = scan+1
+                if ch == 61 and nx == 61 then kind = 130
+                elseif ch == 126 and nx == 61 then kind = 131
+                elseif ch == 60 and nx == 61 then kind = 132
+                elseif ch == 62 and nx == 61 then kind = 133
+                elseif ch == 60 and nx == 60 then kind = 134
+                elseif ch == 62 and nx == 62 then kind = 135
+                elseif ch == 43 and nx == 37 then kind = 136
+                elseif ch == 45 and nx == 37 then kind = 137
+                elseif ch == 42 and nx == 37 then kind = 138
+                elseif ch == 47 and nx == 47 then kind = 139
+                elseif ch == 46 and nx == 46 then kind = 140
+                elseif ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125 or ch == 44 or ch == 58 or ch == 61 or ch == 35 or ch == 43 or ch == 45 or ch == 42 or ch == 37 or ch == 38 or ch == 124 or ch == 126 or ch == 60 or ch == 62 then
+                    kind = i32(ch)
+                else
+                    reject_at(at, false)
+                end
+                if kind >= 130 then scan = scan+1 end
+            end
+            token_kind[token_count] = kind
+            token_lo[token_count] = i32(at)
+            token_hi[token_count] = i32(scan)
+            token_count = token_count+1
+        end
+    end
+    token_lo[token_count] = i32(source_size)
+    token_hi[token_count] = i32(source_size)
+end
+
+systems function peek(): i32
+    return token_kind[cursor]
+end
+
+systems function eat(kind: i32): bool
+    if peek() ~= kind then return false end
+    cursor = cursor+1
+    return true
+end
+
+systems function need(kind: i32)
+    if not eat(kind) then invalid() end
+end
+
+systems function type_token(kind: i32): i32
+    if kind >= 25 and kind <= 29 then return kind-24 end
+    return 0
+end
+
+systems function read_type(): i32
+    if eat(91) then
+        need(93)
+        local frozen: bool = eat(30)
+        need(28)
+        if frozen then return 7 end
+        return 6
+    end
+    local ty: i32 = type_token(peek())
+    if ty == 0 then invalid() end
+    cursor = cursor+1
+    return ty
+end
+
+systems function fit_type(actual: i32, wanted: i32): i32
+    if wanted ~= 0 and wanted ~= actual and not (actual == 6 and wanted == 7) then invalid() end
+    return actual
+end
+
+systems function lift_integer(at: i64, negated: bool, wanted: i32): i64
+    local val: i64 = token_value[at]
+    if wanted == 0 or wanted == 2 then
+        if val < 0 and not (negated and val == -9223372036854775808) then invalid() end
+    elseif wanted == 1 then
+        local max32: i64 = 2147483647
+        if negated then max32 = max32+1 end
+        if val < 0 or val > max32 then invalid() end
+    elseif wanted == 4 then
+        if val < 0 or val > 255 or (negated and val ~= 0) then invalid() end
+    elseif wanted ~= 5 or (negated and val ~= 0) then
+        invalid()
+    end
+    if negated then return 0 -% val end
+    return val
+end

@@ -1,0 +1,108 @@
+systems static source_bytes: [1048576]u8 = {..zero}
+systems static source_size: i64 = 0
+systems static token_kind: [1048577]i32 = {..zero}
+systems static token_lo: [1048577]i32 = {..zero}
+systems static token_hi: [1048577]i32 = {..zero}
+systems static token_count: i64 = 0
+systems static cursor: i64 = 0
+systems static constants_bytes: [25165824]u8 = {..zero}
+systems static constants_size: i64 = 0
+systems static text_bytes: [67108864]u8 = {..zero}
+systems static text_size: i64 = 0
+systems static image_header: [4096]u8 = {..zero}
+systems static diagnostics_buf: [32]u8 = {..zero}
+systems static program_base: i64 = 0x60000000
+systems static data_size: i64 = 0
+systems static reloc_pos: [4194304]i32 = {..zero}
+systems static reloc_kind: [4194304]u8 = {..zero}
+systems static reloc_val: [4194304]i32 = {..zero}
+systems static reloc_count: i64 = 0
+systems static stack_words: i64 = 0
+systems static exit_stub: i64 = 0
+systems static read_stub: i64 = 0
+systems static write_stub: i64 = 0
+systems static trap_stub: i64 = 0
+systems static function_count: i64 = 0
+systems static function_tok: [4096]i32 = {..zero}
+systems static function_pos: [4096]i32 = {..zero}
+systems static function_body: [4096]i32 = {..zero}
+systems static function_result: [4096]i32 = {..zero}
+systems static function_arity: [4096]i32 = {..zero}
+systems static function_pcm: [24576]i32 = {..zero}
+systems static function_param: [24576]i32 = {..zero}
+systems static function_code: [4096]i32 = {..zero}
+systems static static_count: i64 = 0
+systems static static_tok: [4096]i32 = {..zero}
+systems static static_type: [4096]i32 = {..zero}
+systems static static_len: [4096]i32 = {..zero}
+systems static static_data: [4096]i32 = {..zero}
+systems static static_init: [4096]i64 = {..zero}
+systems static local_count: i64 = 0
+systems static local_peak: i64 = 0
+systems static local_tok: [128]i32 = {..zero}
+systems static local_type: [128]i32 = {..zero}
+systems static locals_params: i64 = 0
+systems static main_id: i64 = -1
+systems static active_function: i64 = 0
+systems static expression_depth: i64 = 0
+systems static block_depth: i64 = 0
+
+systems function send_all(channel: i32, buf: []const u8)
+    local done: i64 = 0
+    local size_bytes: i64 = i64(#buf)
+    while done < size_bytes do
+        local got: i64 = sys_write(channel, buf:sub(done, size_bytes))
+        if got == -4 then
+            got = 0
+        elseif got <= 0 then
+            sys_exit(2)
+        end
+        done = done + got
+    end
+end
+
+systems function decimal_bytes(number: i64): []const u8
+    local at: i64 = 32
+    local remaining: i64 = number
+    if remaining == 0 then
+        diagnostics_buf[31] = 48
+        return diagnostics_buf:sub(31, 32)
+    end
+    while remaining > 0 do
+        at = at - 1
+        diagnostics_buf[at] = u8(48 + remaining % 10)
+        remaining = remaining // 10
+    end
+    return diagnostics_buf:sub(at, 32)
+end
+
+systems function reject_at(source_at: i64, exceeded: bool)
+    if exceeded then
+        send_all(2, "lub1: bootstrap limit exceeded at byte ")
+    else
+        send_all(2, "lub1: invalid or unsupported source at byte ")
+    end
+    send_all(2, decimal_bytes(source_at))
+    send_all(2, "\n")
+    sys_exit(1)
+end
+
+systems function invalid()
+    reject_at(i64(token_lo[cursor]), false)
+end
+
+systems function day_limit()
+    reject_at(i64(token_lo[cursor]), true)
+end
+
+systems function scalar_width(ty: i32): i64
+    if ty == 1 then return 4 end
+    if ty == 2 or ty == 5 then return 8 end
+    return 1
+end
+
+systems function raw_align(val: i64, unit: i64): i64
+    return (val + unit - 1) & -unit
+end
+systems static token_value: [1048577]i64 = {..zero}
+systems static token_aux: [1048577]i32 = {..zero}

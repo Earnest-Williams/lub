@@ -1,0 +1,19 @@
+systems function main(): i32
+    while source_size < i64(#source_bytes) do
+        local got: i64 = sys_read(0, source_bytes:sub(source_size, #source_bytes))
+        if got == 0 then break end
+        if got < 0 and got ~= -4 then return 2 end
+        if got > 0 then source_size = source_size+got end
+    end
+    if source_size >= i64(#source_bytes) then reject_at(source_size, true) end
+    lex_all()
+    read_all_declarations()
+    local init_pos: i64 = platform_stubs()
+    x_bind(init_pos)
+    compile_initializers()
+    compile_procedures()
+    plan_elf()
+    platform_check_image()
+    output_elf()
+    return 0
+end

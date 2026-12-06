@@ -1,0 +1,344 @@
+systems function x_byte(ch: i64)
+    if text_size >= i64(#text_bytes) then day_limit() end
+    text_bytes[text_size] = u8(ch & 255)
+    text_size = text_size+1
+end
+
+systems function x_blob(data: []const u8)
+    local idx: i64 = 0
+    local blob_len: i64 = i64(#data)
+    if text_size + blob_len > i64(#text_bytes) then day_limit() end
+    while idx < blob_len do
+        text_bytes[text_size] = data[idx]
+        text_size = text_size+1
+        idx = idx+1
+    end
+end
+
+systems function x_patch32(at: i64, data: i64)
+    local idx: i64 = 0
+    while idx < 4 do
+        text_bytes[at+idx] = u8((data >> (idx*8)) & 255)
+        idx = idx+1
+    end
+end
+
+systems function x_word(data: i64)
+    local idx: i64 = 0
+    while idx < 4 do
+        x_byte(data >> (idx*8))
+        idx = idx+1
+    end
+end
+
+systems function x_quad(data: i64)
+    local idx: i64 = 0
+    while idx < 8 do
+        x_byte(data >> (idx*8))
+        idx = idx+1
+    end
+end
+
+systems function x_imm(data: i64)
+    x_blob("\x48\xb8")
+    x_quad(data)
+end
+
+systems function x_reloc(kind: i32, operand: i64)
+    if reloc_count >= i64(#reloc_pos) then day_limit() end
+    reloc_pos[reloc_count] = i32(text_size)
+    reloc_kind[reloc_count] = u8(kind)
+    reloc_val[reloc_count] = i32(operand)
+    reloc_count = reloc_count+1
+    x_word(0)
+end
+
+systems function x_bind(at: i64)
+    x_patch32(at, text_size-at-4)
+end
+
+systems function x_go(dest: i64)
+    x_byte(233)
+    x_word(dest-text_size-4)
+end
+
+systems function x_jmp(): i64
+    x_byte(233)
+    local at: i64 = text_size
+    x_word(0)
+    return at
+end
+
+systems function x_jump(cc: i64): i64
+    x_byte(15)
+    x_byte(128+cc)
+    local at: i64 = text_size
+    x_word(0)
+    return at
+end
+
+systems function x_push_rax()
+    x_byte(80)
+    stack_words = stack_words+1
+end
+
+systems function x_push_rdx()
+    x_byte(82)
+    stack_words = stack_words+1
+end
+
+systems function x_pop_low(reg: i64)
+    x_byte(88+reg)
+    stack_words = stack_words-1
+end
+
+systems function x_pop_ext(reg: i64)
+    x_byte(65)
+    x_pop_low(reg)
+end
+
+systems function x_enter_call(aligned: bool)
+    if not aligned then x_blob("\x48\x83\xec\x08") end
+    x_byte(232)
+end
+
+systems function x_finish_call(aligned: bool)
+    if not aligned then x_blob("\x48\x83\xc4\x08") end
+end
+
+systems function x_call(dest: i64)
+    local aligned: bool = stack_words % 2 == 0
+    x_enter_call(aligned)
+    x_word(dest-text_size-4)
+    x_finish_call(aligned)
+end
+
+systems function x_invoke(fn: i64)
+    local aligned: bool = stack_words % 2 == 0
+    x_enter_call(aligned)
+    x_reloc(3, fn)
+    x_finish_call(aligned)
+end
+
+systems function x_stack_slot(slot: i64): i64
+    return -16*(slot+1)
+end
+
+systems function x_store_slot(slot: i64, ty: i32)
+    x_blob("\x48\x89\x85")
+    x_word(x_stack_slot(slot))
+    if ty >= 6 then
+        x_blob("\x48\x89\x95")
+        x_word(x_stack_slot(slot)+8)
+    end
+end
+
+systems function x_load_slot(slot: i64, ty: i32)
+    x_blob("\x48\x8b\x85")
+    x_word(x_stack_slot(slot))
+    if ty >= 6 then
+        x_blob("\x48\x8b\x95")
+        x_word(x_stack_slot(slot)+8)
+    end
+end
+
+systems function x_import_slot(slot: i64, reg: i64, ty: i32)
+    local actual_reg: i64 = reg
+    if reg == 0 then actual_reg = 7
+    elseif reg == 1 then actual_reg = 6
+    elseif reg == 3 then actual_reg = 1
+    end
+    local first: i64 = 72
+    if reg >= 4 then
+        first = 76
+        actual_reg = reg-4
+    end
+    x_byte(first)
+    x_byte(137)
+    x_byte(133+actual_reg*8)
+    x_word(x_stack_slot(slot))
+    if ty >= 6 then
+        local second: i64 = reg+1
+        actual_reg = second
+        first = 72
+        if second == 1 then actual_reg = 6
+        elseif second == 3 then actual_reg = 1
+        elseif second >= 4 then first = 76 actual_reg = second-4
+        end
+        x_byte(first)
+        x_byte(137)
+        x_byte(133+actual_reg*8)
+        x_word(x_stack_slot(slot)+8)
+    end
+end
+
+systems function x_data_rax(index: i64)
+    x_byte(184)
+    x_reloc(2, index)
+end
+
+systems function x_constant_rax(index: i64)
+    x_byte(184)
+    x_reloc(1, index)
+end
+
+systems function x_load_mem(ty: i32)
+    if ty == 1 then x_blob("\x48\x63\x00")
+    elseif ty == 2 then x_blob("\x48\x8b\x00")
+    else x_blob("\x0f\xb6\x00")
+    end
+end
+
+systems function x_store_mem(ty: i32)
+    if ty == 1 then x_blob("\x89\x01")
+    elseif ty == 2 then x_blob("\x48\x89\x01")
+    else x_blob("\x88\x01")
+    end
+end
+
+systems function collect_constant(data: []const u8)
+    local idx: i64 = 0
+    while idx < i64(#data) do
+        add_constant_byte(i64(data[idx]))
+        idx = idx+1
+    end
+end
+
+systems function x_trap_if(cc: i64, label: []const u8, op: []const u8, at: i64)
+    local okay: i64 = x_jump(cc ~ 1)
+    local old: i64 = constants_size
+    collect_constant("lub1: ")
+    collect_constant(label)
+    if #op ~= 0 then
+        collect_constant(" '")
+        collect_constant(op)
+        collect_constant("'")
+    end
+    collect_constant(" at byte ")
+    collect_constant(decimal_bytes(at))
+    collect_constant("\n")
+    x_byte(191)
+    x_reloc(1, old)
+    x_byte(190)
+    x_word(constants_size-old)
+    x_go(trap_stub)
+    x_bind(okay)
+end
+
+systems function op_text(op: i32): []const u8
+    if op == 43 then return "+" end
+    if op == 45 then return "-" end
+    if op == 42 then return "*" end
+    if op == 139 then return "//" end
+    if op == 37 then return "%" end
+    if op == 153 then return "quot" end
+    if op == 154 then return "rem" end
+    if op == 134 then return "<<" end
+    if op == 135 then return ">>" end
+    return ""
+end
+
+systems function x_overflow(op: i32, ty: i32, at: i64)
+    if ty == 1 then x_trap_if(0, "i32 overflow", op_text(op), at)
+    else x_trap_if(0, "i64 overflow", op_text(op), at)
+    end
+end
+
+systems function x_clamp32()
+    x_blob("\x48\x63\xc0")
+end
+
+systems function x_test_rax()
+    x_blob("\x48\x85\xc0")
+end
+
+systems function x_compare(cc: i64)
+    x_blob("\x48\x39\xc1\x0f")
+    x_byte(144+cc)
+    x_blob("\xc0\x0f\xb6\xc0")
+end
+
+systems function x_divide(op: i32, ty: i32, at: i64)
+    x_blob("\x48\x89\xc6\x48\x85\xf6")
+    x_trap_if(4, "zero divisor", op_text(op), at)
+    x_blob("\x48\x83\xfe\xff")
+    local not_minus: i64 = x_jump(5)
+    if ty == 1 then
+        x_blob("\x81\xf9\x00\x00\x00\x80")
+    else
+        x_imm(-9223372036854775808)
+        x_blob("\x48\x39\xc1")
+    end
+    local skip: i64 = 0
+    if op == 37 then
+        local not_min: i64 = x_jump(5)
+        x_blob("\x31\xc0")
+        skip = x_jmp()
+        x_bind(not_min)
+    else
+        if ty == 1 then x_trap_if(4, "i32 overflow", op_text(op), at)
+        else x_trap_if(4, "i64 overflow", op_text(op), at)
+        end
+    end
+    x_bind(not_minus)
+    x_blob("\x48\x89\xc8\x48\x99\x48\xf7\xfe")
+    if op == 37 or op == 139 then
+        x_blob("\x48\x85\xd2")
+        local zero_rem: i64 = x_jump(4)
+        x_blob("\x48\x89\xd1\x48\x31\xf1")
+        local same_sign: i64 = x_jump(9)
+        x_blob("\x48\x01\xf2\x48\xff\xc8")
+        x_bind(same_sign)
+        x_bind(zero_rem)
+    end
+    if op == 37 or op == 154 then x_blob("\x48\x89\xd0") end
+    if skip ~= 0 then x_bind(skip) end
+end
+
+systems function x_math(op: i32, ty: i32, at: i64)
+    if op == 37 or op == 139 or op == 153 or op == 154 then
+        x_divide(op, ty, at)
+        return
+    end
+    if op == 134 or op == 135 then
+        x_blob("\x48\x83\xf8")
+        if ty == 1 then x_byte(32) else x_byte(64) end
+        x_trap_if(3, "shift count", op_text(op), at)
+        x_blob("\x48\x91")
+        if ty ~= 1 then x_byte(72) end
+        x_byte(211)
+        if op == 134 then x_byte(224) else x_byte(248) end
+    else
+        if ty ~= 1 then x_byte(72) end
+        if op == 43 or op == 136 then x_blob("\x01\xc8")
+        elseif op == 45 or op == 137 then x_blob("\x29\xc1")
+        elseif op == 42 or op == 138 then x_blob("\x0f\xaf\xc1")
+        elseif op == 38 then x_blob("\x21\xc8")
+        elseif op == 124 then x_blob("\x09\xc8")
+        elseif op == 126 then x_blob("\x31\xc8")
+        end
+        if op == 43 or op == 45 or op == 42 then x_overflow(op, ty, at) end
+        if op == 45 or op == 137 then x_blob("\x48\x89\xc8") end
+    end
+    if ty == 1 then x_clamp32() end
+end
+
+systems function x_convert(to_type: i32, from_type: i32, at: i64)
+    if to_type == 1 and from_type ~= 1 and from_type ~= 4 then
+        x_blob("\x48\x63\xc8\x48\x39\xc8")
+        x_trap_if(5, "conversion range", "i32", at)
+        if from_type == 5 then
+            x_test_rax()
+            x_trap_if(8, "conversion range", "i32", at)
+        end
+    elseif to_type == 2 and from_type == 5 then
+        x_test_rax()
+        x_trap_if(8, "conversion range", "i64", at)
+    elseif to_type == 4 and from_type ~= 4 then
+        x_blob("\x48\x3d\xff\x00\x00\x00")
+        x_trap_if(7, "conversion range", "u8", at)
+    elseif to_type == 5 and from_type < 4 then
+        x_test_rax()
+        x_trap_if(8, "conversion range", "usize", at)
+    end
+end

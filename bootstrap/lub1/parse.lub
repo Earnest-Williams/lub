@@ -1,0 +1,201 @@
+systems static break_head: i64 = 0
+systems static loop_depth: i64 = 0
+systems static chains: [1048576]i32 = {..zero}
+systems static chain_count: i64 = 0
+
+systems function x_chain(head: i64): i64
+    if chain_count+2 > i64(#chains) then day_limit() end
+    chains[chain_count] = i32(head)
+    chains[chain_count+1] = i32(x_jmp())
+    chain_count = chain_count+2
+    return chain_count
+end
+
+systems function bind_chain(head: i64)
+    local idx: i64 = head
+    while idx > 0 do
+        x_bind(i64(chains[idx-1]))
+        idx = i64(chains[idx-2])
+    end
+end
+
+systems function ends_block(): bool
+    return peek() == 13 or peek() == 16 or peek() == 17
+end
+
+systems function nested_block()
+    local before_locals: i64 = local_count
+    block_depth = block_depth+1
+    if block_depth > 64 then day_limit() end
+    compile_block()
+    block_depth = block_depth-1
+    local_count = before_locals
+end
+
+systems function compile_arms()
+    local jumps: i64 = 0
+    local again: bool = true
+    while again do
+        compile_expr(3)
+        need(15)
+        x_test_rax()
+        local skip: i64 = x_jump(4)
+        nested_block()
+        if peek() == 13 then
+            x_bind(skip)
+            again = false
+        else
+            jumps = x_chain(jumps)
+            x_bind(skip)
+            if eat(17) then
+                nested_block()
+                again = false
+            else
+                need(16)
+            end
+        end
+    end
+    need(13)
+    bind_chain(jumps)
+end
+
+systems function compile_while()
+    local back: i64 = text_size
+    compile_expr(3)
+    need(19)
+    x_test_rax()
+    local stop: i64 = x_jump(4)
+    local saved: i64 = break_head
+    break_head = 0
+    loop_depth = loop_depth+1
+    nested_block()
+    loop_depth = loop_depth-1
+    need(13)
+    x_go(back)
+    x_bind(stop)
+    bind_chain(break_head)
+    break_head = saved
+end
+
+systems function compile_local()
+    local at: i64 = name_token()
+    check_free(at)
+    if local_count >= 128 then day_limit() end
+    local ty: i32 = 0
+    if eat(58) then ty = read_type() end
+    need(61)
+    local actual_ty: i32 = compile_expr(ty)
+    if ty == 0 then ty = actual_ty end
+    local slot: i64 = open_local(at, ty)
+    x_store_slot(slot, ty)
+end
+
+systems function compile_assignment(at: i64)
+    local bind: i64 = lookup_local(at)
+    local sym: i32 = lookup_global(at)
+    local bracket: i64 = i64(token_lo[cursor])
+    if eat(91) then
+        if bind >= 0 and local_type[bind] ~= 6 then invalid() end
+        local ty: i32 = compile_index(bind, sym, bracket)
+        need(61)
+        x_push_rax()
+        compile_expr(ty)
+        x_pop_low(1)
+        x_store_mem(ty)
+    elseif bind >= 0 then
+        if bind < locals_params then invalid() end
+        need(61)
+        compile_expr(local_type[bind])
+        x_store_slot(bind, local_type[bind])
+    else
+        if sym >= 0 or static_len[-sym-1] ~= 0 then invalid() end
+        local ty: i32 = static_type[-sym-1]
+        need(61)
+        x_data_rax(i64(static_data[-sym-1]))
+        x_push_rax()
+        compile_expr(ty)
+        x_pop_low(1)
+        x_store_mem(ty)
+    end
+end
+
+systems function compile_block(): bool
+    while not ends_block() do
+        local at: i64 = cursor
+        if eat(21) then
+            local ty: i32 = function_result[active_function]
+            if ty ~= 0 then compile_expr(ty) end
+            if not ends_block() then invalid() end
+            x_blob("\xc9\xc3")
+            return true
+        elseif eat(22) then
+            if loop_depth == 0 or not ends_block() then invalid() end
+            break_head = x_chain(break_head)
+            return false
+        elseif eat(14) then
+            compile_arms()
+        elseif eat(18) then
+            compile_while()
+        elseif eat(20) then
+            compile_local()
+        else
+            local kind: i32 = peek()
+            if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
+            cursor = cursor+1
+            if eat(40) then
+                compile_call(at, true)
+            else
+                if kind ~= 1 then invalid() end
+                compile_assignment(at)
+            end
+        end
+    end
+    return false
+end
+
+systems function compile_proc(fn: i64)
+    active_function = fn
+    local_count = 0
+    local_peak = 0
+    stack_words = 0
+    loop_depth = 0
+    expression_depth = 0
+    cursor = i64(function_body[fn])
+    function_code[fn] = i32(text_size)
+    x_blob("\x55\x48\x89\xe5\x48\x81\xec")
+    local frame: i64 = text_size
+    x_word(0)
+    x_blob("\x4c\x39\xfc")
+    x_trap_if(2, "stack exhausted", "", i64(token_lo[function_pos[fn]]))
+    locals_params = i64(function_arity[fn])
+    local param_count: i64 = 0
+    local words: i64 = 0
+    while param_count < locals_params do
+        local pos: i64 = i64(function_param[fn*6+param_count])
+        check_free(pos)
+        local ty: i32 = function_pcm[fn*6+param_count]
+        local slot: i64 = open_local(pos, ty)
+        x_import_slot(slot, words, ty)
+        param_count = param_count+1
+        words = words+1
+        if ty >= 6 then words = words+1 end
+    end
+    local last_return: bool = compile_block()
+    if function_result[fn] ~= 0 and not last_return then invalid() end
+    need(13)
+    if not last_return then x_blob("\xc9\xc3") end
+    x_patch32(frame, 16*local_peak)
+end
+
+systems function compile_procedures()
+    cursor = 0
+    while cursor < token_count do
+        local begin: i64 = cursor
+        need(10)
+        local decl: i64 = token_value[begin]
+        if decl < 0 then compile_proc(-decl-1)
+        elseif decl > cursor then cursor = decl
+        else invalid()
+        end
+    end
+end
