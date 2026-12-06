@@ -91,6 +91,23 @@ byte columns, with an exclusive end. The dumper's signed-byte escapes
 before decoding into byte-valued Python strings. The literal text of an
 escaped backslash is not treated as an encoded byte.
 
+### Interpolated token boundaries
+
+A backtick literal with no hole is one `interp_simple` token. With
+holes, `interp_begin` ends at the first opening brace, each
+`interp_mid` starts with a closing brace and ends with the next
+opening brace, and `interp_end` spans the last closing brace through
+the backtick. Lex the expression in each hole normally. Only a
+closing brace at that hole's own nesting depth ends it. Escaped braces
+and unicode escapes in the text are not holes.
+
+Unterminated text carries `unterminated_interpolation` on its last
+fragment. If input ends during a hole expression, the zero-width EOF
+token carries this diagnostic. Raw newlines end string text, not hole
+expressions. A doubled opening brace is retained losslessly with the
+lexer diagnostic `invalid_interpolation_brace`; the pinned oracle also
+rejects this spelling.
+
 ## Diagnostics
 
 Diagnostics are ordered by discovery, with `code`, `first`, `limit`

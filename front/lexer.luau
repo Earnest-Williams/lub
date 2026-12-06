@@ -1,5 +1,4 @@
--- Lexer for the union of Lua 5.1, Lua 5.4 and Luau tokens, except Luau's
--- interpolated strings. Offsets in emitted tokens are zero-based, half-open.
+-- Lexer for Lua and Luau tokens. Offsets are zero-based, half-open.
 -- Every byte belongs to exactly one token; problems are diagnostics, never
 -- errors, so the stream is lossless.
 local trivia
@@ -79,6 +78,20 @@ local function numeral(bytes, first)
     return cursor - 1, not valid and "malformed_number" or nil
 end
 
+local function escapeEnd(bytes, cursor)
+    local escaped, following = string.byte(bytes, cursor + 2, cursor + 3)
+    cursor = math.min(cursor + 2, #bytes)
+    if (escaped == 13 and following == 10) or (escaped == 10 and following == 13) then
+        return cursor + 1
+    end
+    if escaped == 122 then
+        while space(string.byte(bytes, cursor + 1)) do
+            cursor = cursor + 1
+        end
+    end
+    return cursor
+end
+
 local function quoted(bytes, first)
     local quote = string.byte(bytes, first + 1)
     local cursor = first + 1
@@ -89,16 +102,7 @@ local function quoted(bytes, first)
         elseif byte == 10 or byte == 13 then
             break
         elseif byte == 92 then
-            local escaped, following = string.byte(bytes, cursor + 2, cursor + 3)
-            cursor = math.min(cursor + 2, #bytes)
-            if (escaped == 13 and following == 10) or (escaped == 10 and following == 13) then
-                cursor = cursor + 1
-            elseif escaped == 122 then
-                -- \z skips the following whitespace, newlines included.
-                while space(string.byte(bytes, cursor + 1)) do
-                    cursor = cursor + 1
-                end
-            end
+            cursor = escapeEnd(bytes, cursor)
         else
             cursor = cursor + 1
         end
@@ -106,10 +110,42 @@ local function quoted(bytes, first)
     return cursor, "unterminated_string"
 end
 
-local function scan(source, first)
+local function interpolation(bytes, first, continued, holes)
+    local cursor = first + 1
+    local lastKind = continued and "interp_end" or "interp_simple"
+    local holeKind = continued and "interp_mid" or "interp_begin"
+    while cursor < #bytes do
+        local byte = string.byte(bytes, cursor + 1)
+        if byte == 96 then
+            return lastKind, cursor + 1
+        elseif byte == 10 or byte == 13 or byte == 0 then
+            break
+        elseif byte == 123 then
+            holes[#holes + 1] = 0
+            if string.byte(bytes, cursor + 2) == 123 then
+                return holeKind, cursor + 2, "invalid_interpolation_brace"
+            end
+            return holeKind, cursor + 1
+        elseif byte == 92 then
+            if string.sub(bytes, cursor + 2, cursor + 3) == "u{" then
+                cursor = cursor + 3
+            else
+                cursor = escapeEnd(bytes, cursor)
+            end
+        else
+            cursor = cursor + 1
+        end
+    end
+    return lastKind, cursor, "unterminated_interpolation"
+end
+
+local function scan(source, first, holes)
     local bytes = source.bytes
     if first == #bytes then
-        return {kind = "eof", first = first, limit = first}
+        return {
+            kind = "eof", first = first, limit = first,
+            diagnostic = #holes > 0 and "unterminated_interpolation" or nil,
+        }
     end
     local skipped = trivia(source, first)
     if skipped then return skipped end
@@ -128,36 +164,22 @@ local function scan(source, first)
         kind = "string"
         limit, diagnostic = quoted(bytes, first)
     elseif char == "`" then
-        -- Interpolated string. Raw newlines end it (as in Luau).
-        local cursor = first + 1
-        local hasHole = false
-        local closed = false
-        while cursor < #bytes do
-            local b = string.byte(bytes, cursor + 1)
-            if b == 10 or b == 13 then
-                break  -- raw newline ends the string
-            elseif b == 96 then
-                cursor = cursor + 1
-                closed = true
-                break
-            elseif b == 123 then
-                hasHole = true
-                cursor = cursor + 1
-            elseif b == 92 then
-                cursor = math.min(cursor + 2, #bytes)
-            else
-                cursor = cursor + 1
-            end
-        end
-        kind = hasHole and "interp_begin" or "interp_simple"
-        limit = cursor
-        if not closed then
-            diagnostic = "unterminated_interpolation"
-        end
+        kind, limit, diagnostic = interpolation(bytes, first, false, holes)
+    elseif char == "}" and holes[#holes] == 0 then
+        holes[#holes] = nil
+        kind, limit, diagnostic = interpolation(bytes, first, true, holes)
     elseif char == "[" and longLevel(bytes, start) then
         kind = "long_string"
         limit, diagnostic = longString(bytes, first)
     else
+        local depth = holes[#holes]
+        if depth then
+            if char == "{" then
+                holes[#holes] = depth + 1
+            elseif char == "}" then
+                holes[#holes] = depth - 1
+            end
+        end
         local width = 1
         for size = 3, 2, -1 do
             if first + size <= #bytes and compound[string.sub(bytes, start, first + size)] then
@@ -180,9 +202,10 @@ end
 
 return function(source)
     local cursor = 0
+    local holes = {}
     return function()
         if cursor > #source.bytes then return nil end
-        local token = scan(source, cursor)
+        local token = scan(source, cursor, holes)
         cursor = token.kind == "eof" and cursor + 1 or token.limit
         return token
     end

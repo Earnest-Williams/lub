@@ -1,9 +1,9 @@
 # Prototype front end
 
 P1 Step 0 verifies the reference parsers and mappings. The prototype
-parser on this draft branch is still incomplete. In particular,
-interpolation, tree invariants, grammar, recovery and the full hosted
-milestone gate are not established by these checks.
+parser on this draft branch is still incomplete. Step 1 lexes interpolated strings, but the prototype
+parser does not yet establish tree invariants, full grammar, recovery
+or the hosted milestone gate.
 
 From the repository root, build the revision used by the foundations
 workflow:
@@ -40,3 +40,12 @@ Step 0 tests the reference programs, not Lub's structural agreement
 with them. The 3,000-input baseline differential compares lexer
 tokens/positions with the existing Python model; it does not prove
 interpolation agrees with upstream Luau.
+
+For Step 1, rerun the lexer differential with 5,000 inputs on both
+runtimes and compare focused syntax examples to the pinned oracle:
+
+```sh
+python3 tests/front/differential.py .seed/build/luau 20261205 5000
+python3 tests/front/differential.py lua5.4 20261205 5000
+python3 tests/front/test_interpolation.py
+```

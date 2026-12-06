@@ -7,7 +7,7 @@ else
     tokens = dofile("front/lexer.luau")
 end
 
-local function check(bytes, expected)
+local function check(bytes, expected, eofDiagnostic)
     local source = Source.new(bytes)
     local nextToken = tokens(source)
     local cursor, index = 0, 0
@@ -16,6 +16,7 @@ local function check(bytes, expected)
         assert(token.first == cursor and token.limit <= #bytes)
         if token.kind == "eof" then
             assert(cursor == #bytes and token.limit == cursor and nextToken() == nil)
+            if expected then assert(token.diagnostic == eofDiagnostic) end
             break
         end
         assert(token.limit > cursor)
@@ -48,12 +49,42 @@ end
 check("a..5", {{"identifier","a"}, {"symbol",".."}, {"number","5"}})
 check("x.y", {{"identifier","x"}, {"symbol","."}, {"identifier","y"}})
 check("1 ..2", {{"number","1"}, {"whitespace"," "}, {"symbol",".."}, {"number","2"}})
--- Interpolated strings (simple cases)
 check("`hello`", {{"interp_simple","`hello`"}})
-check("`a{1}b`", {{"interp_begin","`a{1}b`"}})
+check("``", {{"interp_simple","``"}})
+check("`a{1}b`", {{"interp_begin","`a{"}, {"number","1"}, {"interp_end","}b`"}})
+check("`{a}{b}{c}`", {{"interp_begin","`{"}, {"identifier","a"}, {"interp_mid","}{"},
+    {"identifier","b"}, {"interp_mid","}{"}, {"identifier","c"}, {"interp_end","}`"}})
+check("`a{({{{1}}})}b`", {{"interp_begin","`a{"}, {"symbol","("}, {"symbol","{"},
+    {"symbol","{"}, {"symbol","{"}, {"number","1"}, {"symbol","}"}, {"symbol","}"},
+    {"symbol","}"}, {"symbol",")"}, {"interp_end","}b`"}})
+check("`a{`b{c}d`}e`", {{"interp_begin","`a{"}, {"interp_begin","`b{"},
+    {"identifier","c"}, {"interp_end","}d`"}, {"interp_end","}e`"}})
+check([=[`a{f("`")}b`]=], {{"interp_begin","`a{"}, {"identifier","f"},
+    {"symbol","("}, {"string",'"`"'}, {"symbol",")"}, {"interp_end","}b`"}})
+check([=[`a{f("}")}b`]=], {{"interp_begin","`a{"}, {"identifier","f"},
+    {"symbol","("}, {"string",'"}"'}, {"symbol",")"}, {"interp_end","}b`"}})
+check("`a{-- }\n1}b`", {{"interp_begin","`a{"}, {"line_comment","-- }"},
+    {"whitespace","\n"}, {"number","1"}, {"interp_end","}b`"}})
+check("`a{[[}]]}b`", {{"interp_begin","`a{"}, {"long_string","[[}]]"}, {"interp_end","}b`"}})
+check([=[`\{x}\``]=], {{"interp_simple",[=[`\{x}\``]=]}})
+check([=[`\u{E9}`]=], {{"interp_simple",[=[`\u{E9}`]=]}})
+local escapedNewline = "`a" .. string.char(92, 13, 10) .. "b`"
+check(escapedNewline, {{"interp_simple",escapedNewline}})
+local zapInterp = "`a" .. string.char(92) .. "z \n\t b`"
+check(zapInterp, {{"interp_simple",zapInterp}})
 check("`unterminated", {{"interp_simple","`unterminated","unterminated_interpolation"}})
-check("`ab\ncd`", {{"interp_simple","`ab","unterminated_interpolation"}, {"whitespace","\n"}, {"identifier","cd"}, {"interp_simple","`","unterminated_interpolation"}})
-
+check("`ab\ncd`", {{"interp_simple","`ab","unterminated_interpolation"}, {"whitespace","\n"},
+    {"identifier","cd"}, {"interp_simple","`","unterminated_interpolation"}})
+local escapedTick = "`a" .. string.char(92) .. "`"
+check(escapedTick, {{"interp_simple",escapedTick,"unterminated_interpolation"}})
+check("`a{", {{"interp_begin","`a{"}}, "unterminated_interpolation")
+check("`a{1", {{"interp_begin","`a{"}, {"number","1"}}, "unterminated_interpolation")
+check("`a{1}", {{"interp_begin","`a{"}, {"number","1"}, {"interp_end","}","unterminated_interpolation"}})
+check("`a{1}tail\nname", {{"interp_begin","`a{"}, {"number","1"},
+    {"interp_end","}tail","unterminated_interpolation"}, {"whitespace","\n"}, {"identifier","name"}})
+check("`a{{1}b`", {{"interp_begin","`a{{","invalid_interpolation_brace"},
+    {"number","1"}, {"interp_end","}b`"}})
+check("{`a{1}b`}", {{"symbol","{"}, {"interp_begin","`a{"}, {"number","1"}, {"interp_end","}b`"}, {"symbol","}"}})
 
 -- Long strings, at any level, including unterminated ones.
 check("[[a]]", {{"long_string","[[a]]"}})
