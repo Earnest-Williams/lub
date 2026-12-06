@@ -68,9 +68,60 @@ local function parse(source, options)
             local expr = parseExpr(0)
             local close = advance()
             return syntax.node("ParenExpr", {wrap(tok), expr, wrap(close or tok)})
+        elseif t == "{" then
+            -- Basic table constructor: consume until matching }
+            local children = {wrap(tok)}
+            local depth = 1
+            while depth > 0 and peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                local nt = text(source, nextTok)
+                if nt == "{" then depth = depth + 1
+                elseif nt == "}" then depth = depth - 1 end
+            end
+            return syntax.node("TableExpr", children)
         else
             return syntax.node("ErrorExpr", {wrap(tok)})
         end
+    end
+
+    local function parseSuffix(left)
+        while true do
+            local tok = peek()
+            if not tok then break end
+            local t = text(source, tok)
+            if t == "." then
+                advance()
+                local name = advance()
+                left = syntax.node("FieldExpr", {left, wrap(tok), wrap(name or tok)})
+            elseif t == "[" then
+                advance()
+                local index = parseExpr(0)
+                local close = advance()
+                left = syntax.node("IndexExpr", {left, wrap(tok), index, wrap(close or tok)})
+            elseif t == ":" then
+                advance()
+                local name = advance()
+                local args = advance()  -- expect (
+                left = syntax.node("MethodCallExpr", {left, wrap(tok), wrap(name or tok), wrap(args or tok)})
+            elseif t == "(" then
+                advance()
+                -- simple call: consume until matching )
+                local children = {left, wrap(tok)}
+                local depth = 1
+                while depth > 0 and peek() do
+                    local nextTok = advance()
+                    children[#children + 1] = wrap(nextTok)
+                    local nt = text(source, nextTok)
+                    if nt == "(" then depth = depth + 1
+                    elseif nt == ")" then depth = depth - 1 end
+                end
+                left = syntax.node("CallExpr", children)
+            else
+                break
+            end
+        end
+        return left
     end
 
     local function parseUnary()
@@ -82,7 +133,8 @@ local function parse(source, options)
             local expr = parseUnary()
             return syntax.node("UnaryExpr", {wrap(tok), expr})
         end
-        return parsePrimary()
+        local primary = parsePrimary()
+        return parseSuffix(primary)
     end
 
     parseExpr = function(minPrec)
