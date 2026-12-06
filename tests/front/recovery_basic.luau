@@ -24,4 +24,10 @@ assert(hasExpectedEnd(diags2), "while without end should diagnose")
 local _, diags3 = parse(Source.new("if true then"), {})
 assert(hasExpectedEnd(diags3), "if without end should diagnose")
 
+local _, diags4 = parse(Source.new("for i = 1, 10 do"), {})
+assert(hasExpectedEnd(diags4), "for without end should diagnose")
+
+local _, diags5 = parse(Source.new("function f()"), {})
+assert(hasExpectedEnd(diags5), "function without end should diagnose")
+
 print("recovery diagnostics for incomplete blocks passed")

@@ -272,12 +272,20 @@ local function parse(source, options)
             return syntax.node("IfStat", children)
         elseif t == "for" then
             local children = {wrap(advance())}
+            local foundEnd = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == "end" then break end
+                if text(source, nextTok) == "end" then
+                    foundEnd = true
+                    break
+                end
             end
-            return syntax.node("NumericForStat", children)  -- simplified; generic for later
+            if not foundEnd then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
+                children[#children + 1] = missing("end", #source.bytes)
+            end
+            return syntax.node("NumericForStat", children)
         elseif t == "repeat" then
             local children = {wrap(advance())}
             while peek() do
@@ -293,10 +301,18 @@ local function parse(source, options)
             return syntax.node("RepeatStat", children)
         elseif t == "function" then
             local children = {wrap(advance())}
+            local foundEnd = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == "end" then break end
+                if text(source, nextTok) == "end" then
+                    foundEnd = true
+                    break
+                end
+            end
+            if not foundEnd then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
+                children[#children + 1] = missing("end", #source.bytes)
             end
             return syntax.node("FunctionStat", children)
         else
