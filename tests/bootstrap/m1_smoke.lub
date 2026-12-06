@@ -1,0 +1,92 @@
+--!lub
+struct Reading
+  tag: u8
+  count: i32
+  total: i64
+end
+
+@packed struct Compact
+  tag: u8
+  count: i32
+end
+
+@align(16) struct AlignedReading
+  total: i64
+end
+
+error ReadingError
+  Unavailable
+end
+
+systems static m1_score: i64 = -1
+
+static_assert(size(Reading) == 16, "Reading has two eightbytes")
+static_assert(align(Reading) == 8, "Reading is eight-byte aligned")
+static_assert(offset(Reading, "count") == 4, "count follows padding")
+static_assert(offset(Reading, "total") == 8, "total is in the second eightbyte")
+static_assert(size(Compact) == 5, "Packed member has no gap")
+static_assert(offset(Compact, "count") == 1, "Packed member is unaligned")
+static_assert(size(AlignedReading) == 16, "Alignment rounds the size up")
+static_assert(align(AlignedReading) == 16, "Explicit alignment is honoured")
+
+systems function make_reading(count: i32, total: i64): Reading
+  local value = Reading{tag = 6, count = count, total = total}
+  return value
+end
+
+systems function check_reading(ok: bool, value: Reading): !ReadingError (Reading)
+  if not ok then
+    return error(ReadingError.Unavailable)
+  end
+  return value
+end
+
+systems function score_reading(ok: bool, value: Reading): !ReadingError (i64)
+  local checked = try check_reading(ok, value)
+  m1_score = i64(checked.count) + checked.total
+  return m1_score
+end
+
+systems function pack_reading(count: i32): Compact
+  return Compact{tag = 3, count = count}
+end
+
+systems function take_compact(value: Compact, bias: i64): i64
+  return i64(value.tag) + i64(value.count) + bias
+end
+
+systems function take_aligned(value: AlignedReading, after: i64): i64
+  return value.total + after
+end
+
+systems function rollback_reading(a: i64, b: i64, c: i64, d: i64, e: i64, value: Reading, tail: i64): i64
+  return a + 2*b + 3*c + 4*d + 5*e + value.total + tail
+end
+
+systems function main(): i32
+  local value = make_reading(9, 33)
+  local number = i32(value.total) + value.count
+  if number ~= 42 or value.tag ~= 6 then
+    return 1
+  end
+  local refused = score_reading(false, value)
+  if m1_score ~= -1 then
+    return 2
+  end
+  local accepted = score_reading(true, value)
+  if m1_score ~= 42 then
+    return 3
+  end
+  if take_compact(pack_reading(5), 7) ~= 15 then
+    return 4
+  end
+  local aligned = AlignedReading{total = 17}
+  if take_aligned(aligned, 6) ~= 23 then
+    return 5
+  end
+  if rollback_reading(1, 2, 3, 4, 5, value, 7) ~= 95 then
+    return 6
+  end
+  sys_write(1, "m1 ok\n")
+  return 0
+end

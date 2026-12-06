@@ -127,7 +127,7 @@ end
 systems function x_store_slot(slot: i64, ty: i32)
     x_blob("\x48\x89\x85")
     x_word(x_stack_slot(slot))
-    if ty >= 6 then
+    if is_view_ty(ty) then
         x_blob("\x48\x89\x95")
         x_word(x_stack_slot(slot)+8)
     end
@@ -136,7 +136,7 @@ end
 systems function x_load_slot(slot: i64, ty: i32)
     x_blob("\x48\x8b\x85")
     x_word(x_stack_slot(slot))
-    if ty >= 6 then
+    if is_view_ty(ty) then
         x_blob("\x48\x8b\x95")
         x_word(x_stack_slot(slot)+8)
     end
@@ -157,7 +157,7 @@ systems function x_import_slot(slot: i64, reg: i64, ty: i32)
     x_byte(137)
     x_byte(133+actual_reg*8)
     x_word(x_stack_slot(slot))
-    if ty >= 6 then
+    if is_view_ty(ty) then
         local second: i64 = reg+1
         actual_reg = second
         first = 72
@@ -184,14 +184,15 @@ end
 
 systems function x_load_mem(ty: i32)
     if ty == 1 then x_blob("\x48\x63\x00")
-    elseif ty == 2 then x_blob("\x48\x8b\x00")
+    elseif ty == 2 or ty == 5 then x_blob("\x48\x8b\x00")
+    elseif ty == 9 then x_blob("\x48\x0f\xbe\x00")
     else x_blob("\x0f\xb6\x00")
     end
 end
 
 systems function x_store_mem(ty: i32)
     if ty == 1 then x_blob("\x89\x01")
-    elseif ty == 2 then x_blob("\x48\x89\x01")
+    elseif ty == 2 or ty == 5 then x_blob("\x48\x89\x01")
     else x_blob("\x88\x01")
     end
 end
@@ -324,7 +325,14 @@ systems function x_math(op: i32, ty: i32, at: i64)
 end
 
 systems function x_convert(to_type: i32, from_type: i32, at: i64)
-    if to_type == 1 and from_type ~= 1 and from_type ~= 4 then
+    if to_type == 9 and from_type ~= 9 then
+        x_blob("\x48\x0f\xbe\xc8\x48\x39\xc8")
+        x_trap_if(5, "conversion range", "i8", at)
+        if from_type == 5 then
+            x_test_rax()
+            x_trap_if(8, "conversion range", "i8", at)
+        end
+    elseif to_type == 1 and from_type ~= 1 and from_type ~= 4 then
         x_blob("\x48\x63\xc8\x48\x39\xc8")
         x_trap_if(5, "conversion range", "i32", at)
         if from_type == 5 then
@@ -337,8 +345,15 @@ systems function x_convert(to_type: i32, from_type: i32, at: i64)
     elseif to_type == 4 and from_type ~= 4 then
         x_blob("\x48\x3d\xff\x00\x00\x00")
         x_trap_if(7, "conversion range", "u8", at)
-    elseif to_type == 5 and from_type < 4 then
+    elseif to_type == 5 and (from_type < 4 or from_type == 9) then
         x_test_rax()
         x_trap_if(8, "conversion range", "usize", at)
+    end
+end
+
+systems function m_modular_cast(ty: i32)
+    if ty == 1 then x_clamp32()
+    elseif ty == 4 then x_blob("\x0f\xb6\xc0")
+    elseif ty == 9 then x_blob("\x48\x0f\xbe\xc0")
     end
 end

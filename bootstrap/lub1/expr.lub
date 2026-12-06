@@ -1,5 +1,5 @@
 systems function integer_kind(ty: i32): bool
-    return ty == 1 or ty == 2 or ty == 4 or ty == 5
+    return ty == 1 or ty == 2 or ty == 4 or ty == 5 or (m_mode and ty == 9)
 end
 
 systems function signed_kind(ty: i32): bool
@@ -26,7 +26,7 @@ systems function x_pop_argument(idx: i64)
 end
 
 systems function type_arg(callee: i64, argno: i64): i32
-    if callee >= 0 then return function_pcm[callee*6+argno] end
+    if callee >= 0 then return function_pcm[callee*32+argno] end
     if argno == 0 then return 1 end
     if callee == -1 then return 6 end
     return 7
@@ -44,6 +44,7 @@ systems function compile_call(at: i64, is_statement: bool): i32
         local symbol: i32 = lookup_global(at)
         if symbol <= 0 then invalid() end
         callee = i64(symbol)-1
+        if m_mode then return m_compile_call(callee, is_statement) end
         argc = i64(function_arity[callee])
         result = function_result[callee]
     end
@@ -145,7 +146,10 @@ systems function compile_primary(wanted: i32): i32
         need(41)
         return ty
     end
-    if eat(2) then return compile_literal(at, false, wanted) end
+    if eat(2) then
+        if m_mode and peek() == 165 then return compile_literal(at, false, 0) end
+        return compile_literal(at, false, wanted)
+    end
     if eat(3) then
         x_constant_rax(token_value[at])
         x_byte(186)
@@ -154,7 +158,22 @@ systems function compile_primary(wanted: i32): i32
     end
     if eat(23) then x_imm(1) return 3 end
     if eat(24) then x_imm(0) return 3 end
-    if kind == 25 or kind == 26 or kind == 28 or kind == 29 then
+    if m_mode and kind == 31 then
+        cursor = cursor+1
+        need(40)
+        local record: i32 = read_type()
+        need(41)
+        if not m_is_aggregate(record) or m_type_errors[record] ~= 0 then invalid() end
+        local disp: i64 = m_alloc(m_width(record), m_alignment(record))
+        m_mem_zero(disp, m_width_words(record)*8)
+        m_addr(disp)
+        return m_field_value(record)
+    end
+    if m_mode and kind >= 159 and kind <= 161 then
+        x_imm(m_query())
+        return 5
+    end
+    if kind == 25 or kind == 26 or kind == 28 or kind == 29 or (m_mode and kind == 166) then
         cursor = cursor+1
         need(40)
         local arg_ty: i32 = compile_expr(0)
@@ -179,7 +198,16 @@ systems function compile_primary(wanted: i32): i32
     end
     if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
     cursor = cursor+1
-    if eat(40) then return compile_call(at, false) end
+    if m_mode and eat(123) then
+        local record: i32 = m_name_type(at)
+        if record == 0 then invalid() end
+        return m_field_value(m_construct(record))
+    end
+    if eat(40) then
+        local res: i32 = compile_call(at, false)
+        if m_mode then return m_field_value(res) end
+        return res
+    end
     if kind ~= 1 then invalid() end
     local bind: i64 = lookup_local(at)
     local sym: i32 = lookup_global(at)
@@ -192,7 +220,10 @@ systems function compile_primary(wanted: i32): i32
     if eat(58) then return compile_method(bind, sym) end
     if bind >= 0 then
         local bound: i32 = local_type[bind]
-        x_load_slot(bind, bound)
+        if m_is_aggregate(bound) then x_load_slot(bind, 1)
+        else x_load_slot(bind, bound)
+        end
+        if m_mode then return m_field_value(bound) end
         return bound
     end
     if sym >= 0 then invalid() end
@@ -214,7 +245,9 @@ systems function compile_prefix(wanted: i32): i32
     local ty: i32 = 0
     if eat(45) then
         if eat(2) then
-            ty = compile_literal(at+1, true, wanted)
+            if m_mode and peek() == 165 then ty = compile_literal(at+1, true, 0)
+            else ty = compile_literal(at+1, true, wanted)
+            end
         else
             ty = compile_prefix(wanted)
             if not signed_kind(ty) then invalid() end
@@ -230,15 +263,25 @@ systems function compile_prefix(wanted: i32): i32
         x_blob("\xf7\xd0")
         if ty == 1 then x_clamp32() end
     elseif eat(35) then
-        if compile_prefix(0) < 6 then invalid() end
+        local collection: i32 = compile_prefix(0)
+        if collection < 6 or collection > 8 then invalid() end
         x_blob("\x48\x89\xd0")
         ty = 5
+    elseif m_mode and eat(158) then
+        ty = m_compile_try()
+        if ty == 0 then invalid() end
     elseif eat(152) then
         if compile_prefix(3) ~= 3 then invalid() end
         x_blob("\x48\x83\xf0\x01")
         ty = 3
     else
         ty = compile_primary(wanted)
+    end
+    while m_mode and eat(165) do
+        if not integer_kind(ty) then invalid() end
+        ty = read_type()
+        if not integer_kind(ty) then invalid() end
+        m_modular_cast(ty)
     end
     expression_depth = expression_depth-1
     return ty
@@ -261,13 +304,13 @@ systems function comparison(op: i32, ty: i32)
     if op == 130 then x_compare(4)
     elseif op == 131 then x_compare(5)
     elseif op == 60 then
-        if ty >= 4 then x_compare(2) else x_compare(12) end
+        if ty == 4 or ty == 5 then x_compare(2) else x_compare(12) end
     elseif op == 132 then
-        if ty >= 4 then x_compare(6) else x_compare(14) end
+        if ty == 4 or ty == 5 then x_compare(6) else x_compare(14) end
     elseif op == 62 then
-        if ty >= 4 then x_compare(7) else x_compare(15) end
+        if ty == 4 or ty == 5 then x_compare(7) else x_compare(15) end
     elseif op == 133 then
-        if ty >= 4 then x_compare(3) else x_compare(13) end
+        if ty == 4 or ty == 5 then x_compare(3) else x_compare(13) end
     end
 end
 
@@ -289,7 +332,7 @@ systems function compile_prec(level: i32, expected: i32): i32
             x_bind(skip)
         else
             if level == 3 then
-                if lhs >= 6 or (lhs == 3 and op ~= 130 and op ~= 131) then invalid() end
+                if not integer_kind(lhs) and (lhs ~= 3 or (op ~= 130 and op ~= 131)) then invalid() end
             elseif not signed_kind(lhs) then
                 invalid()
             end

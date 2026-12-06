@@ -87,7 +87,14 @@ systems function compile_local()
     local actual_ty: i32 = compile_expr(ty)
     if ty == 0 then ty = actual_ty end
     local slot: i64 = open_local(at, ty)
-    x_store_slot(slot, ty)
+    if m_is_aggregate(ty) then
+        local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
+        m_mem_copy(disp, m_width(ty))
+        m_addr(disp)
+        x_store_slot(slot, 1)
+    else
+        x_store_slot(slot, ty)
+    end
 end
 
 systems function compile_assignment(at: i64)
@@ -102,6 +109,30 @@ systems function compile_assignment(at: i64)
         compile_expr(ty)
         x_pop_low(1)
         x_store_mem(ty)
+    elseif bind >= 0 and m_is_aggregate(local_type[bind]) then
+        if bind < locals_params then invalid() end
+        local ty: i32 = local_type[bind]
+        x_load_slot(bind, 1)
+        while eat(46) do
+            local field: i64 = m_field_lookup(ty, name_token())
+            m_plus_offset(i64(m_field_off[field]))
+            ty = m_field_type[field]
+        end
+        need(61)
+        x_push_rax()
+        compile_expr(ty)
+        if is_view_ty(ty) then
+            x_pop_low(1)
+            x_blob("\x48\x89\x01\x48\x89\x51\x08")
+        elseif m_is_aggregate(ty) then
+            x_pop_low(7)
+            x_blob("\x48\x89\xc6\xb9")
+            x_word(m_width(ty))
+            x_blob("\xf3\xa4")
+        else
+            x_pop_low(1)
+            x_store_mem(ty)
+        end
     elseif bind >= 0 then
         if bind < locals_params then invalid() end
         need(61)
@@ -119,14 +150,23 @@ systems function compile_assignment(at: i64)
     end
 end
 
+systems function emit_return()
+    d_epilogue()
+    x_blob("\xc9\xc3")
+end
+
 systems function compile_block(): bool
     while not ends_block() do
         local at: i64 = cursor
+        d_mark(at)
         if eat(21) then
             local ty: i32 = function_result[active_function]
-            if ty ~= 0 then compile_expr(ty) end
+            if m_mode then m_compile_return(ty)
+            else
+                if ty ~= 0 then compile_expr(ty) end
+                emit_return()
+            end
             if not ends_block() then invalid() end
-            x_blob("\xc9\xc3")
             return true
         elseif eat(22) then
             if loop_depth == 0 or not ends_block() then invalid() end
@@ -138,6 +178,8 @@ systems function compile_block(): bool
             compile_while()
         elseif eat(20) then
             compile_local()
+        elseif m_mode and eat(158) then
+            if m_compile_try() ~= 0 then invalid() end
         else
             local kind: i32 = peek()
             if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
@@ -157,45 +199,57 @@ systems function compile_proc(fn: i64)
     active_function = fn
     local_count = 0
     local_peak = 0
+    m_frame = 0
     stack_words = 0
     loop_depth = 0
     expression_depth = 0
     cursor = i64(function_body[fn])
     function_code[fn] = i32(text_size)
+    d_start(fn)
     x_blob("\x55\x48\x89\xe5\x48\x81\xec")
     local frame: i64 = text_size
     x_word(0)
-    x_blob("\x4c\x39\xfc")
+    if m_mode then m_compare_guard() else x_blob("\x4c\x39\xfc") end
     x_trap_if(2, "stack exhausted", "", i64(token_lo[function_pos[fn]]))
     locals_params = i64(function_arity[fn])
+    if m_mode then m_incoming(fn)
+    else
     local param_count: i64 = 0
     local words: i64 = 0
     while param_count < locals_params do
-        local pos: i64 = i64(function_param[fn*6+param_count])
+        local pos: i64 = i64(function_param[fn*32+param_count])
         check_free(pos)
-        local ty: i32 = function_pcm[fn*6+param_count]
+        local ty: i32 = function_pcm[fn*32+param_count]
         local slot: i64 = open_local(pos, ty)
         x_import_slot(slot, words, ty)
         param_count = param_count+1
         words = words+1
         if ty >= 6 then words = words+1 end
     end
+    end
     local last_return: bool = compile_block()
     if function_result[fn] ~= 0 and not last_return then invalid() end
     need(13)
-    if not last_return then x_blob("\xc9\xc3") end
-    x_patch32(frame, 16*local_peak)
+    if not last_return then emit_return() end
+    if m_frame > 0 then x_patch32(frame, raw_align(m_frame, 16))
+    else x_patch32(frame, 16*local_peak)
+    end
+    d_finish(fn)
 end
 
 systems function compile_procedures()
     cursor = 0
     while cursor < token_count do
         local begin: i64 = cursor
-        need(10)
-        local decl: i64 = token_value[begin]
-        if decl < 0 then compile_proc(-decl-1)
-        elseif decl > cursor then cursor = decl
-        else invalid()
+        if m_mode and (peek() == 64 or (peek() >= 156 and peek() <= 162)) and i64(token_aux[begin]) > begin then
+            cursor = i64(token_aux[begin])
+        else
+            need(10)
+            local decl: i64 = token_value[begin]
+            if decl < 0 then compile_proc(-decl-1)
+            elseif decl > cursor then cursor = decl
+            else invalid()
+            end
         end
     end
 end

@@ -1,0 +1,364 @@
+systems static d_func_end: [4096]i32 = {..zero}
+systems static d_func_lines: [4096]i32 = {..zero}
+systems static d_func_ep_start: [4096]i32 = {..zero}
+systems static d_func_ep_end: [4096]i32 = {..zero}
+systems static d_line_count: i64 = 0
+systems static d_line_pc: [1048576]i32 = {..zero}
+systems static d_line_nr: [1048576]i32 = {..zero}
+systems static d_ep_count: i64 = 0
+systems static d_ep_pc: [1048576]i32 = {..zero}
+systems static d_source_at: i64 = 0
+systems static d_source_line: i64 = 1
+systems static d_section: [9]i32 = {..zero}
+systems static d_section_end: [9]i32 = {..zero}
+systems static d_section_name: [9]i32 = {..zero}
+systems static d_sym_name: [4096]i32 = {..zero}
+systems static d_reloc_count: i64 = 0
+systems static d_reloc_at: [32768]i32 = {..zero}
+systems static d_reloc_pc: [32768]i32 = {..zero}
+systems static d_shoff: i64 = 0
+
+systems function d_line(at: i64): i64
+    local aim: i64 = i64(token_lo[at])
+    while d_source_at < aim do
+        if source_bytes[d_source_at] == 10 then
+            d_source_line = d_source_line+1
+        elseif source_bytes[d_source_at] == 13 and byte_at(d_source_at+1) ~= 10 then
+            d_source_line = d_source_line+1
+        end
+        d_source_at = d_source_at+1
+    end
+    return d_source_line
+end
+
+systems function d_start(fn: i64)
+    if not m_mode then return end
+    d_func_lines[fn] = i32(d_line(i64(function_pos[fn])))
+    d_func_ep_start[fn] = i32(d_ep_count)
+    d_mark(i64(function_pos[fn]))
+end
+
+systems function d_mark(at: i64)
+    if not m_mode then return end
+    if d_line_count >= i64(#d_line_pc) then day_limit() end
+    d_line_pc[d_line_count] = i32(text_size)
+    d_line_nr[d_line_count] = i32(d_line(at))
+    d_line_count = d_line_count+1
+end
+
+systems function d_epilogue()
+    if not m_mode then return end
+    if d_ep_count >= i64(#d_ep_pc) then day_limit() end
+    d_ep_pc[d_ep_count] = i32(text_size)
+    d_ep_count = d_ep_count+1
+end
+
+systems function d_finish(fn: i64)
+    if not m_mode then return end
+    d_func_end[fn] = i32(text_size)
+    d_func_ep_end[fn] = i32(d_ep_count)
+end
+
+systems function d_word(value: i64, width: i64)
+    local idx: i64 = 0
+    while idx < width do
+        add_constant_byte((value >> (idx*8)) & 255)
+        idx = idx+1
+    end
+end
+
+systems function d_patch(at: i64, value: i64, width: i64)
+    local idx: i64 = 0
+    while idx < width do
+        constants_bytes[at+idx] = u8((value >> (idx*8)) & 255)
+        idx = idx+1
+    end
+end
+
+systems function d_patch_length(at: i64)
+    d_patch(at, constants_size-at-4, 4)
+end
+
+systems function d_uleb(value: i64)
+    local part: i64 = value
+    while part >= 128 do
+        add_constant_byte((part & 127) | 128)
+        part = part >> 7
+    end
+    add_constant_byte(part)
+end
+
+systems function d_sleb(value: i64)
+    local part: i64 = value
+    while true do
+        local low: i64 = part & 127
+        part = part >> 7
+        if (part == 0 and low < 64) or (part == -1 and low >= 64) then
+            add_constant_byte(low)
+            return
+        end
+        add_constant_byte(low | 128)
+    end
+end
+
+systems function d_address(pc: i64)
+    if d_reloc_count >= i64(#d_reloc_at) then day_limit() end
+    d_reloc_at[d_reloc_count] = i32(constants_size)
+    d_reloc_pc[d_reloc_count] = i32(pc)
+    d_reloc_count = d_reloc_count+1
+    d_word(0, 8)
+end
+
+systems function d_nul(text_in: []const u8)
+    collect_constant(text_in)
+    add_constant_byte(0)
+end
+
+systems function d_token_name(at: i64)
+    d_nul(source_bytes:sub(token_lo[at], token_hi[at]))
+end
+
+systems function d_align(boundary: i64)
+    while constants_size % boundary ~= 0 do add_constant_byte(0) end
+end
+
+systems function d_start_section(idx: i64)
+    d_section[idx] = i32(constants_size)
+end
+
+systems function d_end_section(idx: i64)
+    d_section_end[idx] = i32(constants_size)
+end
+
+systems function d_abbrev()
+    d_start_section(2)
+    collect_constant("\x01\x11\x01\x03\x08\x1b\x08\x10\x17\x11\x01\x12\x07\x13\x05\x00\x00")
+    collect_constant("\x02\x2e\x00\x03\x08\x11\x01\x12\x07\x3a\x0b\x3b\x0f\x3f\x19\x00\x00\x00")
+    d_end_section(2)
+end
+
+systems function d_info()
+    d_start_section(3)
+    local start_pos: i64 = constants_size
+    d_word(0, 4)
+    d_word(4, 2)
+    d_word(0, 4)
+    add_constant_byte(8)
+    add_constant_byte(1)
+    d_nul("input.lub")
+    d_nul(".")
+    d_word(0, 4)
+    d_address(i64(function_code[0]))
+    d_word(text_size-i64(function_code[0]), 8)
+    d_word(2, 2)
+    local fn: i64 = 0
+    while fn < function_count do
+        add_constant_byte(2)
+        d_token_name(i64(function_tok[fn]))
+        d_address(i64(function_code[fn]))
+        d_word(i64(d_func_end[fn])-i64(function_code[fn]), 8)
+        add_constant_byte(1)
+        d_uleb(i64(d_func_lines[fn]))
+        fn = fn+1
+    end
+    add_constant_byte(0)
+    d_patch_length(start_pos)
+    d_end_section(3)
+end
+
+systems function d_lines()
+    d_start_section(4)
+    local start_pos: i64 = constants_size
+    d_word(0, 4)
+    d_word(4, 2)
+    local header_pos: i64 = constants_size
+    d_word(0, 4)
+    collect_constant("\x01\x01\x01\xfb\x0e\x0d\x00\x01\x01\x01\x01\x00\x00\x00\x01\x00\x00\x01")
+    add_constant_byte(0)
+    d_nul("input.lub")
+    collect_constant("\x00\x00\x00\x00")
+    d_patch_length(header_pos)
+    collect_constant("\x00\x09\x02")
+    local pc: i64 = i64(d_line_pc[0])
+    d_address(pc)
+    local ln: i64 = 1
+    local idx: i64 = 0
+    while idx < d_line_count do
+        local new_pc: i64 = i64(d_line_pc[idx])
+        local new_ln: i64 = i64(d_line_nr[idx])
+        if new_pc ~= pc then
+            add_constant_byte(2)
+            d_uleb(new_pc-pc)
+            pc = new_pc
+        end
+        if new_ln ~= ln then
+            add_constant_byte(3)
+            d_sleb(new_ln-ln)
+            ln = new_ln
+        end
+        add_constant_byte(1)
+        idx = idx+1
+    end
+    add_constant_byte(2)
+    d_uleb(text_size-pc)
+    collect_constant("\x00\x01\x01")
+    d_patch_length(start_pos)
+    d_end_section(4)
+end
+
+systems function d_cfi_advance(amount: i64)
+    if amount == 0 then return end
+    if amount < 64 then add_constant_byte(64+amount)
+    elseif amount < 256 then
+        add_constant_byte(2)
+        d_word(amount, 1)
+    elseif amount < 65536 then
+        add_constant_byte(3)
+        d_word(amount, 2)
+    else
+        add_constant_byte(4)
+        d_word(amount, 4)
+    end
+end
+
+systems function d_cfi_pad()
+    local relative: i64 = constants_size-i64(d_section[5])
+    while relative % 4 ~= 0 do
+        add_constant_byte(0)
+        relative = relative+1
+    end
+end
+
+systems function d_frames()
+    d_start_section(5)
+    local cie_pos: i64 = constants_size
+    d_word(0, 4)
+    d_word(0xffffffff, 4)
+    collect_constant("\x01\x00\x01\x78\x10\x0c\x07\x08\x90\x01")
+    d_cfi_pad()
+    d_patch_length(cie_pos)
+    local fn: i64 = 0
+    while fn < function_count do
+        local start_pos: i64 = constants_size
+        local pc: i64 = i64(function_code[fn])
+        d_word(0, 4)
+        d_word(0, 4)
+        d_address(pc)
+        d_word(i64(d_func_end[fn])-pc, 8)
+        collect_constant("\x41\x0e\x10\x86\x02\x43\x0d\x06")
+        pc = pc+4
+        local idx: i64 = i64(d_func_ep_start[fn])
+        while idx < i64(d_func_ep_end[fn]) do
+            local leave_pc: i64 = i64(d_ep_pc[idx])
+            d_cfi_advance(leave_pc+1-pc)
+            collect_constant("\x0a\x0c\x07\x08\x08\x06\x41\x0b")
+            pc = leave_pc+2
+            idx = idx+1
+        end
+        d_cfi_pad()
+        d_patch_length(start_pos)
+        fn = fn+1
+    end
+    d_end_section(5)
+end
+
+systems function d_symbols()
+    d_start_section(6)
+    add_constant_byte(0)
+    local fn: i64 = 0
+    while fn < function_count do
+        d_sym_name[fn] = i32(constants_size-i64(d_section[6]))
+        d_token_name(i64(function_tok[fn]))
+        fn = fn+1
+    end
+    d_end_section(6)
+    d_align(8)
+    d_start_section(7)
+    d_word(0, 8)
+    d_word(0, 8)
+    d_word(0, 8)
+    fn = 0
+    while fn < function_count do
+        d_word(i64(d_sym_name[fn]), 4)
+        d_word(18, 1)
+        d_word(0, 1)
+        d_word(1, 2)
+        d_address(i64(function_code[fn]))
+        d_word(i64(d_func_end[fn])-i64(function_code[fn]), 8)
+        fn = fn+1
+    end
+    d_end_section(7)
+end
+
+systems function d_section_word(idx: i64, name_in: []const u8)
+    d_section_name[idx] = i32(constants_size-i64(d_section[8]))
+    d_nul(name_in)
+end
+
+systems function d_build()
+    if not m_mode then return end
+    d_abbrev()
+    d_info()
+    d_lines()
+    d_frames()
+    d_symbols()
+    d_start_section(8)
+    add_constant_byte(0)
+    d_section_word(1, ".text")
+    d_section_word(2, ".debug_abbrev")
+    d_section_word(3, ".debug_info")
+    d_section_word(4, ".debug_line")
+    d_section_word(5, ".debug_frame")
+    d_section_word(6, ".strtab")
+    d_section_word(7, ".symtab")
+    d_section_word(8, ".shstrtab")
+    d_end_section(8)
+    d_align(8)
+    d_shoff = constants_size
+    local idx: i64 = 0
+    while idx < 9*8 do
+        d_word(0, 8)
+        idx = idx+1
+    end
+end
+
+systems function d_section_header(idx: i64, kind: i64, flags: i64, address: i64)
+    local at: i64 = d_shoff+idx*64
+    d_patch(at, i64(d_section_name[idx]), 4)
+    d_patch(at+4, kind, 4)
+    d_patch(at+8, flags, 8)
+    d_patch(at+16, address, 8)
+    if idx == 1 then
+        d_patch(at+24, elf_rx_at, 8)
+        d_patch(at+32, text_size, 8)
+        d_patch(at+48, 16, 8)
+    else
+        d_patch(at+24, elf_header_len+i64(d_section[idx]), 8)
+        d_patch(at+32, i64(d_section_end[idx])-i64(d_section[idx]), 8)
+        if idx == 7 then
+            d_patch(at+40, 6, 4)
+            d_patch(at+44, 1, 4)
+            d_patch(at+48, 8, 8)
+            d_patch(at+56, 24, 8)
+        else
+            d_patch(at+48, 1, 8)
+        end
+    end
+end
+
+systems function d_fix()
+    if not m_mode then return end
+    local idx: i64 = 0
+    while idx < d_reloc_count do
+        d_patch(i64(d_reloc_at[idx]), program_base+elf_rx_at+i64(d_reloc_pc[idx]), 8)
+        idx = idx+1
+    end
+    d_section_header(1, 1, 6, program_base+elf_rx_at)
+    d_section_header(2, 1, 0, 0)
+    d_section_header(3, 1, 0, 0)
+    d_section_header(4, 1, 0, 0)
+    d_section_header(5, 1, 0, 0)
+    d_section_header(6, 3, 0, 0)
+    d_section_header(7, 2, 0, 0)
+    d_section_header(8, 3, 0, 0)
+end
