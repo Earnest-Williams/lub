@@ -222,32 +222,36 @@ def pipes(r: Runner) -> None:
     assert closed.returncode == -13, closed.returncode
 
 
-def alignment(r: Runner) -> None:
-    """At every function entry %rsp must be 8 modulo 16 (System V)."""
-    if shutil.which("gdb") is None:
-        raise SystemExit("gdb is required for the stack alignment check")
-    source = """
-systems function leaf(a: i64): i64 return a + 1 end
-systems function two(a: i64, b: i64): i64 return leaf(a) * leaf(b) end
-systems function six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64): i64
-  return a + leaf(b) + (c + (d + two(e, f)))
+# Views take two argument words, so they change the parity of pending
+# pushes that decides whether a call needs padding.
+VIEW_CALLS = """
+systems static a: [16]u8 = {..zero}
+systems function leaf(v: []const u8): usize return #v end
+systems function mid(x: i64, v: []u8, w: []const u8): i64
+  return x + i64(leaf(v)) + i64(leaf(w))
+end
+systems function two(v: []u8, w: []u8, x: i32): []u8
+  return v:sub(0, usize(i64(leaf(w)) // 2))
 end
 systems function main(): i32
-  local x = leaf(1) + (2 + leaf(3)) + (4 * (5 + (6 + leaf(7))))
-  local y = six(1, leaf(2), 3 + leaf(4), two(5, 6), (7 + (8 + leaf(9))), 10)
-  leaf(x) two(x, (1 + leaf(y)))
-  return i32((x + y) % 200)
+  local s = "abc"
+  local x = mid(1, a:view(), s) + (2 + mid(i64(leaf(s)), two(a:view(), a:sub(1, 3), 7), "q"))
+  local y = 3 + (4 + i64(leaf(two(a:sub(2, 9), two(a:view(), a:view(), 1), i32(leaf("zz"))))))
+  local z = 1 + (2 + (3 + mid(5, two(a:view(), a:view(), i32(mid(5, a:view(), "x"))), s)))
+  return i32((x + y + z) % 200)
 end
 """
+
+
+def entry_alignment(r: Runner, source: str, functions: int, hits: int) -> None:
+    """Run the program under gdb, stopping at every function entry."""
     image = r.build(source)
     entries = []
     at = image.find(PROLOGUE)
     while at != -1:
         entries.append(0x400000 + at)
         at = image.find(PROLOGUE, at + 1)
-    assert len(entries) == 4, entries
-    # Both call paths occur: an even and an odd number of pending pushes.
-    assert bytes.fromhex("4883ec08e8") in image and bytes.fromhex("5fe8") in image
+    assert len(entries) == functions, entries
     script = r.work / "align.py"
     script.write_text(
         "import gdb\n"
@@ -271,8 +275,32 @@ end
         timeout=60,
     ).stdout
     line = next(x for x in out.splitlines() if x.startswith("ALIGN"))
-    hits, bad = line.split(" ", 2)[1:]
-    assert int(hits) == 20 and bad == "[]", line  # every call, counted by hand
+    count, bad = line.split(" ", 2)[1:]
+    assert int(count) == hits and bad == "[]", line
+
+
+def alignment(r: Runner) -> None:
+    """At every function entry %rsp must be 8 modulo 16 (System V)."""
+    if shutil.which("gdb") is None:
+        raise SystemExit("gdb is required for the stack alignment check")
+    source = """
+systems function leaf(a: i64): i64 return a + 1 end
+systems function two(a: i64, b: i64): i64 return leaf(a) * leaf(b) end
+systems function six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64): i64
+  return a + leaf(b) + (c + (d + two(e, f)))
+end
+systems function main(): i32
+  local x = leaf(1) + (2 + leaf(3)) + (4 * (5 + (6 + leaf(7))))
+  local y = six(1, leaf(2), 3 + leaf(4), two(5, 6), (7 + (8 + leaf(9))), 10)
+  leaf(x) two(x, (1 + leaf(y)))
+  return i32((x + y) % 200)
+end
+"""
+    entry_alignment(r, source, 4, 20)  # every call, counted by hand
+    # Both call paths occur: an even and an odd number of pending pushes.
+    image = r.program.read_bytes()
+    assert bytes.fromhex("4883ec08e8") in image and bytes.fromhex("5fe8") in image
+    entry_alignment(r, VIEW_CALLS, 4, 24)  # main 1, x 9, y 6, z 8
 
 
 def main() -> None:
