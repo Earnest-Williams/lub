@@ -254,6 +254,19 @@ local function parse(source, options)
                 if text(source, nextTok) == "end" then break end
             end
             return syntax.node("NumericForStat", children)  -- simplified; generic for later
+        elseif t == "repeat" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "until" then
+                    if peek() then
+                        children[#children + 1] = parseExpr(0)
+                    end
+                    break
+                end
+            end
+            return syntax.node("RepeatStat", children)
         elseif t == "function" then
             local children = {wrap(advance())}
             while peek() do
