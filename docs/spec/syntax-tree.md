@@ -156,3 +156,12 @@ when a single function type is written as a return annotation, for
 example `function f(): (...number) -> string end`. The normalized return
 list drops only a duplicated tail matching the inner arguments' entire
 serialized node, including its source location.
+
+## Locations verified for Step 6
+
+`compare.py --locations` compares end-exclusive ranges of statements
+and expressions, normalized to zero-based byte columns using
+`Source:position`. CST spans are unchanged: the dump exposes them and
+adjacent token boundaries so the comparator can translate the pinned
+oracle's block and semicolon conventions. The checked mappings and
+examples are in [location conventions](../../tests/front/location_exceptions.md).

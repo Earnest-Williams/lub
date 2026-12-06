@@ -1,12 +1,14 @@
-local Source, parse, syntax
+local Source, parse, syntax, lex
 if _VERSION == "Luau" then
     Source = require("./source")
     parse = require("./parser")
     syntax = require("./syntax")
+    lex = require("./tokens")
 else
     Source = dofile("front/source.luau")
     parse = dofile("front/parser.luau")
     syntax = dofile("front/syntax.luau")
+    lex = dofile("front/tokens.luau")
 end
 
 local function quote(s)
@@ -25,17 +27,28 @@ local function quote(s)
     return table.concat(out)
 end
 
-local function dump(bytes)
+local function dump(bytes, locations)
     local source = Source.new(bytes)
     local tree, diagnostics = parse(source)
     local errors = syntax.check(tree, source)
     local printed = syntax.print(tree, source)
     local parts = {}
+    local reference = locations and lex(source) or nil
+    local nextToken, prior = 1, 0
+    local function point(offset)
+        local line, column = source:position(offset)
+        return tostring(line - 1) .. "," .. tostring(column - 1)
+    end
     local function emit(s) parts[#parts + 1] = s end
     local function walk(item)
+        local before = prior
         emit('{"kind":')
         emit(quote(item.kind))
         if item.tag == "token" then
+            if locations and not item.missing and item.kind ~= "eof" then
+                prior = item.limit
+                nextToken = nextToken + 1
+            end
             emit(',"text":')
             emit(quote(item.missing and "" or source:slice(item.first, item.limit)))
         else
@@ -68,6 +81,24 @@ local function dump(bytes)
             end
             emit("}")
         end
+        if locations then
+            local following = reference[nextToken]
+            if item.first then
+                emit(',"first":')
+                emit(quote(point(item.first)))
+                emit(',"limit":')
+                emit(quote(point(item.limit)))
+            end
+            if item.kind == "Block" or item.kind == "Chunk" then
+                emit(',"blockFirst":')
+                emit(quote(point(before)))
+                emit(',"blockLimit":')
+                emit(quote(point(following.first)))
+            elseif item.kind:match("Stat$") and source:slice(following.first, following.limit) == ";" then
+                emit(',"semiLimit":')
+                emit(quote(point(following.limit)))
+            end
+        end
         emit("}")
     end
     emit('{"tree":')
@@ -92,6 +123,6 @@ if _VERSION ~= "Luau" and arg and arg[0] and arg[0]:match("([^/\\]+)$") == "dump
     local file = assert(io.open(assert(arg[1], "pass a source file"), "rb"))
     local bytes = file:read("*a")
     file:close()
-    print(dump(bytes))
+    print(dump(bytes, arg[2] == "--locations"))
 end
 return dump

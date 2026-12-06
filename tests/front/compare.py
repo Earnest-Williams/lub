@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
+from contextvars import ContextVar
+import re
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
 from tempfile import NamedTemporaryFile
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from oracle import LUAU_AST, LUAU_SOURCE, ROOT, luau_tree, luau_valid, reference_files
 from roundtrip import literal
@@ -24,6 +27,149 @@ OP = dict(
         strict=True,
     )
 )
+
+
+Location = tuple[str, str]
+LOCATIONS: ContextVar[bool] = ContextVar("locations", default=False)
+
+
+def marked(shape: Shape, first: str, limit: str) -> Shape:
+    return ("$location", (first, limit), shape)
+
+
+def oracle_mark(n: Ast, shape: Shape) -> Shape:
+    if LOCATIONS.get():
+        first, limit = n["location"].split(" - ")
+        return marked(shape, first, limit)
+    return shape
+
+
+def type_limit(n: Ast) -> str:
+    k = n["kind"]
+    if k == "GroupedType":
+        return type_limit(field(n, "inner"))
+    if k in {"UnionType", "IntersectionType"}:
+        return type_limit(fields(n, "items")[-1])
+    if k == "VariadicTypePack":
+        return type_limit(field(n, "annotation"))
+    if k == "FunctionType":
+        returns = field(n, "returns")
+        items = fields(returns, "items")
+        if len(items) == 1 and returns["children"][0].get("text") != "(":
+            first = items[0]
+            if first["kind"] == "GroupedType":
+                return cast(str, first["limit"])
+            if first["kind"] in {"UnionType", "IntersectionType"}:
+                initial = fields(first, "items")[0]
+                if first["children"][0].get("kind") == "GroupedType":
+                    return cast(str, initial["limit"])
+            return type_limit(first)
+        return cast(str, returns["limit"])
+    return cast(str, n["limit"])
+
+
+def projected_limit(n: Ast) -> str:
+    k = n["kind"]
+    if k == "TypeAssertionExpr":
+        return type_limit(field(n, "annotation"))
+    if k == "TypeAliasStat":
+        return type_limit(field(n, "value"))
+    child_by_kind = {
+        "BinaryExpr": "right",
+        "UnaryExpr": "inner",
+        "IfExpr": "no",
+        "RepeatStat": "condition",
+        "CompoundAssignStat": "value",
+    }
+    if k in child_by_kind:
+        return projected_limit(field(n, child_by_kind[k]))
+    if k in {"AssignStat", "LocalStat", "ReturnStat"}:
+        items = fields(n, "values")
+        if items:
+            return projected_limit(items[-1])
+    return cast(str, n["limit"])
+
+
+def lub_mark(n: Ast, shape: Shape, *, statement: bool = False) -> Shape:
+    if not LOCATIONS.get():
+        return shape
+    first, limit = n["first"], projected_limit(n)
+    if statement:
+        limit = n.get("semiLimit", limit)
+        if n["kind"] in {"FunctionStat", "LocalFunctionStat"}:
+            first = function_start(n)
+        if n["kind"] == "DoStat" and "semiLimit" not in n:
+            limit = field(n, "body")["blockLimit"]
+    return marked(shape, first, limit)
+
+
+def function_start(n: Ast) -> str:
+    return cast(
+        str,
+        next(t for t in n["children"] if t.get("text") in {"local", "function"})[
+            "first"
+        ],
+    )
+
+
+def upstream_position_converter(data: bytes) -> Callable[[str], str]:
+    if b"\r" not in data:
+        return lambda text: text
+    upstream_starts = [0, *(m.end() for m in re.finditer(rb"\n", data))]
+    source_starts = [0, *(m.end() for m in re.finditer(rb"\r\n|\n\r|\r|\n", data))]
+
+    def point(text: str) -> str:
+        line, column = (int(term) for term in text.split(","))
+        offset = upstream_starts[line] + column
+        new_line = bisect_right(source_starts, offset) - 1
+        return f"{new_line},{offset - source_starts[new_line]}"
+
+    return point
+
+
+class LocationComparison:
+    def __init__(self, data: bytes):
+        self.nodes = 0
+        self.convert = upstream_position_converter(data)
+
+    def compare(self, actual: object, expected: object, path: str = "root") -> None:
+        if isinstance(actual, tuple) and isinstance(expected, tuple):
+            if actual[:1] == ("$location",) or expected[:1] == ("$location",):
+                if actual[:1] != expected[:1]:
+                    raise ValueError(f"{path}: one side lacks a node location")
+                self.nodes += 1
+                begin, end = cast(Location, expected[1])
+                want = self.convert(begin), self.convert(end)
+                if actual[1] != want:
+                    name = actual[2][0]
+                    raise ValueError(f"{path} {name}: location {actual[1]} != {want}")
+                self.compare(actual[2], expected[2], path)
+                return
+            if len(actual) == len(expected):
+                for i, (ours, theirs) in enumerate(zip(actual, expected, strict=True)):
+                    self.compare(ours, theirs, f"{path}.{i}")
+                return
+        if actual != expected:
+            raise ValueError(f"{path}: actual={actual!r}; expected={expected!r}")
+
+
+def upstream_location_count(value: object) -> int:
+    if isinstance(value, list):
+        return sum(upstream_location_count(item) for item in value)
+    if not isinstance(value, dict):
+        return 0
+    kind = value.get("type")
+    count = int(
+        isinstance(kind, str)
+        and kind.startswith(("AstExpr", "AstStat"))
+        and "location" in value
+    )
+    return count + sum(
+        upstream_location_count(child)
+        for key, child in value.items()
+        if not (kind == "AstExprLocal" and key == "local")
+        and not (kind == "AstTypeList" and key == "tailType" and duplicate_tail(value))
+    )
 
 
 def string_value(s: str) -> str:
@@ -103,13 +249,21 @@ def txt(n: Ast) -> str:
     return cast(str, n["text"])
 
 
+def duplicate_tail(n: Ast) -> bool:
+    types, tail = n["types"], n.get("tailType")
+    return (
+        len(types) == 1
+        and types[0].get("type") == "AstTypeFunction"
+        and tail is not None
+        and types[0]["argTypes"].get("tailType") == tail
+    )
+
+
 def ast_list(n: Ast) -> tuple[Shape | None, ...]:
     types, tail = n["types"], n.get("tailType")
-    if len(types) == 1 and types[0].get("type") == "AstTypeFunction":
-        args = types[0]["argTypes"]
-        if tail is not None and args.get("tailType") == tail:
-            tail = None
-    return tuple(ast_type(t) for t in types) + ((ast_type(tail),) if tail else ())
+    return tuple(ast_type(t) for t in types) + (
+        (ast_type(tail),) if tail and not duplicate_tail(n) else ()
+    )
 
 
 def lub_list(n: Ast) -> tuple[Shape | None, ...]:
@@ -267,8 +421,8 @@ def lub_type(n: Ast | None) -> Shape | None:
     raise ValueError(f"unsupported Lub type: {k}")
 
 
-def lub_block(n: Ast) -> Shape:
-    return (
+def lub_block(n: Ast, *, location: bool = True) -> Shape:
+    shape = (
         "Block",
         *(
             lub(child)
@@ -276,10 +430,13 @@ def lub_block(n: Ast) -> Shape:
             if "fields" in child and child["kind"] != "EmptyStat"
         ),
     )
+    if location and LOCATIONS.get():
+        return marked(shape, n["blockFirst"], n["blockLimit"])
+    return shape
 
 
 def upstream_block(n: Ast) -> Shape:
-    return ("Block", *(upstream(child) for child in n["body"]))
+    return oracle_mark(n, ("Block", *(upstream(child) for child in n["body"])))
 
 
 def lub_func(n: Ast) -> Shape:
@@ -328,10 +485,20 @@ def lub_if(n: Ast) -> Shape:
             lub_block(field(clause, "body")),
             tail,
         )
+        if LOCATIONS.get():
+            tail = marked(tail, clause["first"], n["limit"])
     return ("If", lub(field(n, "condition")), lub_block(field(n, "yes")), tail)
 
 
 def lub(n: Ast) -> Shape:
+    shape = lub_shape(n)
+    k = n["kind"]
+    if k.endswith("Stat"):
+        return lub_mark(n, shape, statement=True)
+    return lub_mark(n, shape) if k.endswith("Expr") else shape
+
+
+def lub_shape(n: Ast) -> Shape:
     k = n["kind"]
     if k in {"NilExpr", "TrueExpr", "FalseExpr", "VarargExpr"}:
         return (k,)
@@ -365,11 +532,13 @@ def lub(n: Ast) -> Shape:
     if k in {"CallExpr", "MethodCallExpr"}:
         base = lub(field(n, "base"))
         args = tuple(lub(a) for a in fields(n, "args"))
-        return (
-            ("Method", base, txt(field(n, "name")), args)
-            if k == "MethodCallExpr"
-            else ("Call", base, args)
-        )
+        if k == "MethodCallExpr":
+            name = field(n, "name")
+            receiver: Shape = ("Field", base, txt(name))
+            if LOCATIONS.get():
+                receiver = marked(receiver, n["first"], name["limit"])
+            return ("Method", receiver, args)
+        return ("Call", base, args)
     if k == "FunctionExpr":
         return lub_func(field(n, "body"))
     if k == "IfExpr":
@@ -379,7 +548,8 @@ def lub(n: Ast) -> Shape:
     if k == "ListField":
         return ("Item", lub(field(n, "value")))
     if k == "NamedField":
-        return ("Record", txt(field(n, "key")), lub(field(n, "value")))
+        key = field(n, "key")
+        return ("Record", lub_mark(key, ("String", txt(key))), lub(field(n, "value")))
     if k == "KeyedField":
         return ("General", lub(field(n, "key")), lub(field(n, "value")))
     if k == "TypeAssertionExpr":
@@ -408,7 +578,7 @@ def lub(n: Ast) -> Shape:
     if k == "CallStat":
         return ("CallStat", lub(field(n, "call")))
     if k == "DoStat":
-        return lub_block(field(n, "body"))
+        return lub_block(field(n, "body"), location=False)
     if k in {"WhileStat", "RepeatStat"}:
         return (k, lub(field(n, "condition")), lub_block(field(n, "body")))
     if k == "IfStat":
@@ -433,12 +603,15 @@ def lub(n: Ast) -> Shape:
     if k in {"FunctionStat", "LocalFunctionStat"}:
         name = field(n, "name")
         attrs = tuple(txt(field(a, "name")) for a in fields(n, "attributes"))
+        func = lub_func(field(n, "body"))
+        if LOCATIONS.get():
+            func = marked(func, function_start(n), n["limit"])
         return (
             k,
             txt(name) if k == "LocalFunctionStat" else lub(name),
             optional(n, "method") is not None,
             attrs,
-            lub_func(field(n, "body")),
+            func,
         )
     if k == "TypeAliasStat":
         return (
@@ -456,6 +629,17 @@ def lub(n: Ast) -> Shape:
 
 
 def upstream(n: Ast) -> Shape:
+    shape = upstream_shape(n)
+    k = n["type"]
+    if k.startswith(("AstExpr", "AstStat")) and k not in {
+        "AstExprTableItem",
+        "AstStatBlock",
+    }:
+        return oracle_mark(n, shape)
+    return shape
+
+
+def upstream_shape(n: Ast) -> Shape:
     k = n["type"]
     if k == "AstExprConstantNil":
         return ("NilExpr",)
@@ -490,7 +674,7 @@ def upstream(n: Ast) -> Shape:
     if k == "AstExprCall":
         args = tuple(upstream(a) for a in n["args"])
         if n["self"]:
-            return ("Method", upstream(n["func"]["expr"]), n["func"]["index"], args)
+            return ("Method", upstream(n["func"]), args)
         return ("Call", upstream(n["func"]), args)
     if k == "AstExprFunction":
         return upstream_func(n)
@@ -506,7 +690,7 @@ def upstream(n: Ast) -> Shape:
         if n["kind"] == "item":
             return ("Item", value)
         if n["kind"] == "record":
-            return ("Record", n["key"]["value"], value)
+            return ("Record", upstream(n["key"]), value)
         return ("General", upstream(n["key"]), value)
     if k == "AstExprTypeAssertion":
         return ("AssertType", upstream(n["expr"]), ast_type(n["annotation"]))
@@ -565,7 +749,7 @@ def upstream(n: Ast) -> Shape:
             name["name"] if local else upstream(name),
             bool(func.get("self")),
             tuple(a["name"] for a in func["attributes"]),
-            upstream_func(func),
+            oracle_mark(func, upstream_func(func)),
         )
     if k == "AstStatTypeAlias":
         return (
@@ -585,7 +769,7 @@ def upstream(n: Ast) -> Shape:
     raise ValueError(f"unexpected upstream node {k}")
 
 
-def dump_batch(paths: list[Path], runtime: str) -> list[Ast]:
+def dump_batch(paths: list[Path], runtime: str, locations: bool = False) -> list[Ast]:
     lines = [
         "local dump",
         'if _VERSION == "Luau" then',
@@ -594,7 +778,8 @@ def dump_batch(paths: list[Path], runtime: str) -> list[Ast]:
         '    dump = dofile("front/dump.luau")',
         "end",
     ]
-    lines.extend(f"print(dump({literal(p.read_bytes())}))" for p in paths)
+    flag = "true" if locations else "false"
+    lines.extend(f"print(dump({literal(p.read_bytes())}, {flag}))" for p in paths)
     with NamedTemporaryFile(
         dir=Path(__file__).parent, suffix=".luau", prefix=".compare-", mode="w"
     ) as runner:
@@ -642,6 +827,7 @@ def main() -> None:
     group.add_argument("--untyped-corpus", action="store_true")
     group.add_argument("--pinned-corpus", action="store_true")
     parser.add_argument("--luau-source", type=Path, default=LUAU_SOURCE)
+    parser.add_argument("--locations", action="store_true")
     parser.add_argument("--interpreter", default=str(ROOT / ".seed/build/luau"))
     parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
     args = parser.parse_args()
@@ -667,7 +853,9 @@ def main() -> None:
         if "/" in args.interpreter
         else args.interpreter
     )
+    LOCATIONS.set(args.locations)
     failures = 0
+    nodes = 0
     compared = 0
     skipped = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -686,7 +874,9 @@ def main() -> None:
             if not selected:
                 continue
             for (p, theirs), ours in zip(
-                selected, dump_batch([p for p, _ in selected], runtime), strict=True
+                selected,
+                dump_batch([p for p, _ in selected], runtime, args.locations),
+                strict=True,
             ):
                 compared += 1
                 try:
@@ -700,15 +890,25 @@ def main() -> None:
                         )
                     actual = lub(ours["tree"])
                     expected = upstream(theirs)
-                    if actual != expected:
+                    if args.locations:
+                        comparison = LocationComparison(p.read_bytes())
+                        comparison.compare(actual, expected)
+                        expected_count = upstream_location_count(theirs)
+                        if comparison.nodes != expected_count:
+                            raise ValueError(
+                                f"checked {comparison.nodes} locations; oracle has {expected_count}"
+                            )
+                        nodes += comparison.nodes
+                    elif actual != expected:
                         raise ValueError(f"actual={actual}\nexpected={expected}")
                 except (KeyError, ValueError, IndexError) as error:
                     failures += 1
                     if failures <= 8:
                         print(f"{p}: {error}")
-    print(
-        f"{compared - failures}/{compared} files agree structurally with pinned luau-ast"
-    )
+    check = "structurally and by location" if args.locations else "structurally"
+    print(f"{compared - failures}/{compared} files agree {check} with pinned luau-ast")
+    if args.locations:
+        print(f"{nodes} expression and statement locations compared")
     if args.untyped_corpus:
         print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
     if failures or not compared:
