@@ -206,6 +206,9 @@ local function parse(source, options)
             end
             local info = binops[t]
             if not info or info[1] < minPrec then break end
+            if dialect == "lua51" and (t == "//" or t == "+=" or t == "-=" or t == "*=" or t == "/=" or t == "//=" or t == "%=" or t == "^=" or t == "..=") then
+                checkDialect(tok, "compound_or_floor_div")
+            end
             advance()
             local nextMin = info[2] == "left" and info[1] + 1 or info[1]
             local right = parseExpr(nextMin)
@@ -377,12 +380,26 @@ local function parse(source, options)
             local startI = i
             local expr = parseExpr(0)
             local nextTok = peek()
-            if nextTok and (text(source, nextTok) == "=" or text(source, nextTok) == ",") then
+            if nextTok and (text(source, nextTok) == "=" or text(source, nextTok) == "," or
+                            text(source, nextTok) == "+=" or text(source, nextTok) == "-=" or
+                            text(source, nextTok) == "*=" or text(source, nextTok) == "/=" or
+                            text(source, nextTok) == "//=" or text(source, nextTok) == "%=" or
+                            text(source, nextTok) == "^=" or text(source, nextTok) == "..=") then
                 local children = {expr}
-                while peek() and (text(source, peek()) == "=" or text(source, peek()) == ",") do
-                    children[#children + 1] = wrap(advance())
-                    if peek() then
-                        children[#children + 1] = parseExpr(0)
+                while peek() do
+                    local opText = text(source, peek())
+                    if opText == "=" or opText == "," or opText == "+=" or opText == "-=" or
+                       opText == "*=" or opText == "/=" or opText == "//=" or opText == "%=" or
+                       opText == "^=" or opText == "..=" then
+                        if dialect == "lua51" and opText ~= "=" and opText ~= "," then
+                            checkDialect(peek(), "compound_assignment")
+                        end
+                        children[#children + 1] = wrap(advance())
+                        if peek() then
+                            children[#children + 1] = parseExpr(0)
+                        end
+                    else
+                        break
                     end
                 end
                 return syntax.node("AssignStat", children)

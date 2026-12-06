@@ -33,5 +33,7 @@ end
 
 check("continue", "continue")
 check("`hello`", "interpolated_string")
+check("1 // 2", "compound_or_floor_div")
+check("x += 1", "compound_assignment")
 
 print("dialect tests passed")
