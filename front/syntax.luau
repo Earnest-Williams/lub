@@ -59,27 +59,46 @@ end
 local function check(tree, source)
     local violations = {}
     local seen = {}
-    local function visit(item, path)
+    local tokenCount = 0
+
+    local function visit(item)
         if item.tag == "token" then
+            tokenCount = tokenCount + 1
             if seen[item] then
                 violations[#violations + 1] = "token appears more than once"
             end
             seen[item] = true
-            if item.missing and item.first ~= item.limit then
-                violations[#violations + 1] = "missing token has non-zero width"
+            if item.missing then
+                if item.first ~= item.limit then
+                    violations[#violations + 1] = "missing token has non-zero width"
+                end
+                if item.leading and #item.leading > 0 then
+                    violations[#violations + 1] = "missing token has leading trivia"
+                end
             end
         elseif item.tag == "node" then
-            for _, child in ipairs(item.children) do
-                visit(child, path)
+            if not item.children then
+                violations[#violations + 1] = "node missing children list"
+            else
+                for _, child in ipairs(item.children) do
+                    visit(child)
+                end
             end
+        else
+            violations[#violations + 1] = "unknown item tag"
         end
     end
-    visit(tree, "root")
-    -- The root should end with an eof token
+
+    if tree.tag ~= "node" or tree.kind ~= "Chunk" then
+        violations[#violations + 1] = "root is not a Chunk node"
+    end
+    visit(tree)
+
     local last = tree.children and tree.children[#tree.children]
     if not last or last.kind ~= "eof" then
         violations[#violations + 1] = "chunk does not end with eof"
     end
+
     return violations
 end
 
