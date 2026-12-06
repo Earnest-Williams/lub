@@ -22,6 +22,9 @@ end
 -- Nested parentheses (under the limit)
 check(string.rep("(", 50) .. string.rep(")", 50), "nested parens 50")
 
+-- Nested do blocks (under the limit)
+check(string.rep("do ", 20) .. string.rep("end ", 20), "nested do 20")
+
 -- File of only 0xFF bytes
 check(string.rep(string.char(255), 100), "0xFF bytes")
 

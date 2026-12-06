@@ -297,6 +297,11 @@ local function parse(source, options)
             end
             return syntax.node("ExportTypeStat", children)
         elseif t == "do" then
+            depth = depth + 1
+            if checkDepth() then
+                depth = depth - 1
+                return syntax.node("ErrorStat", {wrap(advance())})
+            end
             local children = {wrap(advance())}
             local foundEnd = false
             while peek() do
@@ -307,8 +312,9 @@ local function parse(source, options)
                     break
                 end
             end
+            depth = depth - 1
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = source.bytes and #source.bytes or 0, limit = source.bytes and #source.bytes or 0, detail = "end"}
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
                 children[#children + 1] = missing("end", #source.bytes)
             end
             return syntax.node("DoStat", children)
