@@ -1,0 +1,81 @@
+systems static elf_headers: i64 = 0
+systems static elf_header_len: i64 = 0
+systems static elf_ro_end: i64 = 0
+systems static elf_rx_at: i64 = 0
+systems static elf_rw_at: i64 = 0
+
+systems function fields(at: i64, data: i64, width: i64)
+    local idx: i64 = 0
+    while idx < width do
+        image_header[at+idx] = u8((data >> (8*idx)) & 255)
+        idx = idx+1
+    end
+end
+
+systems function load_header(at: i64, perms: i64, file_at: i64, file_len: i64, mem_len: i64)
+    fields(at, 1, 4)
+    fields(at+4, perms, 4)
+    fields(at+8, file_at, 8)
+    fields(at+16, program_base+file_at, 8)
+    fields(at+24, program_base+file_at, 8)
+    fields(at+32, file_len, 8)
+    fields(at+40, mem_len, 8)
+    fields(at+48, 4096, 8)
+end
+
+systems function zero_bytes(count: i64)
+    local at: i64 = 0
+    while at < count do
+        image_header[at] = 0
+        at = at+1
+    end
+    send_all(1, image_header:sub(0, count))
+end
+
+systems function plan_elf()
+    elf_headers = 3
+    if data_size > 0 then elf_headers = 4 end
+    elf_header_len = 64 + elf_headers*56
+    elf_ro_end = elf_header_len+constants_size
+    elf_rx_at = raw_align(elf_ro_end, 4096)
+    elf_rw_at = raw_align(elf_rx_at+text_size, 4096)
+end
+
+systems function output_elf()
+    local fix: i64 = 0
+    while fix < reloc_count do
+        local dest: i64 = i64(reloc_val[fix])
+        local patch_pos: i64 = i64(reloc_pos[fix])
+        if reloc_kind[fix] == 1 then
+            x_patch32(patch_pos, program_base+elf_header_len+dest)
+        elseif reloc_kind[fix] == 2 then
+            x_patch32(patch_pos, program_base+elf_rw_at+dest)
+        else
+            x_patch32(patch_pos, i64(function_code[dest])-patch_pos-4)
+        end
+        fix = fix+1
+    end
+    fields(0, 0x00010102464c457f, 8)
+    fields(16, 2, 2)
+    fields(18, 62, 2)
+    fields(20, 1, 4)
+    fields(24, program_base+elf_rx_at, 8)
+    fields(32, 64, 8)
+    fields(52, 64, 2)
+    fields(54, 56, 2)
+    fields(56, elf_headers, 2)
+    load_header(64, 4, 0, elf_ro_end, elf_ro_end)
+    load_header(120, 5, elf_rx_at, text_size, text_size)
+    if data_size > 0 then load_header(176, 6, elf_rw_at, 1, data_size) end
+    local last_head: i64 = elf_header_len-56
+    fields(last_head, 0x6474e551, 4)
+    fields(last_head+4, 6, 4)
+    send_all(1, image_header:sub(0, elf_header_len))
+    send_all(1, constants_bytes:sub(0, constants_size))
+    zero_bytes(elf_rx_at-elf_ro_end)
+    send_all(1, text_bytes:sub(0, text_size))
+    if data_size > 0 then
+        zero_bytes(elf_rw_at-elf_rx_at-text_size)
+        zero_bytes(1)
+    end
+end

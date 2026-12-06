@@ -1,0 +1,174 @@
+systems static symbols: [16384]i32 = {..zero}
+
+systems function name_token(): i64
+    local at: i64 = cursor
+    need(1)
+    return at
+end
+
+systems function symbol_slot(at: i64): i64
+    local pos: i64 = i64(token_lo[at])
+    local edge: i64 = i64(token_hi[at])
+    local hash_value: i64 = 2166136261
+    while pos < edge do
+        hash_value = (hash_value ~ i64(source_bytes[pos])) *% 16777619
+        pos = pos+1
+    end
+    local slot: i64 = hash_value & 16383
+    while symbols[slot] ~= 0 do
+        local sym: i32 = symbols[slot]
+        local ref: i64 = 0
+        if sym > 0 then ref = i64(function_tok[sym-1])
+        else ref = i64(static_tok[-sym-1])
+        end
+        if same_name(ref, at) then return slot end
+        slot = (slot+1) & 16383
+    end
+    return slot
+end
+
+systems function lookup_global(at: i64): i32
+    return symbols[symbol_slot(at)]
+end
+
+systems function check_free(at: i64)
+    if lookup_global(at) ~= 0 or lookup_local(at) >= 0 then invalid() end
+end
+
+systems function lookup_local(at: i64): i64
+    local n: i64 = 0
+    while n < local_count do
+        if same_name(i64(local_tok[n]), at) then return n end
+        n = n+1
+    end
+    return -1
+end
+
+systems function open_local(at: i64, ty: i32): i64
+    if local_count >= 128 then day_limit() end
+    local new_slot: i64 = local_count
+    local_tok[new_slot] = i32(at)
+    local_type[new_slot] = ty
+    local_count = local_count+1
+    if local_count > local_peak then local_peak = local_count end
+    return new_slot
+end
+
+systems function declaration_static(): i64
+    local idx: i64 = static_count
+    local at: i64 = name_token()
+    local bucket: i64 = symbol_slot(at)
+    if symbols[bucket] ~= 0 then invalid() end
+    if idx >= 4096 then day_limit() end
+    need(58)
+    local count: i64 = 0
+    if eat(91) then
+        local num: i64 = cursor
+        need(2)
+        count = token_value[num]
+        if token_aux[num] ~= 10 or count <= 0 or count > 2147483647 then invalid() end
+        need(93)
+    end
+    local ty: i32 = read_type()
+    if ty == 5 or ty >= 6 then invalid() end
+    need(61)
+    local initial: i64 = 0
+    if count ~= 0 then
+        need(123)
+        need(140)
+        need(31)
+        need(125)
+    elseif ty == 3 then
+        if eat(23) then initial = 1 else need(24) end
+    else
+        local negated: bool = eat(45)
+        local pos: i64 = cursor
+        need(2)
+        initial = lift_integer(pos, negated, ty)
+    end
+    static_tok[idx] = i32(at)
+    static_type[idx] = ty
+    static_len[idx] = i32(count)
+    static_init[idx] = initial
+    local size_bytes: i64 = scalar_width(ty)
+    data_size = raw_align(data_size, size_bytes)
+    static_data[idx] = i32(data_size)
+    if count == 0 then count = 1 end
+    data_size = data_size+size_bytes*count
+    if data_size > 1073741824 then day_limit() end
+    static_count = static_count+1
+    symbols[bucket] = i32(-idx-1)
+    return cursor
+end
+
+systems function declaration_func(start_at: i64): i64
+    local idx: i64 = function_count
+    local at: i64 = name_token()
+    local bucket: i64 = symbol_slot(at)
+    if symbols[bucket] ~= 0 then invalid() end
+    if idx >= 4096 then day_limit() end
+    function_tok[idx] = i32(at)
+    function_pos[idx] = i32(start_at)
+    need(40)
+    local arity: i64 = 0
+    local words: i64 = 0
+    if not eat(41) then
+        while true do
+            if arity >= 6 or words >= 6 then invalid() end
+            function_param[idx*6+arity] = i32(name_token())
+            need(58)
+            local ty: i32 = read_type()
+            function_pcm[idx*6+arity] = ty
+            arity = arity+1
+            words = words+1
+            if ty >= 6 then words = words+1 end
+            if words > 6 then invalid() end
+            if eat(41) then break end
+            need(44)
+        end
+    end
+    local result: i32 = 0
+    if eat(58) then result = read_type() end
+    function_body[idx] = i32(cursor)
+    function_arity[idx] = i32(arity)
+    function_result[idx] = result
+    function_count = function_count+1
+    symbols[bucket] = i32(idx+1)
+    if same_text(i64(token_lo[at]), i64(token_hi[at]), "main") then
+        if arity ~= 0 or result ~= 1 then invalid() end
+        main_id = idx
+    end
+    return idx
+end
+
+systems function read_all_declarations()
+    while cursor < token_count do
+        local at: i64 = cursor
+        if eat(10) then
+            if eat(12) then
+                token_value[at] = declaration_static()
+            else
+                need(11)
+                token_value[at] = -1-declaration_func(at)
+            end
+        else
+            cursor = cursor+1
+        end
+    end
+    if main_id < 0 then invalid() end
+end
+
+systems function compile_initializers()
+    local idx: i64 = 0
+    while idx < static_count do
+        local initial: i64 = static_init[idx]
+        if initial ~= 0 then
+            x_data_rax(i64(static_data[idx]))
+            x_blob("\x48\x89\xc1")
+            x_imm(initial)
+            x_store_mem(static_type[idx])
+        end
+        idx = idx+1
+    end
+    x_byte(195)
+end

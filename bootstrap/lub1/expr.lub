@@ -1,0 +1,321 @@
+systems function integer_kind(ty: i32): bool
+    return ty == 1 or ty == 2 or ty == 4 or ty == 5
+end
+
+systems function signed_kind(ty: i32): bool
+    return ty == 1 or ty == 2
+end
+
+systems function word_is(at: i64, target: []const u8): bool
+    return same_text(i64(token_lo[at]), i64(token_hi[at]), target)
+end
+
+systems function compile_literal(at: i64, negated: bool, wanted: i32): i32
+    x_imm(lift_integer(at, negated, wanted))
+    if wanted == 0 then return 2 end
+    return wanted
+end
+
+systems function x_pop_argument(idx: i64)
+    if idx == 0 then x_pop_low(7)
+    elseif idx == 1 then x_pop_low(6)
+    elseif idx == 2 then x_pop_low(2)
+    elseif idx == 3 then x_pop_low(1)
+    else x_pop_ext(idx-4)
+    end
+end
+
+systems function type_arg(callee: i64, argno: i64): i32
+    if callee >= 0 then return function_pcm[callee*6+argno] end
+    if argno == 0 then return 1 end
+    if callee == -1 then return 6 end
+    return 7
+end
+
+systems function compile_call(at: i64, is_statement: bool): i32
+    local callee: i64 = 0
+    local argc: i64 = 2
+    local result: i32 = 2
+    local kind: i32 = token_kind[at]
+    if kind == 32 then callee = -1
+    elseif kind == 33 then callee = -2
+    elseif kind == 34 then callee = -3 argc = 1 result = 0
+    else
+        local symbol: i32 = lookup_global(at)
+        if symbol <= 0 then invalid() end
+        callee = i64(symbol)-1
+        argc = i64(function_arity[callee])
+        result = function_result[callee]
+    end
+    if result == 0 and not is_statement then invalid() end
+    local n: i64 = 0
+    local words: i64 = 0
+    while n < argc do
+        if n ~= 0 then need(44) end
+        local ty: i32 = type_arg(callee, n)
+        compile_expr(ty)
+        x_push_rax()
+        words = words+1
+        if ty >= 6 then x_push_rdx() words = words+1 end
+        n = n+1
+    end
+    need(41)
+    while words > 0 do
+        words = words-1
+        x_pop_argument(words)
+    end
+    if callee >= 0 then x_invoke(callee)
+    elseif callee == -1 then x_call(read_stub)
+    elseif callee == -2 then x_call(write_stub)
+    else x_call(exit_stub)
+    end
+    return result
+end
+
+systems function array_elem(bind: i64, sym: i32): i32
+    if bind >= 0 then
+        if local_type[bind] < 6 then invalid() end
+        return 4
+    end
+    if sym >= 0 or static_len[-sym-1] == 0 then invalid() end
+    return static_type[-sym-1]
+end
+
+systems function x_array(bind: i64, sym: i32)
+    if bind >= 0 then x_load_slot(bind, local_type[bind])
+    else
+        x_data_rax(i64(static_data[-sym-1]))
+        x_byte(186)
+        x_word(i64(static_len[-sym-1]))
+    end
+end
+
+systems function compile_index(bind: i64, sym: i32, at: i64): i32
+    local ty: i32 = array_elem(bind, sym)
+    if not integer_kind(compile_expr(0)) then invalid() end
+    need(93)
+    x_push_rax()
+    x_array(bind, sym)
+    x_pop_low(1)
+    x_blob("\x48\x39\xd1")
+    x_trap_if(3, "index out of bounds", "", at)
+    x_blob("\x48\x8d\x04")
+    if ty == 1 then x_byte(136)
+    elseif ty == 2 then x_byte(200)
+    else x_byte(8)
+    end
+    return ty
+end
+
+systems function compile_method(bind: i64, sym: i32): i32
+    local at: i64 = name_token()
+    local ty: i32 = array_elem(bind, sym)
+    if ty ~= 4 then invalid() end
+    local result: i32 = 6
+    if bind >= 0 then result = local_type[bind] end
+    need(40)
+    if word_is(at, "view") then
+        if bind >= 0 then invalid() end
+        need(41)
+        x_array(bind, sym)
+    elseif word_is(at, "sub") then
+        if not integer_kind(compile_expr(0)) then invalid() end
+        need(44)
+        x_push_rax()
+        if not integer_kind(compile_expr(0)) then invalid() end
+        need(41)
+        x_pop_low(1)
+        x_blob("\x49\x89\xc0\x48\x39\xc8")
+        x_trap_if(2, "index out of bounds", "", i64(token_lo[at]))
+        x_array(bind, sym)
+        x_blob("\x49\x39\xd0")
+        x_trap_if(7, "index out of bounds", "", i64(token_lo[at]))
+        x_blob("\x48\x01\xc8\x49\x29\xc8\x4c\x89\xc2")
+    else
+        invalid()
+    end
+    return result
+end
+
+systems function compile_primary(wanted: i32): i32
+    local at: i64 = cursor
+    local kind: i32 = peek()
+    if eat(40) then
+        local ty: i32 = compile_prec(1, wanted)
+        need(41)
+        return ty
+    end
+    if eat(2) then return compile_literal(at, false, wanted) end
+    if eat(3) then
+        x_constant_rax(token_value[at])
+        x_byte(186)
+        x_word(i64(token_aux[at]))
+        return 7
+    end
+    if eat(23) then x_imm(1) return 3 end
+    if eat(24) then x_imm(0) return 3 end
+    if kind == 25 or kind == 26 or kind == 28 or kind == 29 then
+        cursor = cursor+1
+        need(40)
+        local arg_ty: i32 = compile_expr(0)
+        if not integer_kind(arg_ty) then invalid() end
+        need(41)
+        local to_type: i32 = type_token(kind)
+        x_convert(to_type, arg_ty, i64(token_lo[at]))
+        return to_type
+    end
+    if kind == 153 or kind == 154 then
+        cursor = cursor+1
+        need(40)
+        local lhs: i32 = compile_prec(1, wanted)
+        if not signed_kind(lhs) then invalid() end
+        need(44)
+        x_push_rax()
+        compile_expr(lhs)
+        need(41)
+        x_pop_low(1)
+        x_math(kind, lhs, i64(token_lo[at]))
+        return lhs
+    end
+    if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
+    cursor = cursor+1
+    if eat(40) then return compile_call(at, false) end
+    if kind ~= 1 then invalid() end
+    local bind: i64 = lookup_local(at)
+    local sym: i32 = lookup_global(at)
+    local bracket: i64 = i64(token_lo[cursor])
+    if eat(91) then
+        local elem: i32 = compile_index(bind, sym, bracket)
+        x_load_mem(elem)
+        return elem
+    end
+    if eat(58) then return compile_method(bind, sym) end
+    if bind >= 0 then
+        local bound: i32 = local_type[bind]
+        x_load_slot(bind, bound)
+        return bound
+    end
+    if sym >= 0 then invalid() end
+    if static_len[-sym-1] ~= 0 then
+        x_array(bind, sym)
+        return 8
+    end
+    local scalar_ty: i32 = static_type[-sym-1]
+    x_data_rax(i64(static_data[-sym-1]))
+    x_load_mem(scalar_ty)
+    return scalar_ty
+end
+
+systems function compile_prefix(wanted: i32): i32
+    expression_depth = expression_depth+1
+    if expression_depth > 128 then day_limit() end
+    local at: i64 = cursor
+    local kind: i32 = peek()
+    local ty: i32 = 0
+    if eat(45) then
+        if eat(2) then
+            ty = compile_literal(at+1, true, wanted)
+        else
+            ty = compile_prefix(wanted)
+            if not signed_kind(ty) then invalid() end
+            if ty == 2 then x_byte(72) end
+            x_blob("\xf7\xd8")
+            x_overflow(kind, ty, i64(token_lo[at]))
+            if ty == 1 then x_clamp32() end
+        end
+    elseif eat(126) then
+        ty = compile_prefix(wanted)
+        if not signed_kind(ty) then invalid() end
+        if ty == 2 then x_byte(72) end
+        x_blob("\xf7\xd0")
+        if ty == 1 then x_clamp32() end
+    elseif eat(35) then
+        if compile_prefix(0) < 6 then invalid() end
+        x_blob("\x48\x89\xd0")
+        ty = 5
+    elseif eat(152) then
+        if compile_prefix(3) ~= 3 then invalid() end
+        x_blob("\x48\x83\xf0\x01")
+        ty = 3
+    else
+        ty = compile_primary(wanted)
+    end
+    expression_depth = expression_depth-1
+    return ty
+end
+
+systems function precedence(kind: i32): i32
+    if kind == 150 then return 1 end
+    if kind == 151 then return 2 end
+    if (kind >= 130 and kind <= 133) or kind == 60 or kind == 62 then return 3 end
+    if kind == 124 then return 4 end
+    if kind == 126 then return 5 end
+    if kind == 38 then return 6 end
+    if kind == 134 or kind == 135 then return 7 end
+    if kind == 43 or kind == 45 or kind == 136 or kind == 137 then return 8 end
+    if kind == 42 or kind == 138 or kind == 139 or kind == 37 then return 9 end
+    return 0
+end
+
+systems function comparison(op: i32, ty: i32)
+    if op == 130 then x_compare(4)
+    elseif op == 131 then x_compare(5)
+    elseif op == 60 then
+        if ty >= 4 then x_compare(2) else x_compare(12) end
+    elseif op == 132 then
+        if ty >= 4 then x_compare(6) else x_compare(14) end
+    elseif op == 62 then
+        if ty >= 4 then x_compare(7) else x_compare(15) end
+    elseif op == 133 then
+        if ty >= 4 then x_compare(3) else x_compare(13) end
+    end
+end
+
+systems function compile_prec(level: i32, expected: i32): i32
+    if level == 10 then return compile_prefix(expected) end
+    local next_type: i32 = expected
+    if level == 3 and expected == 3 then next_type = 0 end
+    local lhs: i32 = compile_prec(level+1, next_type)
+    while precedence(peek()) == level do
+        local op: i32 = peek()
+        local at: i64 = i64(token_lo[cursor])
+        cursor = cursor+1
+        if level <= 2 then
+            if lhs ~= 3 then invalid() end
+            x_test_rax()
+            local skip: i64 = 0
+            if op == 150 then skip = x_jump(5) else skip = x_jump(4) end
+            if compile_prec(level+1, 3) ~= 3 then invalid() end
+            x_bind(skip)
+        else
+            if level == 3 then
+                if lhs >= 6 or (lhs == 3 and op ~= 130 and op ~= 131) then invalid() end
+            elseif not signed_kind(lhs) then
+                invalid()
+            end
+            local rhs_hint: i32 = lhs
+            if level == 7 then rhs_hint = 0 end
+            x_push_rax()
+            local rhs: i32 = compile_prec(level+1, rhs_hint)
+            if level == 7 then
+                if not integer_kind(rhs) then invalid() end
+            elseif lhs ~= rhs then
+                invalid()
+            end
+            x_pop_low(1)
+            if level == 3 then
+                comparison(op, lhs)
+                lhs = 3
+            else
+                x_math(op, lhs, at)
+            end
+        end
+    end
+    return lhs
+end
+
+systems function compile_expr(wanted: i32): i32
+    local result: i32 = compile_prec(1, wanted)
+    if result == 8 then invalid() end
+    return fit_type(result, wanted)
+end

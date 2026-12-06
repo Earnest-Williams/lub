@@ -1,0 +1,9 @@
+storage.lub
+lex.lub
+decl.lub
+x64.lub
+@platform
+elf.lub
+expr.lub
+parse.lub
+main.lub
