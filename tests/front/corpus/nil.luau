@@ -1,0 +1,2 @@
+-- nil literal
+return nil

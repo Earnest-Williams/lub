@@ -1,0 +1,2 @@
+-- true literal
+return true
