@@ -113,6 +113,25 @@ def tokens(s: bytes):
                 else:
                     j += 1
             out.append(("string", i, j, diag))
+        elif b == 96:  # backtick interpolated string
+            j = i + 1
+            has_hole = False
+            while j < n:
+                c = s[j]
+                if c == 96:
+                    j += 1
+                    break
+                if c == 123:
+                    has_hole = True
+                    j += 1
+                elif c == 92:
+                    j = min(j + 2, n)
+                else:
+                    j += 1
+            kind = "interp_begin" if has_hole else "interp_simple"
+            closed = j > i + 1 and j <= n and s[j - 1] == 96
+            diag = None if closed else "unterminated_interpolation"
+            out.append((kind, i, j, diag))
         else:
             width = 1
             for size in (3, 2):
