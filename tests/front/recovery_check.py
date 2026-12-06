@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 from compare import Ast, dump_batch
-from oracle import ROOT, lua51_valid, luau_valid
+from oracle import LUAU_ORACLE_NESTING_LIMIT, ROOT, lua51_valid, luau_valid
 
 BATCH = 16
 STATEMENT_KINDS = frozenset(
@@ -192,9 +192,25 @@ def main() -> None:
             group = [edit for edit in edits if edit.dialect == dialect]
             for i in range(0, len(group), BATCH):
                 batch_edits = group[i : i + BATCH]
-                oracle = pool.map(accepted, batch_edits)
                 parsed = parse_mutants(batch_edits, runtime)
-                for edit, want, got in zip(batch_edits, oracle, parsed, strict=True):
+                eligible = [
+                    edit
+                    for edit, got in zip(batch_edits, parsed, strict=True)
+                    if got is not None
+                    and (
+                        dialect == "lua51"
+                        or got["nesting"] <= LUAU_ORACLE_NESTING_LIMIT
+                    )
+                ]
+                oracle = dict(
+                    zip(
+                        (edit.path for edit in eligible),
+                        pool.map(accepted, eligible),
+                        strict=True,
+                    )
+                )
+                for edit, got in zip(batch_edits, parsed, strict=True):
+                    want = oracle.get(edit.path)
                     record: dict[str, object] = {"path": str(edit.path), "oracle": want}
                     if got is None:
                         issues.append({**record, "failure": "termination"})
@@ -210,7 +226,9 @@ def main() -> None:
                                 "violations": got["violations"],
                             }
                         )
-                    if want == (not got["diagnostics"]):
+                    if want is None:
+                        checked["deep_oracle_excluded"] += 1
+                    elif want == (not got["diagnostics"]):
                         checked["acceptance"] += 1
                     else:
                         issues.append(
@@ -220,11 +238,11 @@ def main() -> None:
                                 "diagnostics": got["diagnostics"],
                             }
                         )
-                    if not want:
+                    if want is False:
                         checked["oracle_rejected"] += 1
                     before = baselines[edit.original, edit.dialect]
                     damaged_index = damaged_statement(edit, before)
-                    if not want and damaged_index is not None:
+                    if want is False and damaged_index is not None:
                         checked["locality_total"] += 1
                         first = (
                             got["diagnosticSpans"][0][0]
@@ -250,6 +268,7 @@ def main() -> None:
                             assert kind is not None
                             damaged[kind] += 1
                             covered.update(kinds)
+    checked.setdefault("deep_oracle_excluded", 0)
     counts = dict(checked)
     target = checked["quality_total"]
     rate = 100 * checked["quality"] / target if target else 0

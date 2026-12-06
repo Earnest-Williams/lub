@@ -210,3 +210,27 @@ only if at least one such statement survives the edit, so truncations
 that remove the whole suffix do not inflate the percentage. Coverage
 counts valid statement kinds preserved in successful suffixes, including
 loop-control statements nested inside a recovered outer statement.
+
+## Nesting limit and large inputs
+
+The parser uses a single 200-level nesting budget for blocks, expressions,
+table constructors, and types. The implicit chunk costs no level.
+A table constructor adds a level in addition to its expression or type
+level. Iteratively parsed call, member, and operator chains are bounded
+too; a long chain cannot bypass the depth limit merely because it uses
+a loop instead of recursion.
+
+Crossing the limit stops ordinary parsing. Completed top-level
+statements are retained. The unfinished statement, including any
+tokens already read for it, and all later non-EOF tokens become a
+single flat `ErrorStat`. The unique EOF still owns its trailing
+trivia. The parser emits one `nesting_too_deep` diagnostic and does
+not interpret or diagnose the opaque remainder.
+
+Structure and recovery comparisons count and report inputs whose
+measured nesting exceeds 100, test their losslessness locally, and
+do not submit them to the Luau oracle. The hostile-input tests
+exercise the real 200-level parser boundary separately. Run
+`python3 tests/front/robustness.py --interpreter .seed/build/luau`
+for both the boundary checks and a timed 1 MiB parse-and-print using
+whole, scoped copies of pinned conformance files.

@@ -167,9 +167,7 @@ def value_at(value: object, path: str) -> object:
     return value
 
 
-def test_reference_corpus(
-    luau_source: Path = LUAU_SOURCE, binary: Path = LUAU_AST
-) -> None:
+def verified_reference_paths(luau_source: Path = LUAU_SOURCE) -> list[Path]:
     pin = subprocess.run(
         ["git", "-C", str(luau_source), "rev-parse", "HEAD"],
         capture_output=True,
@@ -180,6 +178,13 @@ def test_reference_corpus(
     assert pin.stdout.strip() == LUAU_REVISION, pin.stdout
     paths = reference_files(luau_source)
     assert len(paths) == 180, f"expected 180 pinned source files, found {len(paths)}"
+    return paths
+
+
+def test_reference_corpus(
+    luau_source: Path = LUAU_SOURCE, binary: Path = LUAU_AST
+) -> None:
+    paths = verified_reference_paths(luau_source)
     invalid = [
         str(path.relative_to(luau_source))
         for path in paths

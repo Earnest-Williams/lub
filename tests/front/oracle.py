@@ -16,6 +16,9 @@ LUAU_REVISION = "77642988c2a949b16568bb83ded1adc76906cc06"
 PARSE_ERRORS = b"Parse errors were encountered:"
 
 
+LUAU_ORACLE_NESTING_LIMIT = 100
+
+
 def reference_files(root: Path) -> list[Path]:
     return sorted(
         path

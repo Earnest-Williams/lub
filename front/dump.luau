@@ -31,7 +31,7 @@ end
 
 local function dump(bytes, locations, mode, path, evidence)
     local source = Source.new(bytes)
-    local tree, diagnostics = parse(source, {dialect = mode or (path and dialect.dialect_for(path, source))})
+    local tree, diagnostics, peak = parse(source, {dialect = mode or (path and dialect.dialect_for(path, source))})
     local errors = syntax.check(tree, source)
     local printed = syntax.print(tree, source)
     local parts = {}
@@ -129,7 +129,7 @@ local function dump(bytes, locations, mode, path, evidence)
         if i > 1 then emit(",") end
         emit(quote(issue))
     end
-    emit('],"lossless":')
+    emit('],"nesting":' .. tostring(peak) .. ',"lossless":')
     emit(tostring(printed == bytes))
     emit("}")
     return table.concat(parts)

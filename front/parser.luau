@@ -29,25 +29,40 @@ local binops = {
     ["^"] = {8, "right"},
 }
 
+local NESTING_LIMIT = 200
+local limitAbort = {}
+local typeWeights = {
+    TypeReference = 1, FunctionType = 1, TableType = 2,
+    UnionType = 1, IntersectionType = 1, TypeofType = 1, SingletonType = 1,
+    GroupedType = 1, TypePack = 1, VariadicTypePack = 1, GenericTypePack = 1,
+}
+
 local function parse(source, options)
     options = options or {}
     local dialect = options.dialect or "luau"
     local raw = tokensMod(source)
     local i = 1
     local diagnostics = {}
-    local depth = 0
-    local NESTING_LIMIT = 200
+    local depth, peak = 0, 0
+    local heights = setmetatable({}, {__mode = "k"})
+    local statements, statementStart = {}, 1
 
-    local function checkDepth()
-        if depth > NESTING_LIMIT then
-            diagnostics[#diagnostics + 1] = {
-                code = "nesting_too_deep",
-                first = raw[i] and raw[i].first or 0,
-                limit = raw[i] and raw[i].limit or 0,
-            }
-            return true
-        end
-        return false
+    local function account(level)
+        if level > peak then peak = level end
+        if level > NESTING_LIMIT then error(limitAbort, 0) end
+    end
+
+    local function enter()
+        depth = depth + 1
+        account(depth)
+    end
+
+    local function leave()
+        depth = depth - 1
+    end
+
+    local function checkChain(left, extra)
+        account(depth + heights[left] + (extra or 0))
     end
 
     local function diagnostic(code, item, detail)
@@ -124,7 +139,19 @@ local function parse(source, options)
     end
 
     local function node(kind, children, fields)
+        local height = 0
+        for _, child in ipairs(children) do
+            local inner = heights[child] or 0
+            if inner > height then height = inner end
+        end
+        local weight = typeWeights[kind]
+        if not weight then
+            weight = kind == "TableExpr" and 2 or ((kind == "Block" or kind:sub(-4) == "Expr") and 1 or 0)
+        end
+        height = height + weight
+        account(height)
         local result = syntax.node(kind, children)
+        heights[result] = height
         for key, value in pairs(fields or {}) do result[key] = value end
         return result
     end
@@ -213,10 +240,13 @@ local function parse(source, options)
     local function explicitPrefixPack()
         local children = {}
         if at("...") then
+            enter()
             take(children)
             local annotation = add(children, parseType())
+            leave()
             return node("VariadicTypePack", children, {annotation = annotation})
         elseif atKind("identifier") and followedBy("...") then
+            account(depth + 1)
             local name = take(children)
             take(children)
             return node("GenericTypePack", children, {name = name})
@@ -258,6 +288,7 @@ local function parse(source, options)
     end
 
     local function tableType()
+        enter()
         local children, props, indexer, array = {}, {}
         take(children)
         while peek() and not at("}") do
@@ -299,6 +330,7 @@ local function parse(source, options)
             assert(i > before)
         end
         exact(children, "}")
+        leave()
         return node("TableType", children, {props = props, indexer = indexer, array = array})
     end
 
@@ -345,12 +377,9 @@ local function parse(source, options)
     end
 
     typeAtom = function(allowPack, returnContext)
-        depth = depth + 1
-        local tok, result = peek(), nil
-        local children = {}
-        if checkDepth() then
-            result = node("ErrorType", {tok and wrap(advance()) or syntax.missing("type", raw[i].first)})
-        elseif at("{") then
+        enter()
+        local children, result = {}, nil
+        if at("{") then
             result = tableType()
         elseif at("(") or at("<") then
             local generics = at("<") and genericList(false) or nil
@@ -394,7 +423,7 @@ local function parse(source, options)
             typeError(item, "expected a type")
             result = node("ErrorType", {item})
         end
-        depth = depth - 1
+        leave()
         return result
     end
 
@@ -404,6 +433,10 @@ local function parse(source, options)
         if first then items[1] = add(children, first) end
         while at("?") or at("|") or at("&") do
             local before = i
+            if not mode then
+                enter()
+                if first then checkChain(first) end
+            end
             local op = text(source, peek())
             local token = take(children)
             local nextMode = op == "&" and "IntersectionType" or "UnionType"
@@ -417,7 +450,9 @@ local function parse(source, options)
             end
             assert(i > before)
         end
-        return mode and node(mode, children, {items = items}) or first
+        if not mode then return first end
+        leave()
+        return node(mode, children, {items = items})
     end
 
     parseType = function()
@@ -457,7 +492,9 @@ local function parse(source, options)
                 local pack
                 if atKind("identifier") and followedBy("...") then pack = explicitPrefixPack() end
                 if not pack then
+                    enter()
                     local element = parseType()
+                    leave()
                     pack = node("VariadicTypePack", {element}, {annotation = element})
                 end
                 annotation = add(children, pack)
@@ -510,6 +547,7 @@ local function parse(source, options)
     end
 
     local function tableExpr()
+        enter()
         local children, fields = {}, {}
         exact(children, "{")
         while peek() and not at("}") do
@@ -537,6 +575,7 @@ local function parse(source, options)
             assert(i > before)
         end
         exact(children, "}")
+        leave()
         return node("TableExpr", children, {fields = fields})
     end
 
@@ -548,7 +587,9 @@ local function parse(source, options)
         local yes = add(children, parseExpr(0))
         local no
         if at("elseif") then
+            enter()
             no = add(children, ifExpr())
+            leave()
         else
             exact(children, "else")
             no = add(children, parseExpr(0))
@@ -599,17 +640,20 @@ local function parse(source, options)
             local before, suffix = i, peek()
             local priorLine = source:position(left.limit)
             if at(".") then
+                checkChain(left)
                 local parts = {left}
                 take(parts)
                 local name = identifier(parts)
                 left = node("FieldExpr", parts, {base = left, name = name})
             elseif at("[") then
+                checkChain(left)
                 local parts = {left}
                 take(parts)
                 local index = add(parts, parseExpr(0))
                 exact(parts, "]")
                 left = node("IndexExpr", parts, {base = left, index = index})
             elseif at(":") then
+                checkChain(left)
                 local parts = {left}
                 take(parts)
                 local name = identifier(parts)
@@ -619,6 +663,7 @@ local function parse(source, options)
                 local args = parseArguments(parts)
                 left = node("MethodCallExpr", parts, {base = left, name = name, args = args})
             elseif at("(") or at("{") or atKind("string") or atKind("long_string") then
+                checkChain(left)
                 local parts = {left}
                 if at("(") and source:position(left.limit) ~= source:position(peek().first) then
                     diagnostics[#diagnostics + 1] = {code = "ambiguous_call", first = peek().first, limit = peek().limit}
@@ -688,6 +733,7 @@ local function parse(source, options)
             local spelling = text(source, operator)
             local info = binops[spelling]
             if not info or info[1] < minPrec then break end
+            checkChain(left)
             if spelling == "//" then checkDialect(operator, "compound_or_floor_div") end
             local op = wrap(advance())
             local right = parseExpr(info[2] == "left" and info[1] + 1 or info[1])
@@ -698,12 +744,7 @@ local function parse(source, options)
     end
 
     parseExpr = function(minPrec)
-        depth = depth + 1
-        if checkDepth() then
-            depth = depth - 1
-            local item = peek() and wrap(advance()) or syntax.missing("expression", raw[i].first)
-            return node("ErrorExpr", {item})
-        end
+        enter()
         local tok = peek()
         local t = tok and text(source, tok)
         local left
@@ -714,6 +755,7 @@ local function parse(source, options)
         else
             left = parsePrimary()
             if at("::") then
+                checkChain(left)
                 local op = wrap(advance())
                 checkDialect(op, "type_assertion")
                 local annotation = parseType()
@@ -721,7 +763,7 @@ local function parse(source, options)
             end
         end
         left = binaryTail(left, minPrec)
-        depth = depth - 1
+        leave()
         return left
     end
 
@@ -787,6 +829,7 @@ local function parse(source, options)
             local target = node("NameExpr", parts, {token = first})
             local method
             while at(".") or at(":") do
+                checkChain(target, 1)
                 local before = i
                 local colon = at(":")
                 parts = {target}
@@ -825,15 +868,21 @@ local function parse(source, options)
     end
 
     local function statementPrefix()
+        enter()
         local token = peek()
+        local target
         if token.kind == "identifier" then
             local name = wrap(advance())
-            return parseSuffix(node("NameExpr", {name}, {token = name}))
+            target = node("NameExpr", {name}, {token = name})
+        else
+            local children = {wrap(advance())}
+            local inner = add(children, parseExpr(0))
+            exact(children, ")")
+            target = node("ParenExpr", children, {inner = inner})
         end
-        local children = {wrap(advance())}
-        local inner = add(children, parseExpr(0))
-        exact(children, ")")
-        return parseSuffix(node("ParenExpr", children, {inner = inner}))
+        local left, lineJoin = parseSuffix(target)
+        leave()
+        return left, lineJoin
     end
 
     local function continuationAnchor(item, join)
@@ -973,6 +1022,7 @@ local function parse(source, options)
                 return node("CompoundAssignStat", children, {target = target, op = op, value = value})
             elseif binops[operation] or operation == "::" then
                 local anchor = continuationAnchor(target, join)
+                enter()
                 if operation == "::" then
                     local op = wrap(advance())
                     checkDialect(op, "type_assertion")
@@ -980,6 +1030,7 @@ local function parse(source, options)
                     target = node("TypeAssertionExpr", {target, op, annotation}, {inner = target, annotation = annotation})
                 end
                 local expr = binaryTail(target, 0)
+                leave()
                 diagnostic("unexpected_token", anchor or expr, "expected assignment or call")
                 return node("ErrorStat", {expr})
             elseif target.kind == "CallExpr" or target.kind == "MethodCallExpr" then
@@ -1022,18 +1073,9 @@ local function parse(source, options)
     end
 
     parseBlock = function(stops)
-        local children = {}
         local root = not next(stops)
-        depth = depth + 1
-        if checkDepth() then
-            while peek() and (root or not blockEnd[text(source, peek())]) do
-                local before = i
-                add(children, skipStatement())
-                assert(i > before)
-            end
-            depth = depth - 1
-            return node("Block", children)
-        end
+        local children = root and statements or {}
+        if not root then enter() end
         local previousLast
         while peek() and (root or not blockEnd[text(source, peek())]) do
             local before, token = i, peek()
@@ -1051,15 +1093,26 @@ local function parse(source, options)
                 add(children, node("EmptyStat", {wrap(advance())}))
             end
             assert(i > before)
+            if root then statementStart = i end
         end
-        depth = depth - 1
-        return node("Block", children)
+        if not root then
+            leave()
+            return node("Block", children)
+        end
     end
 
-    local statements = parseBlock({}).children
-    reportLexical(raw[#raw])
+    local ok, failure = pcall(parseBlock, {})
+    if not ok then
+        if failure ~= limitAbort then error(failure, 0) end
+        diagnostic("nesting_too_deep", raw[i])
+        local tail = {}
+        for index = statementStart, #raw - 1 do tail[#tail + 1] = wrap(raw[index]) end
+        statements[#statements + 1] = syntax.node("ErrorStat", tail)
+    else
+        reportLexical(raw[#raw])
+    end
     statements[#statements + 1] = wrap(raw[#raw])
-    return syntax.node("Chunk", statements), diagnostics
+    return syntax.node("Chunk", statements), diagnostics, peak
 end
 
 return parse

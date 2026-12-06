@@ -14,9 +14,17 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from typing import Any, Callable, cast
 
-from oracle import LUAU_AST, LUAU_SOURCE, ROOT, luau_tree, luau_valid, reference_files
+from oracle import (
+    LUAU_AST,
+    LUAU_SOURCE,
+    LUAU_ORACLE_NESTING_LIMIT,
+    ROOT,
+    luau_tree,
+    luau_valid,
+    reference_files,
+)
 from roundtrip import literal
-from test_oracle import test_reference_corpus
+from test_oracle import verified_reference_paths
 
 Ast = dict[str, Any]
 Shape = tuple[object, ...]
@@ -850,12 +858,10 @@ def main() -> None:
         }
     )
     corpus = (
-        {p.resolve() for p in reference_files(args.luau_source)}
+        {p.resolve() for p in verified_reference_paths(args.luau_source)}
         if args.untyped_corpus or args.pinned_corpus
         else set()
     )
-    if corpus:
-        test_reference_corpus(args.luau_source, args.luau_ast)
     paths = sorted(set(paths) | corpus)
     if not paths:
         parser.error("no source files")
@@ -869,26 +875,32 @@ def main() -> None:
     nodes = 0
     compared = 0
     skipped = 0
+    deep = 0
+    invalid_deep = 0
     with ThreadPoolExecutor(max_workers=8) as pool:
         for i in range(0, len(paths), 48):
             batch = paths[i : i + 48]
-            oracle_rows = pool.map(lambda path: reference(path, args.luau_ast), batch)
-            selected = []
-            for path, tree in zip(batch, oracle_rows, strict=True):
-                if args.untyped_corpus and path in corpus and uses_luau_types(tree):
+            eligible = []
+            for path, ours in zip(
+                batch, dump_batch(batch, runtime, args.locations), strict=True
+            ):
+                if ours["nesting"] > LUAU_ORACLE_NESTING_LIMIT:
+                    deep += 1
+                    if ours["violations"] or not ours["lossless"]:
+                        invalid_deep += 1
+                        print(f"{path}: deep input failed local round-trip/invariants")
+                    continue
+                eligible.append((path, ours))
+            oracle_rows = pool.map(
+                lambda path: reference(path, args.luau_ast), (p for p, _ in eligible)
+            )
+            for (p, ours), theirs in zip(eligible, oracle_rows, strict=True):
+                if args.untyped_corpus and p in corpus and uses_luau_types(theirs):
                     print(
-                        f"typed (Step 5): {path.relative_to(args.luau_source.resolve())}"
+                        f"typed (Step 5): {p.relative_to(args.luau_source.resolve())}"
                     )
                     skipped += 1
-                else:
-                    selected.append((path, tree))
-            if not selected:
-                continue
-            for (p, theirs), ours in zip(
-                selected,
-                dump_batch([p for p, _ in selected], runtime, args.locations),
-                strict=True,
-            ):
+                    continue
                 compared += 1
                 try:
                     if (
@@ -922,7 +934,10 @@ def main() -> None:
         print(f"{nodes} expression and statement locations compared")
     if args.untyped_corpus:
         print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
-    if failures or not compared:
+    print(
+        f"Excluded {deep} input(s) from Luau oracle comparison (nesting above {LUAU_ORACLE_NESTING_LIMIT})"
+    )
+    if failures or invalid_deep or not compared:
         raise SystemExit(1)
 
 
