@@ -22,11 +22,15 @@ roundtrip("(")
 roundtrip("x[")
 roundtrip("a:")
 
+-- Diagnostics are reported for missing tokens
+local source = Source.new("(")
+local tree, diags = parse(source, {})
+assert(#diags > 0 and diags[1].code == "expected_token", "expected diagnostic for missing )")
+
 -- Unary vs power
 local function kind(node) return node.kind end
-local source = Source.new("-x^2")
-local tree = parse(source, {})
--- The expression should be UnaryExpr whose operand is BinaryExpr of ^
-local expr = tree.children[1]
+local source2 = Source.new("-x^2")
+local tree2 = parse(source2, {})
+local expr = tree2.children[1]
 assert(kind(expr) == "UnaryExpr", "expected UnaryExpr for -x^2")
 print("review regression tests passed")

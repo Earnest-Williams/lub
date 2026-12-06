@@ -31,6 +31,8 @@ local function parse(source, options)
     options = options or {}
     local raw = tokensMod(source)
     local i = 1
+    local diagnostics = {}
+
     local function peek()
         return raw[i]
     end
@@ -42,6 +44,11 @@ local function parse(source, options)
 
     local function wrap(rawTok)
         return syntax.token(rawTok.kind, rawTok.first, rawTok.limit, rawTok.leading, rawTok.diagnostic)
+    end
+
+    local function missing(text, at)
+        diagnostics[#diagnostics + 1] = {code = "expected_token", first = at, limit = at, detail = text}
+        return syntax.missing(text, at)
     end
 
     local parseExpr  -- forward
@@ -67,7 +74,7 @@ local function parse(source, options)
         elseif t == "(" then
             local expr = parseExpr(0)
             local close = advance()
-            local closeTok = close and wrap(close) or syntax.missing(")", tok.limit)
+            local closeTok = close and wrap(close) or missing(")", tok.limit)
             return syntax.node("ParenExpr", {wrap(tok), expr, closeTok})
         elseif t == "{" then
             -- Basic table constructor: consume until matching }
@@ -114,14 +121,14 @@ local function parse(source, options)
                 advance()
                 local index = parseExpr(0)
                 local close = advance()
-                local closeTok = close and wrap(close) or syntax.missing("]", tok.limit)
+                local closeTok = close and wrap(close) or missing("]", tok.limit)
                 left = syntax.node("IndexExpr", {left, wrap(tok), index, closeTok})
             elseif t == ":" then
                 advance()
                 local name = advance()
                 local args = advance()  -- expect (
-                local nameTok = name and wrap(name) or syntax.missing("name", tok.limit)
-                local argsTok = args and wrap(args) or syntax.missing("(", tok.limit)
+                local nameTok = name and wrap(name) or missing("name", tok.limit)
+                local argsTok = args and wrap(args) or missing("(", tok.limit)
                 left = syntax.node("MethodCallExpr", {left, wrap(tok), nameTok, argsTok})
             elseif t == "(" then
                 advance()
@@ -248,7 +255,7 @@ local function parse(source, options)
 
     if #statements > 0 and (not peek() or peek().kind == "eof") then
         local chunk = syntax.node("Chunk", statements)
-        return chunk, {}
+        return chunk, diagnostics
     end
 
     -- Fallback: original flat behaviour so round-trip always holds.
@@ -273,7 +280,7 @@ local function parse(source, options)
         children[#children + 1] = t
     end
     local chunk = syntax.node("Chunk", children)
-    return chunk, {}
+    return chunk, diagnostics
 end
 
 return parse
