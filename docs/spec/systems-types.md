@@ -199,7 +199,7 @@ copied when assigned or passed by value. `[0]T` is allowed and has size 0.
 An array literal `{a, b, c}` takes its type from its context and must have
 exactly `N` elements; `{..zero}` is the all-zero array. An array that is
 addressable (a static or a local) has the methods of a view: `arr:view()`
-is the view of all its elements, with the array's constness, and
+is the `[]T` view of all its elements, and
 `arr:sub(lo, hi)` is `arr:view():sub(lo, hi)`.
 
 ## Structs
