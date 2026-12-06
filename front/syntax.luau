@@ -35,17 +35,16 @@ local function node(kind, children)
     return n
 end
 
-local function print(tree)
+-- print requires the Source so it can recover exact token and trivia text.
+local function print(tree, source)
     local parts = {}
     local function visit(item)
         if item.tag == "token" then
             for _, triv in ipairs(item.leading or {}) do
-                -- trivia text is recovered from the source via the caller;
-                -- the printer is used after the tree is built against a Source.
-                -- For unit tests we store text on tokens when needed.
+                parts[#parts + 1] = source:slice(triv.first, triv.limit)
             end
             if not item.missing then
-                -- token text likewise comes from Source:slice
+                parts[#parts + 1] = source:slice(item.first, item.limit)
             end
         elseif item.tag == "node" then
             for _, child in ipairs(item.children) do

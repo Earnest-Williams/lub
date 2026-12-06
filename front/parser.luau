@@ -2,19 +2,29 @@
 -- Currently returns a flat Chunk of all tokens so printing and checking
 -- can be exercised before real structure exists.
 
-local tokens, syntax
+local tokensMod, syntax
 if _VERSION == "Luau" then
-    tokens = require("./tokens")
+    tokensMod = require("./tokens")
     syntax = require("./syntax")
 else
-    tokens = dofile("front/tokens.luau")
+    tokensMod = dofile("front/tokens.luau")
     syntax = dofile("front/syntax.luau")
 end
 
 local function parse(source, options)
     options = options or {}
-    local tokenList = tokens(source)
-    local chunk = syntax.node("Chunk", tokenList)
+    local raw = tokensMod(source)
+    local children = {}
+    for _, rawTok in ipairs(raw) do
+        children[#children + 1] = syntax.token(
+            rawTok.kind,
+            rawTok.first,
+            rawTok.limit,
+            rawTok.leading,
+            rawTok.diagnostic
+        )
+    end
+    local chunk = syntax.node("Chunk", children)
     return chunk, {}
 end
 
