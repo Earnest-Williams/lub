@@ -80,111 +80,243 @@ local function parse(source, options)
         return syntax.missing(text, at)
     end
 
-    local parseExpr  -- forward
+    local parseExpr, parseStatement, parseBlock
+    local loopDepth = 0
 
-    local function parsePrimary()
-        local tok = advance()
-        if not tok then
-            local at = raw[i].first
-            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = at, limit = at}
-            return syntax.node("ErrorExpr", {syntax.missing("expression", at)})
+    local function at(value)
+        local token = peek()
+        return token and text(source, token) == value
+    end
+
+    local function atKind(kind)
+        local token = peek()
+        return token and token.kind == kind
+    end
+
+    local function take(children)
+        local item = wrap(advance())
+        children[#children + 1] = item
+        return item
+    end
+
+    local function add(children, item)
+        children[#children + 1] = item
+        return item
+    end
+
+    local function exact(children, value)
+        if at(value) then return take(children) end
+        return add(children, missing(value))
+    end
+
+    local function identifier(children)
+        if atKind("identifier") then return take(children) end
+        return add(children, missing("name"))
+    end
+
+    local function node(kind, children, fields)
+        local result = syntax.node(kind, children)
+        for key, value in pairs(fields or {}) do result[key] = value end
+        return result
+    end
+
+    local function expressionList(children)
+        local items = {add(children, parseExpr(0))}
+        while at(",") do
+            take(children)
+            items[#items + 1] = add(children, parseExpr(0))
         end
-        local t = text(source, tok)
-        if t == "nil" then
-            return syntax.node("NilExpr", {wrap(tok)})
-        elseif t == "true" then
-            return syntax.node("TrueExpr", {wrap(tok)})
-        elseif t == "false" then
-            return syntax.node("FalseExpr", {wrap(tok)})
-        elseif tok.kind == "number" then
-            return syntax.node("NumberExpr", {wrap(tok)})
-        elseif tok.kind == "string" or tok.kind == "long_string" or tok.kind == "interp_simple" or tok.kind == "interp_begin" then
-            if tok.kind == "interp_simple" or tok.kind == "interp_begin" then
-                checkDialect(tok, "interpolated_string")
-            end
-            return syntax.node("StringExpr", {wrap(tok)})
-        elseif t == "..." then
-            return syntax.node("VarargExpr", {wrap(tok)})
-        elseif tok.kind == "identifier" then
-            return syntax.node("NameExpr", {wrap(tok)})
-        elseif t == "(" then
-            depth = depth + 1
-            if checkDepth() then
-                depth = depth - 1
-                return syntax.node("ErrorExpr", {wrap(tok)})
-            end
-            local expr = parseExpr(0)
-            local close = advance()
-            depth = depth - 1
-            local closeTok = close and wrap(close) or missing(")")
-            return syntax.node("ParenExpr", {wrap(tok), expr, closeTok})
-        elseif t == "{" then
-            -- Basic table constructor: consume until matching }
-            local children = {wrap(tok)}
-            local depth = 1
-            while depth > 0 and peek() do
-                local nextTok = advance()
-                children[#children + 1] = wrap(nextTok)
-                local nt = text(source, nextTok)
-                if nt == "{" then depth = depth + 1
-                elseif nt == "}" then depth = depth - 1 end
-            end
-            return syntax.node("TableExpr", children)
-        elseif t == "function" then
-            -- function expression: consume until matching end
-            local children = {wrap(tok)}
-            local depth = 1
-            while depth > 0 and peek() do
-                local nextTok = advance()
-                children[#children + 1] = wrap(nextTok)
-                local nt = text(source, nextTok)
-                if nt == "function" or nt == "if" or nt == "while" or nt == "for" or nt == "do" then
-                    depth = depth + 1
-                elseif nt == "end" then
-                    depth = depth - 1
+        return items
+    end
+
+    local function typeAtom()
+        local children = {}
+        local name = identifier(children)
+        if at("...") then
+            take(children)
+            return node("GenericTypePack", children, {name = name})
+        end
+        if at(".") then
+            take(children)
+            local target = identifier(children)
+            return node("TypeReference", children, {prefix = name, name = target})
+        end
+        return node("TypeReference", children, {name = name})
+    end
+
+    local function parameter()
+        local children = {}
+        local isVararg = at("...")
+        local name = isVararg and take(children) or identifier(children)
+        local annotation
+        if at(":") then
+            take(children)
+            annotation = add(children, typeAtom())
+        end
+        return node("Param", children, {name = name, annotation = annotation}), isVararg
+    end
+
+    local function functionBody()
+        local children, args, returns = {}, {}, {}
+        local generics
+        if at("<") then
+            local items = {}
+            take(items)
+            repeat
+                identifier(items)
+                if at("...") then take(items) end
+                if not at(",") then break end
+                take(items)
+            until not peek()
+            exact(items, ">")
+            generics = add(children, node("GenericList", items))
+        end
+        exact(children, "(")
+        local vararg
+        if not at(")") and peek() then
+            repeat
+                local argument, isVararg = parameter()
+                add(children, argument)
+                if isVararg then
+                    vararg = argument
+                    break
                 end
-            end
-            return syntax.node("FunctionExpr", children)
-        else
-            return syntax.node("ErrorExpr", {wrap(tok)})
+                args[#args + 1] = argument
+                if not at(",") then break end
+                take(children)
+            until not peek()
         end
+        exact(children, ")")
+        if at(":") then
+            take(children)
+            if at("(") then
+                take(children)
+                if not at(")") then
+                    repeat
+                        returns[#returns + 1] = add(children, typeAtom())
+                        if not at(",") then break end
+                        take(children)
+                    until not peek()
+                end
+                exact(children, ")")
+            else
+                returns[1] = add(children, typeAtom())
+            end
+        end
+        local enclosingLoop = loopDepth
+        loopDepth = 0
+        local body = add(children, parseBlock({["end"] = true}))
+        loopDepth = enclosingLoop
+        exact(children, "end")
+        return node("FunctionBody", children, {
+            args = args, vararg = vararg, returns = returns, body = body, generics = generics,
+        })
+    end
+
+    local function tableExpr()
+        local children, fields = {}, {}
+        exact(children, "{")
+        while peek() and not at("}") do
+            local before = i
+            local field, parts = nil, {}
+            if at("[") then
+                take(parts)
+                local key = add(parts, parseExpr(0))
+                exact(parts, "]")
+                exact(parts, "=")
+                local value = add(parts, parseExpr(0))
+                field = node("KeyedField", parts, {key = key, value = value})
+            elseif atKind("identifier") and raw[i+1] and text(source, raw[i+1]) == "=" then
+                local key = take(parts)
+                take(parts)
+                local value = add(parts, parseExpr(0))
+                field = node("NamedField", parts, {key = key, value = value})
+            else
+                local value = add(parts, parseExpr(0))
+                field = node("ListField", parts, {value = value})
+            end
+            fields[#fields + 1] = add(children, field)
+            if i == before or (not at(",") and not at(";")) then break end
+            take(children)
+        end
+        exact(children, "}")
+        return node("TableExpr", children, {fields = fields})
+    end
+
+    local function ifExpr()
+        local children = {}
+        take(children)
+        local condition = add(children, parseExpr(0))
+        exact(children, "then")
+        local yes = add(children, parseExpr(0))
+        local no
+        if at("elseif") then
+            no = add(children, ifExpr())
+        else
+            exact(children, "else")
+            no = add(children, parseExpr(0))
+        end
+        return node("IfExpr", children, {condition = condition, yes = yes, no = no})
+    end
+
+    local function interpolated()
+        local children, segments, expressions = {}, {}, {}
+        segments[1] = take(children)
+        repeat
+            expressions[#expressions + 1] = add(children, parseExpr(0))
+            if atKind("interp_end") then
+                segments[#segments + 1] = take(children)
+                break
+            end
+            if not atKind("interp_mid") then
+                segments[#segments + 1] = add(children, missing("interpolation close"))
+                break
+            end
+            segments[#segments + 1] = take(children)
+        until false
+        return node("InterpStringExpr", children, {segments = segments, expressions = expressions})
+    end
+
+    local function parseArguments(children)
+        local args = {}
+        if at("(") then
+            take(children)
+            if not at(")") and peek() then args = expressionList(children) end
+            exact(children, ")")
+        elseif at("{") then
+            args[1] = add(children, tableExpr())
+        elseif atKind("string") or atKind("long_string") then
+            local item = wrap(advance())
+            args[1] = add(children, node("StringExpr", {item}, {token = item}))
+        else
+            add(children, missing("arguments"))
+        end
+        return args
     end
 
     local function parseSuffix(left)
-        while true do
-            local tok = peek()
-            if not tok then break end
-            local t = text(source, tok)
-            if t == "." then
-                advance()
-                local name = advance()
-                left = syntax.node("FieldExpr", {left, wrap(tok), name and wrap(name) or missing("name")})
-            elseif t == "[" then
-                advance()
-                local index = parseExpr(0)
-                local close = advance()
-                local closeTok = close and wrap(close) or missing("]")
-                left = syntax.node("IndexExpr", {left, wrap(tok), index, closeTok})
-            elseif t == ":" then
-                advance()
-                local name = advance()
-                local args = advance()  -- expect (
-                local nameTok = name and wrap(name) or missing("name")
-                local argsTok = args and wrap(args) or missing("(")
-                left = syntax.node("MethodCallExpr", {left, wrap(tok), nameTok, argsTok})
-            elseif t == "(" then
-                advance()
-                -- simple call: consume until matching )
-                local children = {left, wrap(tok)}
-                local depth = 1
-                while depth > 0 and peek() do
-                    local nextTok = advance()
-                    children[#children + 1] = wrap(nextTok)
-                    local nt = text(source, nextTok)
-                    if nt == "(" then depth = depth + 1
-                    elseif nt == ")" then depth = depth - 1 end
-                end
-                left = syntax.node("CallExpr", children)
+        while peek() do
+            if at(".") then
+                local parts = {left}
+                take(parts)
+                local name = identifier(parts)
+                left = node("FieldExpr", parts, {base = left, name = name})
+            elseif at("[") then
+                local parts = {left}
+                take(parts)
+                local index = add(parts, parseExpr(0))
+                exact(parts, "]")
+                left = node("IndexExpr", parts, {base = left, index = index})
+            elseif at(":") then
+                local parts = {left}
+                take(parts)
+                local name = identifier(parts)
+                local args = parseArguments(parts)
+                left = node("MethodCallExpr", parts, {base = left, name = name, args = args})
+            elseif at("(") or at("{") or atKind("string") or atKind("long_string") then
+                local parts = {left}
+                local args = parseArguments(parts)
+                left = node("CallExpr", parts, {base = left, args = args})
             else
                 break
             end
@@ -192,48 +324,90 @@ local function parse(source, options)
         return left
     end
 
-    local function parseUnary()
+    local leaves = {["nil"] = "NilExpr", ["true"] = "TrueExpr", ["false"] = "FalseExpr", ["..."] = "VarargExpr"}
+    local terminates = { [")"] = true, ["]"] = true, ["}"] = true, [","] = true, [";"] = true,
+        ["end"] = true, ["else"] = true, ["elseif"] = true, ["then"] = true,
+        ["do"] = true, ["until"] = true }
+
+    local function parsePrimary()
         local tok = peek()
-        if not tok then return parsePrimary() end
-        local t = text(source, tok)
-        if t == "not" or t == "#" or t == "-" then
-            advance()
-            -- Parse the operand at a precedence that lets ^ bind tighter.
-            local expr = parseExpr(7)
-            return syntax.node("UnaryExpr", {wrap(tok), expr})
+        local t = tok and text(source, tok)
+        if not tok or terminates[t] or atKind("interp_end") or atKind("interp_mid") then
+            local offset = raw[i].first
+            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = offset, limit = offset}
+            return node("ErrorExpr", {syntax.missing("expression", offset)})
         end
-        local primary = parsePrimary()
-        return parseSuffix(primary)
+        local leaf = leaves[t]
+        if tok.kind == "number" then leaf = "NumberExpr" end
+        if tok.kind == "string" or tok.kind == "long_string" or tok.kind == "interp_simple" then
+            if tok.kind == "interp_simple" then checkDialect(tok, "interpolated_string") end
+            leaf = "StringExpr"
+        end
+        if leaf then
+            local item = wrap(advance())
+            return node(leaf, {item}, {token = item})
+        elseif tok.kind == "identifier" then
+            local item = wrap(advance())
+            return parseSuffix(node("NameExpr", {item}, {token = item}))
+        elseif t == "(" then
+            local children = {wrap(advance())}
+            local inner = add(children, parseExpr(0))
+            exact(children, ")")
+            return parseSuffix(node("ParenExpr", children, {inner = inner}))
+        elseif t == "{" then
+            return tableExpr()
+        elseif t == "function" then
+            local children = {wrap(advance())}
+            local body = add(children, functionBody())
+            return node("FunctionExpr", children, {body = body})
+        elseif t == "if" then
+            checkDialect(tok, "if_expression")
+            return ifExpr()
+        elseif tok.kind == "interp_begin" then
+            checkDialect(tok, "interpolated_string")
+            return interpolated()
+        end
+        return node("ErrorExpr", {wrap(advance())})
     end
 
     parseExpr = function(minPrec)
-        local left = parseUnary()
-        while true do
-            local tok = peek()
-            if not tok then break end
-            local t = text(source, tok)
-            if t == "::" then
-                advance()
-                -- Stub type: accept a name or simple token sequence until we hit a statement boundary
-                local typeTok = advance()
-                left = syntax.node("TypeAssertionExpr", {left, wrap(tok), typeTok and wrap(typeTok) or missing("type")})
-                -- Continue in case of further suffixes, but for the prototype stop here
-                break
-            end
-            local info = binops[t]
-            if not info or info[1] < minPrec then break end
-            if dialect == "lua51" and (t == "//" or t == "+=" or t == "-=" or t == "*=" or t == "/=" or t == "//=" or t == "%=" or t == "^=" or t == "..=") then
-                checkDialect(tok, "compound_or_floor_div")
-            end
-            advance()
-            local nextMin = info[2] == "left" and info[1] + 1 or info[1]
-            local right = parseExpr(nextMin)
-            left = syntax.node("BinaryExpr", {left, wrap(tok), right})
+        depth = depth + 1
+        if checkDepth() then
+            depth = depth - 1
+            local item = peek() and wrap(advance()) or syntax.missing("expression", raw[i].first)
+            return node("ErrorExpr", {item})
         end
+        local tok = peek()
+        local t = tok and text(source, tok)
+        local left
+        if t == "not" or t == "#" or t == "-" then
+            local op = wrap(advance())
+            local inner = parseExpr(7)
+            left = node("UnaryExpr", {op, inner}, {op = op, inner = inner})
+        else
+            left = parsePrimary()
+            if at("::") then
+                local op = wrap(advance())
+                checkDialect(op, "type_assertion")
+                local annotation = typeAtom()
+                left = node("TypeAssertionExpr", {left, op, annotation}, {inner = left, annotation = annotation})
+            end
+        end
+        while peek() do
+            local operator = peek()
+            local spelling = text(source, operator)
+            local info = binops[spelling]
+            if not info or info[1] < minPrec then break end
+            if spelling == "//" then checkDialect(operator, "compound_or_floor_div") end
+            local op = wrap(advance())
+            local right = parseExpr(info[2] == "left" and info[1] + 1 or info[1])
+            left = node("BinaryExpr", {left, op, right}, {left = left, op = op, right = right})
+        end
+        depth = depth - 1
         return left
     end
 
-    local function parseStatement()
+    parseStatement = function()
         local tok = peek()
         if not tok then return nil end
         local t = text(source, tok)
@@ -251,12 +425,12 @@ local function parse(source, options)
             end
             return syntax.node("LocalStat", children)
         elseif t == "return" then
-            local children = {wrap(advance())}
-            if peek() then
-                local expr = parseExpr(0)
-                children[#children + 1] = expr
+            local children, values = {wrap(advance())}, {}
+            local nextToken = peek()
+            if nextToken and not terminates[text(source, nextToken)] then
+                values = expressionList(children)
             end
-            return syntax.node("ReturnStat", children)
+            return node("ReturnStat", children, {values = values})
         elseif t == "break" then
             return syntax.node("BreakStat", {wrap(advance())})
         elseif t == "continue" then
@@ -440,6 +614,21 @@ local function parse(source, options)
                 return nil
             end
         end
+    end
+
+    parseBlock = function(stops)
+        local children = {}
+        while peek() and not stops[text(source, peek())] do
+            local before = i
+            local stmt = parseStatement()
+            if stmt then
+                add(children, stmt)
+            else
+                i = before
+                add(children, node("ErrorStat", {wrap(advance())}))
+            end
+        end
+        return node("Block", children)
     end
 
     -- Try to parse as a sequence of statements; fall back to flat for anything we don't handle yet.

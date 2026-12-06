@@ -2,7 +2,8 @@
 
 P1 Step 0 verifies the reference parsers and mappings. Step 1 lexes
 interpolated strings. Step 2 establishes lossless token ownership and
-checking. Full grammar, error recovery and the hosted milestone gate
+checking. Step 3 parses expressions with a simple type stub. Full statements,
+full types, error recovery and the hosted milestone gate
 are later work.
 
 From the repository root, build the revision used by the foundations
@@ -68,3 +69,18 @@ Use ``roundtrip.py INTERPRETER FILE...`` for individual files. On Lua
 5.4, ``lua5.4 tests/front/roundtrip.luau FILE...`` works directly. A
 round-trip success is a byte- and tree-invariant result, not a syntax
 verdict or proof of agreement with upstream ASTs.
+
+For Step 3, compare expressions with the pinned oracle:
+
+```sh
+.seed/build/luau tests/front/expressions.luau
+python3 tests/front/gen.py --kind expr --count 3000 --seed 1 --out /tmp/lub-expr-1
+python3 tests/front/compare.py /tmp/lub-expr-1
+python3 tests/front/gen.py --kind expr --count 3000 --seed 2 --out /tmp/lub-expr-2
+python3 tests/front/compare.py /tmp/lub-expr-2
+```
+
+`compare.py` feeds source bytes to `front/dump.luau` and compares
+operators, values, names, ordered children and function parameters.
+It ignores semantic name resolution and source locations. For Lua
+5.4, pass `--interpreter lua5.4`.

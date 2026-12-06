@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Compare semantic syntax shapes with the pinned Luau AST oracle."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import subprocess
+from tempfile import NamedTemporaryFile
+from typing import Any, cast
+
+from oracle import LUAU_AST, LUAU_SOURCE, ROOT, luau_tree, luau_valid, reference_files
+from roundtrip import literal
+
+Ast = dict[str, Any]
+Shape = tuple[object, ...]
+OP = dict(
+    zip(
+        "Add Sub Mul Div FloorDiv Mod Pow Concat CompareNe CompareEq CompareLt CompareLe CompareGt CompareGe And Or Not Minus Len".split(),
+        "+ - * / // % ^ .. ~= == < <= > >= and or not - #".split(),
+        strict=True,
+    )
+)
+
+
+def string_value(s: str) -> str:
+    if s.startswith("["):
+        level = s.index("[", 1) + 1
+        body = s[level:-level]
+        if body.startswith("\r\n"):
+            body = body[2:]
+        elif body.startswith("\n"):
+            body = body[1:]
+        return body.replace("\r\n", "\n")
+    return unescape(s[1:-1])
+
+
+def unescape(s: str) -> str:
+    result: list[str] = []
+    i = 0
+    escapes = dict(zip("abfnrtv", "\a\b\f\n\r\t\v", strict=True))
+    while i < len(s):
+        ch = s[i]
+        i += 1
+        if ch != "\\":
+            result.append(ch)
+            continue
+        ch = s[i]
+        i += 1
+        if ch == "z":
+            while i < len(s) and s[i] in " \t\r\n\v\f":
+                i += 1
+        elif ch == "x":
+            result.append(chr(int(s[i : i + 2], 16)))
+            i += 2
+        elif ch == "u":
+            stop = s.index("}", i)
+            result.append(chr(int(s[i + 1 : stop], 16)).encode().decode("latin-1"))
+            i = stop + 1
+        elif ch in "0123456789":
+            start = i - 1
+            while i < min(len(s), start + 3) and s[i] in "0123456789":
+                i += 1
+            result.append(chr(int(s[start:i])))
+        elif ch in "\r\n":
+            if ch == "\r" and i < len(s) and s[i] == "\n":
+                i += 1
+            result.append("\n")
+        else:
+            result.append(escapes.get(ch, ch))
+    return "".join(result)
+
+
+def num(s: str) -> float:
+    s = s.replace("_", "").lower()
+    if s.startswith("0x"):
+        return float.fromhex(s)
+    if s.startswith("0b"):
+        return float(int(s[2:], 2))
+    return float(s)
+
+
+def field(n: Ast, k: str) -> Ast:
+    return cast(Ast, n["children"][n["fields"][k] - 1])
+
+
+def optional(n: Ast, k: str) -> Ast | None:
+    return field(n, k) if k in n["fields"] else None
+
+
+def fields(n: Ast, k: str) -> list[Ast]:
+    return [n["children"][i - 1] for i in n["fields"][k]]
+
+
+def txt(n: Ast) -> str:
+    return cast(str, n["text"])
+
+
+def ast_type(n: Ast | None) -> Shape | None:
+    if n is None:
+        return None
+    if n["type"] == "AstTypeReference":
+        return ("Type", n.get("prefix"), n["name"])
+    if n["type"] == "AstTypePackGeneric":
+        return ("Pack", n["genericName"])
+    raise ValueError(f"unsupported P1 type stub: {n['type']}")
+
+
+def lub_type(n: Ast | None) -> Shape | None:
+    if n is None:
+        return None
+    name = txt(field(n, "name"))
+    if n["kind"] == "GenericTypePack":
+        return ("Pack", name)
+    prefix = optional(n, "prefix")
+    return ("Type", txt(prefix) if prefix else None, name)
+
+
+def lub_block(n: Ast) -> Shape:
+    return (
+        "Block",
+        *(
+            lub(child)
+            for child in n["children"]
+            if "fields" in child and child["kind"] != "EmptyStat"
+        ),
+    )
+
+
+def upstream_block(n: Ast) -> Shape:
+    return ("Block", *(upstream(child) for child in n["body"]))
+
+
+def lub_func(n: Ast) -> Shape:
+    vararg = optional(n, "vararg")
+    return (
+        "Function",
+        tuple(
+            (txt(field(p, "name")), lub_type(optional(p, "annotation")))
+            for p in fields(n, "args")
+        ),
+        bool(vararg),
+        lub_type(optional(vararg, "annotation")) if vararg else None,
+        tuple(lub_type(t) for t in fields(n, "returns")),
+        lub_block(field(n, "body")),
+    )
+
+
+def upstream_func(n: Ast) -> Shape:
+    returns = n.get("returnAnnotation") or {}
+    return (
+        "Function",
+        tuple((a["name"], ast_type(a.get("luauType"))) for a in n["args"]),
+        n["vararg"],
+        ast_type(n.get("varargAnnotation")),
+        tuple(ast_type(t) for t in returns.get("types", []))
+        + ((ast_type(returns["tailType"]),) if returns.get("tailType") else ()),
+        upstream_block(n["body"]),
+    )
+
+
+def lub(n: Ast) -> Shape:
+    k = n["kind"]
+    if k in {"NilExpr", "TrueExpr", "FalseExpr", "VarargExpr"}:
+        return (k,)
+    if k == "NameExpr":
+        return ("Name", txt(field(n, "token")))
+    if k == "NumberExpr":
+        return ("Number", num(txt(field(n, "token"))))
+    if k == "StringExpr":
+        return ("String", string_value(txt(field(n, "token"))))
+    if k == "InterpStringExpr":
+        return (
+            "Interp",
+            tuple(unescape(txt(t)[1:-1]) for t in fields(n, "segments")),
+            tuple(lub(v) for v in fields(n, "expressions")),
+        )
+    if k == "ParenExpr":
+        return ("Group", lub(field(n, "inner")))
+    if k == "UnaryExpr":
+        return ("Unary", txt(field(n, "op")), lub(field(n, "inner")))
+    if k == "BinaryExpr":
+        return (
+            "Binary",
+            txt(field(n, "op")),
+            lub(field(n, "left")),
+            lub(field(n, "right")),
+        )
+    if k == "FieldExpr":
+        return ("Field", lub(field(n, "base")), txt(field(n, "name")))
+    if k == "IndexExpr":
+        return ("Index", lub(field(n, "base")), lub(field(n, "index")))
+    if k in {"CallExpr", "MethodCallExpr"}:
+        base = lub(field(n, "base"))
+        args = tuple(lub(a) for a in fields(n, "args"))
+        return (
+            ("Method", base, txt(field(n, "name")), args)
+            if k == "MethodCallExpr"
+            else ("Call", base, args)
+        )
+    if k == "FunctionExpr":
+        return lub_func(field(n, "body"))
+    if k == "IfExpr":
+        return ("IfExpr", *(lub(field(n, key)) for key in ("condition", "yes", "no")))
+    if k == "TableExpr":
+        return ("Table", *(lub(item) for item in fields(n, "fields")))
+    if k == "ListField":
+        return ("Item", lub(field(n, "value")))
+    if k == "NamedField":
+        return ("Record", txt(field(n, "key")), lub(field(n, "value")))
+    if k == "KeyedField":
+        return ("General", lub(field(n, "key")), lub(field(n, "value")))
+    if k == "TypeAssertionExpr":
+        return ("AssertType", lub(field(n, "inner")), lub_type(field(n, "annotation")))
+    if k == "ReturnStat":
+        return ("Return", *(lub(v) for v in fields(n, "values")))
+    if k in {"Chunk", "Block"}:
+        return lub_block(n)
+    raise ValueError(f"unexpected Lub node {k}")
+
+
+def upstream(n: Ast) -> Shape:
+    k = n["type"]
+    if k == "AstExprConstantNil":
+        return ("NilExpr",)
+    if k == "AstExprConstantBool":
+        return ("TrueExpr" if n["value"] else "FalseExpr",)
+    if k == "AstExprVarargs":
+        return ("VarargExpr",)
+    if k == "AstExprLocal":
+        return ("Name", n["local"]["name"])
+    if k == "AstExprGlobal":
+        return ("Name", n["global"])
+    if k == "AstExprConstantNumber":
+        return ("Number", n["value"])
+    if k == "AstExprConstantString":
+        return ("String", n["value"])
+    if k == "AstExprInterpString":
+        return (
+            "Interp",
+            tuple(n["strings"]),
+            tuple(upstream(v) for v in n["expressions"]),
+        )
+    if k == "AstExprGroup":
+        return ("Group", upstream(n["expr"]))
+    if k == "AstExprUnary":
+        return ("Unary", OP[n["op"]], upstream(n["expr"]))
+    if k == "AstExprBinary":
+        return ("Binary", OP[n["op"]], upstream(n["left"]), upstream(n["right"]))
+    if k == "AstExprIndexName":
+        return ("Field", upstream(n["expr"]), n["index"])
+    if k == "AstExprIndexExpr":
+        return ("Index", upstream(n["expr"]), upstream(n["index"]))
+    if k == "AstExprCall":
+        args = tuple(upstream(a) for a in n["args"])
+        if n["self"]:
+            return ("Method", upstream(n["func"]["expr"]), n["func"]["index"], args)
+        return ("Call", upstream(n["func"]), args)
+    if k == "AstExprFunction":
+        return upstream_func(n)
+    if k == "AstExprIfElse":
+        return (
+            "IfExpr",
+            *(upstream(n[key]) for key in ("condition", "trueExpr", "falseExpr")),
+        )
+    if k == "AstExprTable":
+        return ("Table", *(upstream(item) for item in n["items"]))
+    if k == "AstExprTableItem":
+        value = upstream(n["value"])
+        if n["kind"] == "item":
+            return ("Item", value)
+        if n["kind"] == "record":
+            return ("Record", n["key"]["value"], value)
+        return ("General", upstream(n["key"]), value)
+    if k == "AstExprTypeAssertion":
+        return ("AssertType", upstream(n["expr"]), ast_type(n["annotation"]))
+    if k == "AstStatReturn":
+        return ("Return", *(upstream(v) for v in n["list"]))
+    if k == "AstStatBlock":
+        return upstream_block(n)
+    raise ValueError(f"unexpected upstream node {k}")
+
+
+def dump_batch(paths: list[Path], runtime: str) -> list[Ast]:
+    lines = [
+        "local dump",
+        'if _VERSION == "Luau" then',
+        '    dump = require("../../front/dump")',
+        "else",
+        '    dump = dofile("front/dump.luau")',
+        "end",
+    ]
+    lines.extend(f"print(dump({literal(p.read_bytes())}))" for p in paths)
+    with NamedTemporaryFile(
+        dir=Path(__file__).parent, suffix=".luau", prefix=".compare-", mode="w"
+    ) as runner:
+        runner.write("\n".join(lines))
+        runner.flush()
+        run = subprocess.run(
+            [runtime, runner.name],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=60,
+        )
+    result = run.stdout.splitlines()
+    if len(result) != len(paths):
+        raise ValueError("the dump runner did not report one tree per input")
+    return [cast(Ast, json.loads(line)) for line in result]
+
+
+def reference(path: Path, binary: Path) -> Ast:
+    if not luau_valid(path, binary):
+        raise ValueError(f"{path}: pinned parser rejected input")
+    return cast(Ast, luau_tree(path, binary)["root"])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("files", nargs="+", type=Path)
+    parser.add_argument("--interpreter", default=str(ROOT / ".seed/build/luau"))
+    parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
+    args = parser.parse_args()
+    paths = sorted(
+        {
+            p.resolve()
+            for q in args.files
+            for p in (reference_files(q) if q.is_dir() else [q])
+        }
+    )
+    if not paths:
+        parser.error("no source files")
+    runtime = (
+        str(Path(args.interpreter).resolve())
+        if "/" in args.interpreter
+        else args.interpreter
+    )
+    failures = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for i in range(0, len(paths), 48):
+            batch = paths[i : i + 48]
+            for p, ours, theirs in zip(
+                batch,
+                dump_batch(batch, runtime),
+                pool.map(lambda path: reference(path, args.luau_ast), batch),
+                strict=True,
+            ):
+                try:
+                    if (
+                        ours["diagnostics"]
+                        or ours["violations"]
+                        or not ours["lossless"]
+                    ):
+                        raise ValueError(
+                            f"diagnostics={ours['diagnostics']}, violations={ours['violations']}, lossless={ours['lossless']}"
+                        )
+                    actual = lub(ours["tree"])
+                    expected = upstream(theirs)
+                    if actual != expected:
+                        raise ValueError(f"actual={actual}\nexpected={expected}")
+                except (KeyError, ValueError, IndexError) as error:
+                    failures += 1
+                    if failures <= 8:
+                        print(f"{p}: {error}")
+    print(
+        f"{len(paths)-failures}/{len(paths)} files agree structurally with pinned luau-ast"
+    )
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

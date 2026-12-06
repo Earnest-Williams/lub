@@ -10,24 +10,23 @@ else
     syntax = dofile("front/syntax.luau")
 end
 
+local count = 0
+
 local function exprOf(bytes)
     local source = Source.new("return " .. bytes)
-    local tree = parse(source, {})
+    local tree, diags = parse(source, {})
+    assert(#diags == 0 and #syntax.check(tree, source) == 0, bytes)
+    assert(syntax.print(tree, source) == source.bytes, bytes)
     local ret = tree.children[1]
-    if ret and ret.kind == "ReturnStat" and ret.children and ret.children[2] then
-        return ret.children[2]
-    end
-    -- Fallback: first node child
-    for _, child in ipairs(tree.children) do
-        if child.tag == "node" then return child end
-    end
-    return nil
+    assert(ret.kind == "ReturnStat" and #ret.values == 1, bytes)
+    return ret.values[1], source
 end
 
 local function check(bytes, expected)
     local expr = exprOf(bytes)
     local got = syntax.compact(expr)
     assert(got == expected, "for [" .. bytes .. "] expected " .. expected .. " got " .. got)
+    count = count + 1
 end
 
 -- Binary and associativity
@@ -47,10 +46,40 @@ check("f()", "(CallExpr (NameExpr))")
 check("a:b()", "(MethodCallExpr (NameExpr))")
 
 -- Tables and functions
-check("{1, 2}", "(TableExpr)")
-check("function() end", "(FunctionExpr)")
+check("{1, 2}", "(TableExpr (ListField (NumberExpr)) (ListField (NumberExpr)))")
+check("function() end", "(FunctionExpr (FunctionBody (Block)))")
 
 -- Parentheses
 check("(1 + 2)", "(ParenExpr (BinaryExpr (NumberExpr) (NumberExpr)))")
 
-print("expression compact-form tests passed")
+for _, op in ipairs({"or","and","<",">","<=",">=","~=","==","..","+","-","*","/","//","%","^"}) do
+    local tree, source = exprOf("a " .. op .. " b")
+    assert(source:slice(tree.op.first, tree.op.limit) == op and tree.left.kind == "NameExpr")
+    count = count + 1
+    local shape = "(BinaryExpr (BinaryExpr (NameExpr) (NameExpr)) (NameExpr))"
+    if op == "^" or op == ".." then
+        shape = "(BinaryExpr (NameExpr) (BinaryExpr (NameExpr) (NameExpr)))"
+    end
+    check("a " .. op .. " b " .. op .. " c", shape)
+    check("(a " .. op .. " b)", "(ParenExpr (BinaryExpr (NameExpr) (NameExpr)))")
+end
+
+for _, item in ipairs({
+    {"nil", "NilExpr"}, {"true", "TrueExpr"}, {"false", "FalseExpr"},
+    {"'a'", "StringExpr"}, {"[[a]]", "StringExpr"}, {"`hi`", "StringExpr"},
+    {"0x1a", "NumberExpr"}, {"0b100", "NumberExpr"}, {"1_025", "NumberExpr"},
+    {"a:b(1,2)", "MethodCallExpr"}, {"f'hi'", "CallExpr"}, {"a:b'hi'", "MethodCallExpr"},
+    {"f{1}", "CallExpr"}, {"a:b{1}", "MethodCallExpr"}, {"(f)(1).x[2]", "IndexExpr"},
+    {"`a{1}b`", "InterpStringExpr"}, {"`a{`b{1}`}`", "InterpStringExpr"},
+    {"if a then b elseif c then d else e", "IfExpr"},
+    {"x :: T", "TypeAssertionExpr"}, {"x :: M.T", "TypeAssertionExpr"},
+    {"not x", "UnaryExpr"}, {"#t", "UnaryExpr"}, {"-x", "UnaryExpr"},
+    {"{a = 1; [2] = 3, 4,}", "TableExpr"},
+    {"function<T, U...>(a: T, ...: U...): U... return ... end", "FunctionExpr"},
+}) do
+    local tree = exprOf(item[1])
+    assert(tree.kind == item[2], item[1])
+    count = count + 1
+end
+assert(count >= 80)
+print(count .. " expression structure cases passed")
