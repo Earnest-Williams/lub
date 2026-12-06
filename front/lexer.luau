@@ -127,6 +127,31 @@ local function scan(source, first)
     elseif char == "'" or char == '"' then
         kind = "string"
         limit, diagnostic = quoted(bytes, first)
+    elseif char == "`" then
+        -- Simple interpolated-string support (full nesting in later commit).
+        local cursor = first + 1
+        local hasHole = false
+        while cursor < #bytes do
+            local b = string.byte(bytes, cursor + 1)
+            if b == 96 then
+                cursor = cursor + 1
+                break
+            elseif b == 123 then
+                hasHole = true
+                cursor = cursor + 1
+            elseif b == 92 then
+                cursor = math.min(cursor + 2, #bytes)
+            else
+                cursor = cursor + 1
+            end
+        end
+        kind = hasHole and "interp_begin" or "interp_simple"
+        limit = cursor
+        -- Unterminated if we never saw a closing backtick after the opener
+        local closed = cursor > first + 1 and string.byte(bytes, cursor) == 96
+        if not closed then
+            diagnostic = "unterminated_interpolation"
+        end
     elseif char == "[" and longLevel(bytes, start) then
         kind = "long_string"
         limit, diagnostic = longString(bytes, first)

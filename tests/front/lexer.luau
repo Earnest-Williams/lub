@@ -48,6 +48,11 @@ end
 check("a..5", {{"identifier","a"}, {"symbol",".."}, {"number","5"}})
 check("x.y", {{"identifier","x"}, {"symbol","."}, {"identifier","y"}})
 check("1 ..2", {{"number","1"}, {"whitespace"," "}, {"symbol",".."}, {"number","2"}})
+-- Interpolated strings (simple cases)
+check("`hello`", {{"interp_simple","`hello`"}})
+check("`a{1}b`", {{"interp_begin","`a{1}b`"}})
+check("`unterminated", {{"interp_simple","`unterminated","unterminated_interpolation"}})
+
 -- Long strings, at any level, including unterminated ones.
 check("[[a]]", {{"long_string","[[a]]"}})
 check("[==[ ]] ]=] ]==]x", {{"long_string","[==[ ]] ]=] ]==]"}, {"identifier","x"}})
@@ -69,7 +74,7 @@ check("x+=1 y//=2 s..=t f:()->T? @native", {{"identifier","x"}, {"symbol","+="},
     {"whitespace"," "}, {"identifier","f"}, {"symbol",":"}, {"symbol","("}, {"symbol",")"},
     {"symbol","->"}, {"identifier","T"}, {"symbol","?"}, {"whitespace"," "}, {"symbol","@"},
     {"identifier","native"}})
-check("`", {{"unrecognized","`","unrecognized_byte"}})
+check("`", {{"interp_simple","`","unterminated_interpolation"}})
 check("", {})
 for byte = 0, 255 do
     check(string.char(byte))
