@@ -168,6 +168,70 @@ local function parse(source, options)
         return left
     end
 
+    local function parseStatement()
+        local tok = peek()
+        if not tok then return nil end
+        local t = text(source, tok)
+        if t == "local" then
+            -- Consume the local statement until end of line or next statement starter (simplified)
+            local children = {}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == ";" then break end
+                -- Stop before next statement keyword for this prototype
+                local nt = text(source, nextTok)
+                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" then
+                    i = i - 1  -- put it back
+                    children[#children] = nil
+                    break
+                end
+            end
+            return syntax.node("LocalStat", children)
+        elseif t == "return" then
+            local children = {wrap(advance())}
+            if peek() then
+                local expr = parseExpr(0)
+                children[#children + 1] = expr
+            end
+            return syntax.node("ReturnStat", children)
+        elseif t == "break" then
+            return syntax.node("BreakStat", {wrap(advance())})
+        elseif t == "continue" then
+            return syntax.node("ContinueStat", {wrap(advance())})
+        elseif t == "do" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "end" then break end
+            end
+            return syntax.node("DoStat", children)
+        else
+            -- Fall back to expression statement or raw
+            return nil
+        end
+    end
+
+    -- Try to parse as a sequence of statements; fall back to flat for anything we don't handle yet.
+    local statements = {}
+    local handled = true
+    while peek() and handled do
+        local stmt = parseStatement()
+        if stmt then
+            statements[#statements + 1] = stmt
+        else
+            handled = false
+        end
+    end
+
+    if #statements > 0 and (not peek() or peek().kind == "eof") then
+        local chunk = syntax.node("Chunk", statements)
+        return chunk, {}
+    end
+
+    -- Fallback: original flat behaviour so round-trip always holds.
+    i = 1
     local first = raw[1]
     local isReturn = first and text(source, first) == "return"
     if isReturn then advance() end
