@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 from compare import Ast, dump_batch
-from oracle import LUAU_ORACLE_NESTING_LIMIT, ROOT, lua51_valid, luau_valid
+from oracle import LUAU_ORACLE_NESTING_LIMIT, ROOT, lua51_valid, luau_mutation_valid
 
 BATCH = 16
 STATEMENT_KINDS = frozenset(
@@ -119,13 +119,13 @@ def damaged_statement(edit: Edit, before: list[Statement]) -> int | None:
     return None
 
 
-def accepted(edit: Edit) -> bool:
+def accepted(edit: Edit) -> tuple[bool, bool]:
     if edit.dialect == "lua51":
         flag = lua51_valid(edit.path)
         if flag is None:
             raise RuntimeError("luac5.1 is required for Lua 5.1 mutations")
-        return flag
-    return luau_valid(edit.path)
+        return flag, False
+    return luau_mutation_valid(edit.path)
 
 
 def parse_mutants(edits: list[Edit], runtime: str) -> list[Ast | None]:
@@ -210,7 +210,8 @@ def main() -> None:
                     )
                 )
                 for edit, got in zip(batch_edits, parsed, strict=True):
-                    want = oracle.get(edit.path)
+                    want, diagnostic_only = oracle.get(edit.path, (None, False))
+                    checked["diagnostic_only_rejections"] += int(diagnostic_only)
                     record: dict[str, object] = {"path": str(edit.path), "oracle": want}
                     if got is None:
                         issues.append({**record, "failure": "termination"})

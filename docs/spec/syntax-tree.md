@@ -88,7 +88,11 @@ bytes, reproducing the input exactly even after recovery.
 
 The pinned AST dumper writes syntax diagnostics to **stderr** and the
 recovered JSON tree to **stdout**, returning 1 for rejected input. A
-failed invocation is not a syntax verdict. Locations are zero-based
+failed invocation is not a tree verdict. For mutation acceptance only,
+the runner can count rejection if the pinned parser emits its complete
+100-error-limit report before the dumper crashes serializing the
+recovered tree; the run reports such cases separately. Other oracle
+failures remain failures. Locations are zero-based
 byte columns, with an exclusive end. The dumper's signed-byte escapes
 (for example JSON `\uffffffc3\uffffffa9` for UTF-8 `é`) are normalized
 before decoding into byte-valued Python strings. The literal text of an

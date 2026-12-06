@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+from tempfile import TemporaryDirectory
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from oracle import (
     LUAU_REVISION,
     LUAU_SOURCE,
     lua51_valid,
+    luau_mutation_valid,
     luau_tree,
     luau_valid,
     reference_files,
@@ -233,6 +235,20 @@ def test_lua51() -> None:
     print("Lua 5.1 oracle: 2/2 (ordinary call accepted, compound assignment refused)")
 
 
+def test_mutation_error_limit(binary: Path) -> None:
+    with TemporaryDirectory() as work:
+        path = Path(work) / "error-limit.luau"
+        path.write_bytes(b")\n" * 110)
+        assert luau_mutation_valid(path, binary) == (False, True)
+        try:
+            luau_tree(path, binary)
+        except RuntimeError as err:
+            assert "Reached error limit (100)" in str(err)
+        else:
+            raise AssertionError("an invalid AST dump must not become a tree verdict")
+    print("Pinned error-limit rejection verified without accepting a crashed AST dump")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--luau-source", type=Path, default=LUAU_SOURCE)
@@ -240,6 +256,7 @@ def main() -> None:
     args = parser.parse_args()
     test_reference_corpus(args.luau_source, args.luau_ast)
     test_node_mapping(args.luau_ast)
+    test_mutation_error_limit(args.luau_ast)
     test_lua51()
 
 

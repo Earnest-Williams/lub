@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -51,13 +52,18 @@ def _normalize_byte_escapes(raw: bytes) -> bytes:
         at = slash + 2
 
 
-def _run_luau(path: Path, binary: Path) -> subprocess.CompletedProcess[bytes]:
-    result = subprocess.run(
+def _invoke_luau(path: Path, binary: Path) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
         [str(binary.resolve()), str(path.resolve())],
         capture_output=True,
         check=False,
         timeout=30,
     )
+
+
+def _check_luau(
+    path: Path, result: subprocess.CompletedProcess[bytes]
+) -> subprocess.CompletedProcess[bytes]:
     diagnostics = result.stderr.startswith(PARSE_ERRORS)
     if result.stdout and (
         (result.returncode == 0 and not diagnostics)
@@ -86,7 +92,7 @@ def _normalize_empty_generic_slots(raw: bytes) -> bytes:
 
 
 def luau_tree(path: Path, luau_ast: Path = LUAU_AST) -> dict[str, object]:
-    result = _run_luau(path, luau_ast)
+    result = _check_luau(path, _invoke_luau(path, luau_ast))
     tree: object = json.loads(
         _normalize_empty_generic_slots(_normalize_byte_escapes(result.stdout))
     )
@@ -98,7 +104,19 @@ def luau_tree(path: Path, luau_ast: Path = LUAU_AST) -> dict[str, object]:
 
 
 def luau_valid(path: Path, luau_ast: Path = LUAU_AST) -> bool:
-    return _run_luau(path, luau_ast).returncode == 0
+    return _check_luau(path, _invoke_luau(path, luau_ast)).returncode == 0
+
+
+def luau_mutation_valid(path: Path, luau_ast: Path = LUAU_AST) -> tuple[bool, bool]:
+    result = _invoke_luau(path, luau_ast)
+    if (
+        result.returncode == -signal.SIGSEGV
+        and not result.stdout
+        and result.stderr.startswith(PARSE_ERRORS + b"\n")
+        and result.stderr.endswith(b" - Reached error limit (100)\n\n")
+    ):
+        return False, True
+    return _check_luau(path, result).returncode == 0, False
 
 
 def lua51_valid(path: Path) -> bool | None:
