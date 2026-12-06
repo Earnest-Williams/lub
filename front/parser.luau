@@ -80,6 +80,21 @@ local function parse(source, options)
                 elseif nt == "}" then depth = depth - 1 end
             end
             return syntax.node("TableExpr", children)
+        elseif t == "function" then
+            -- function expression: consume until matching end
+            local children = {wrap(tok)}
+            local depth = 1
+            while depth > 0 and peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                local nt = text(source, nextTok)
+                if nt == "function" or nt == "if" or nt == "while" or nt == "for" or nt == "do" then
+                    depth = depth + 1
+                elseif nt == "end" then
+                    depth = depth - 1
+                end
+            end
+            return syntax.node("FunctionExpr", children)
         else
             return syntax.node("ErrorExpr", {wrap(tok)})
         end
