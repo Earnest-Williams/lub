@@ -55,7 +55,10 @@ local function parse(source, options)
 
     local function parsePrimary()
         local tok = advance()
-        if not tok then return syntax.node("ErrorExpr", {}) end
+        if not tok or tok.kind == "eof" then
+            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = (tok and tok.first) or 0, limit = (tok and tok.limit) or 0}
+            return syntax.node("ErrorExpr", {})
+        end
         local t = text(source, tok)
         if t == "nil" then
             return syntax.node("NilExpr", {wrap(tok)})
@@ -175,6 +178,9 @@ local function parse(source, options)
             advance()
             local nextMin = info[2] == "left" and info[1] + 1 or info[1]
             local right = parseExpr(nextMin)
+            if not right or (right.kind == "ErrorExpr" and #right.children == 0) then
+                diagnostics[#diagnostics + 1] = {code = "expected_expression", first = tok.limit, limit = tok.limit}
+            end
             left = syntax.node("BinaryExpr", {left, wrap(tok), right})
         end
         return left

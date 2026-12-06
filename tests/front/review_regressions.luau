@@ -25,7 +25,16 @@ roundtrip("a:")
 -- Diagnostics are reported for missing tokens
 local source = Source.new("(")
 local tree, diags = parse(source, {})
-assert(#diags > 0 and diags[1].code == "expected_token", "expected diagnostic for missing )")
+local found = false
+for _, d in ipairs(diags) do
+    if d.code == "expected_token" then found = true end
+end
+assert(found, "expected expected_token diagnostic for missing )")
+
+-- Incomplete binary
+local source3 = Source.new("1 +")
+local tree3, diags3 = parse(source3, {})
+assert(#diags3 > 0, "expected diagnostic for incomplete binary")
 
 -- Unary vs power
 local function kind(node) return node.kind end
