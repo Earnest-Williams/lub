@@ -128,13 +128,17 @@ local function scan(source, first)
         kind = "string"
         limit, diagnostic = quoted(bytes, first)
     elseif char == "`" then
-        -- Simple interpolated-string support (full nesting in later commit).
+        -- Interpolated string. Raw newlines end it (as in Luau).
         local cursor = first + 1
         local hasHole = false
+        local closed = false
         while cursor < #bytes do
             local b = string.byte(bytes, cursor + 1)
-            if b == 96 then
+            if b == 10 or b == 13 then
+                break  -- raw newline ends the string
+            elseif b == 96 then
                 cursor = cursor + 1
+                closed = true
                 break
             elseif b == 123 then
                 hasHole = true
@@ -147,8 +151,6 @@ local function scan(source, first)
         end
         kind = hasHole and "interp_begin" or "interp_simple"
         limit = cursor
-        -- Unterminated if we never saw a closing backtick after the opener
-        local closed = cursor > first + 1 and string.byte(bytes, cursor) == 96
         if not closed then
             diagnostic = "unterminated_interpolation"
         end

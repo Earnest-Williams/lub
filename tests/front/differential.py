@@ -116,10 +116,14 @@ def tokens(s: bytes):
         elif b == 96:  # backtick interpolated string
             j = i + 1
             has_hole = False
+            closed = False
             while j < n:
                 c = s[j]
+                if c in (10, 13):
+                    break  # raw newline ends it
                 if c == 96:
                     j += 1
+                    closed = True
                     break
                 if c == 123:
                     has_hole = True
@@ -129,7 +133,6 @@ def tokens(s: bytes):
                 else:
                     j += 1
             kind = "interp_begin" if has_hole else "interp_simple"
-            closed = j > i + 1 and j <= n and s[j - 1] == 96
             diag = None if closed else "unterminated_interpolation"
             out.append((kind, i, j, diag))
         else:

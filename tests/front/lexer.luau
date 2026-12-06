@@ -52,6 +52,8 @@ check("1 ..2", {{"number","1"}, {"whitespace"," "}, {"symbol",".."}, {"number","
 check("`hello`", {{"interp_simple","`hello`"}})
 check("`a{1}b`", {{"interp_begin","`a{1}b`"}})
 check("`unterminated", {{"interp_simple","`unterminated","unterminated_interpolation"}})
+check("`ab\ncd`", {{"interp_simple","`ab","unterminated_interpolation"}, {"whitespace","\n"}, {"identifier","cd"}, {"interp_simple","`","unterminated_interpolation"}})
+
 
 -- Long strings, at any level, including unterminated ones.
 check("[[a]]", {{"long_string","[[a]]"}})
