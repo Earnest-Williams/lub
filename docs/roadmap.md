@@ -294,7 +294,12 @@ systems-errors and x86-64 ABI specifications. Full P1 is not a prerequisite.
   and S3 (static storage, bytes, views, strings and raw I/O), enough to
   write `lub1` in. The seed never implements structs,
   pointers, error unions or DWARF; `lub1` does, so the M1 struct and ABI
-  gate is passed by `lub1`, not the seed. A GNU assembler/linker
+  gate is passed by `lub1`, not the seed. `lub1` emits the executable
+  layout Eidolon admits from its first output, on Linux as well; the seed
+  does not, and stays as it is. The layout, the shared tests and the
+  steps both projects take are in the joint
+  [convergence plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/lub-convergence.md).
+  A GNU assembler/linker
   development build is not proof of the C/C++-free path.
 - The production systems compiler is written in systems-tier Lub. It
   lowers to machine code or assembly, never C. The bootstrap slice does
@@ -374,7 +379,10 @@ budget fails deterministically.
 is a native toolchain handoff, not a bytecode bootstrap.
 
 - Eidolon's native ABI, executable layout and system-call shims as a
-  platform layer. The back end does not change.
+  platform layer. The back end does not change. The
+  [convergence plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/lub-convergence.md)
+  states them exactly, names the Eidolon revision they are pinned to,
+  and orders this work (its steps J2 and J4 come before P2a).
 - A build recipe that produces a sealed artifact matching Eidolon's
   handoff, with a pinned compiler, declared inputs and a scoped build
   sandbox. An existing shell may launch the native compiler on a
