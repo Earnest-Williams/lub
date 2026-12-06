@@ -222,6 +222,8 @@ local function parse(source, options)
             return syntax.node("BreakStat", {wrap(advance())})
         elseif t == "continue" then
             return syntax.node("ContinueStat", {wrap(advance())})
+        elseif t == ";" then
+            return syntax.node("EmptyStat", {wrap(advance())})
         elseif t == "do" then
             local children = {wrap(advance())}
             local foundEnd = false
