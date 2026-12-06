@@ -20,10 +20,11 @@ Terra-style compile-time staging.
 Linux x86-64 comes first, then [Eidolon](https://github.com/Earnest-Williams/eidolon).
 The long-term goal is a Lub-only Eidolon build alongside the Clang build.
 
-The x86-64 seed exists and compiles the second level of the
-[bootstrap subset](docs/spec/bootstrap-subset.md): functions, calls,
-`i32`, `i64` and `bool`, and checked integer arithmetic, straight to a
-static ELF. See [bootstrap/README.md](bootstrap/README.md). The native
+The x86-64 seed exists and compiles S3, the last level of the
+[bootstrap subset](docs/spec/bootstrap-subset.md), straight to a static
+ELF: functions and calls, `i32`, `i64`, `bool`, `u8` and `usize`,
+checked and wrapping integer arithmetic, static arrays, bounds-checked
+byte views, string literals and raw system calls. See [bootstrap/README.md](bootstrap/README.md). The native
 fixed point and Lub VM are goals, not delivered milestones.
 See [docs/design.md](docs/design.md) and the
 [technical roadmap](docs/roadmap.md) for what each stage must prove.
