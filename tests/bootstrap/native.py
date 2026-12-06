@@ -1,9 +1,10 @@
 """Build the seed compiler and check what it emits on Linux x86-64.
 
 Checks that the model-based differential test cannot: reproducible builds,
-the ELF contract, the hand-checked reference outcomes of
-docs/spec/systems-types.md, trap reporting through a broken pipe, the
-compiler's I/O failures, and (with gdb) stack alignment at every call.
+the ELF contract (the static data segment included), the hand-checked
+reference outcomes of docs/spec/systems-types.md, trap reporting through a
+broken pipe, system calls on real pipes, the compiler's I/O failures, and
+(with gdb) stack alignment at every call.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "bootstrap/x86_64/lub0.s"
 PREFIX = "systems function main(): i32\n"
 MIN32 = "local min32: i32 = -i32(2147483647) - i32(1)\n"
-ENTRY = 0x400078
+ENTRY = 0x4000B0
+DATA = 0x10000000
 PROLOGUE = bytes.fromhex("554889e54881ec")
 
 
@@ -45,12 +47,18 @@ def check_elf(image: bytes) -> None:
         struct.unpack_from("<H", image, 56)[0],
         struct.unpack_from("<H", image, 60)[0],
     )
-    assert (phnum, shnum) == (1, 0)
+    assert (phnum, shnum) == (2, 0)
     p_type, flags, offset, vaddr, _, filesz, memsz = struct.unpack_from(
         "<IIQQQQQ", image, 64
     )
     assert (p_type, flags, offset, vaddr) == (1, 5, 0, 0x400000)
     assert filesz == memsz == len(image)
+    p_type, flags, offset, vaddr, _, filesz, memsz = struct.unpack_from(
+        "<IIQQQQQ", image, 120
+    )
+    assert (flags, offset, vaddr, filesz) == (6, 0, DATA, 0)
+    # The statics segment is loaded only when a program declares any.
+    assert (p_type == 1) == (memsz > 0) and p_type in (0, 1), (p_type, memsz)
 
 
 class Runner:
@@ -88,8 +96,8 @@ class Runner:
 
 
 # docs/spec/systems-types.md, "Reference outcomes": the rows the subset can
-# express, with the results written there by hand. `u8`, `i8` and `as` are
-# outside S2.
+# express, with the results written there by hand. `i8` and `as` are
+# outside S3.
 VALUES = [
     ("i32(2147483647) +% i32(1)", "i32", "-2147483648"),
     ("min32 % i32(-1)", "i32", "0"),
@@ -103,15 +111,16 @@ VALUES = [
     ("2147483647 + 1", "i64", "2147483648"),
 ]
 TRAPS = [
-    ("i32(2147483647) + i32(1)", "i32 overflow '+'", "+"),
-    ("-min32", "i32 overflow '-'", "-min32"),
-    ("min32 // i32(-1)", "i32 overflow '//'", "//"),
-    ("quot(min32, i32(-1))", "i32 overflow 'quot'", "quot"),
-    ("rem(min32, i32(-1))", "i32 overflow 'rem'", "rem"),
-    ("i32(1) // i32(0)", "zero divisor '//'", "//"),
-    ("i32(1) % i32(0)", "zero divisor '%'", "%"),
-    ("quot(i32(1), i32(0))", "zero divisor 'quot'", "quot"),
-    ("rem(i32(1), i32(0))", "zero divisor 'rem'", "rem"),
+    ("i32(2147483647) + i32(1)", "i32", "i32 overflow '+'", "+"),
+    ("-min32", "i32", "i32 overflow '-'", "-min32"),
+    ("min32 // i32(-1)", "i32", "i32 overflow '//'", "//"),
+    ("quot(min32, i32(-1))", "i32", "i32 overflow 'quot'", "quot"),
+    ("rem(min32, i32(-1))", "i32", "i32 overflow 'rem'", "rem"),
+    ("i32(1) // i32(0)", "i32", "zero divisor '//'", "//"),
+    ("i32(1) % i32(0)", "i32", "zero divisor '%'", "%"),
+    ("quot(i32(1), i32(0))", "i32", "zero divisor 'quot'", "quot"),
+    ("rem(i32(1), i32(0))", "i32", "zero divisor 'rem'", "rem"),
+    ("u8(-1)", "u8", "conversion range 'u8'", "u8(-1)"),
 ]
 
 
@@ -122,11 +131,11 @@ def reference_outcomes(r: Runner) -> None:
             + f"local v: {t} = {expr}\nif v == {expected} then return 0 end return 1",
             0,
         )
-    for expr, check, needle in TRAPS:
-        r.trap(f"local v: i32 = {expr}\nreturn 0", check, needle)
+    for expr, t, check, needle in TRAPS:
+        r.trap(f"local v: {t} = {expr}\nreturn 0", check, needle)
         # Behind a branch not taken, the same expression neither traps nor
         # rejects the build.
-        r.main(MIN32 + f"if false then local v: i32 = {expr} end return 5", 5)
+        r.main(MIN32 + f"if false then local v: {t} = {expr} end return 5", 5)
 
 
 def stack(r: Runner) -> None:
@@ -154,6 +163,63 @@ def stack(r: Runner) -> None:
         "systems function main(): i32 return i32(depth(40000) % 256) end\n",
         40000 % 256,
     )
+
+
+def data_segment(r: Runner) -> None:
+    """Statics live in a zero-filled read-write PT_LOAD at DATA, each
+    aligned to its element size; scalar initial values are stored before
+    main runs."""
+    image = r.run(
+        "systems static a: i32 = -7\n"
+        "systems static b: [3]i64 = {..zero}\n"
+        "systems static c: u8 = 200\n"
+        "systems function main(): i32 b[2] = 1 return a + i32(c) + i32(b[2]) end\n",
+        194,
+    )
+    p_type, flags, _, vaddr, _, filesz, memsz = struct.unpack_from(
+        "<IIQQQQQ", image, 120
+    )
+    assert (p_type, flags, vaddr, filesz, memsz) == (1, 6, DATA, 0, 33), memsz
+    image = r.main("return 0", 0)
+    assert struct.unpack_from("<I", image, 120)[0] == 0
+
+
+CAT = """systems static buf: [4096]u8 = {..zero}
+systems function main(): i32
+  while true do
+    local n = sys_read(0, buf:view())
+    if n < 0 then return 1 end
+    if n == 0 then break end
+    local done: i64 = 0
+    while done < n do
+      local w = sys_write(1, buf:sub(done, n))
+      if w <= 0 then return 2 end
+      done = done + w
+    end
+  end
+  return 0
+end
+"""
+
+
+def pipes(r: Runner) -> None:
+    """sys_read and sys_write on real pipes, where reads come back short;
+    a write to a closed pipe ends the program by SIGPIPE."""
+    r.build(CAT)
+    data = os.urandom(300_000)
+    result = subprocess.run(
+        [str(r.program)], input=data, capture_output=True, timeout=10
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, data, b"")
+    r.build(PREFIX + 'sys_write(2, "to stderr") return 4\nend\n')
+    result = subprocess.run([str(r.program)], capture_output=True, timeout=10)
+    assert (result.returncode, result.stdout, result.stderr) == (4, b"", b"to stderr")
+    r.build(PREFIX + 'sys_write(1, "x") return 0\nend\n')
+    reader, writer = os.pipe()
+    os.close(reader)
+    closed = subprocess.run([str(r.program)], stdout=writer, timeout=3)
+    os.close(writer)
+    assert closed.returncode == -13, closed.returncode
 
 
 def alignment(r: Runner) -> None:
@@ -253,6 +319,8 @@ systems function main(): i32 return i32(gcd(1071, 462)) end"""
         assert broken.returncode == 134, broken.returncode
 
         reference_outcomes(r)
+        data_segment(r)
+        pipes(r)
         stack(r)
         alignment(r)
 
@@ -286,8 +354,9 @@ systems function main(): i32 return i32(gcd(1071, 462)) end"""
             ), result.stderr
             assert where.endswith(b"\n") and where[:-1].isdigit(), result.stderr
         print(
-            "Native builds, ELF contract, reference outcomes, trap reports, "
-            "stack exhaustion, stack alignment and I/O failures passed."
+            "Native builds, ELF contract, data segment, reference outcomes, trap "
+            "reports, pipe I/O, stack exhaustion, stack alignment and I/O failures "
+            "passed."
         )
 
 

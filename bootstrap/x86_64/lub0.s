@@ -1,4 +1,4 @@
-# lub0: the Linux x86-64 bootstrap compiler for the S2 subset of Lub
+# lub0: the Linux x86-64 bootstrap compiler for the S3 subset of Lub
 # (docs/spec/bootstrap-subset.md). Reads one chunk on stdin and writes a
 # static ELF executable on stdout.
 #
@@ -6,22 +6,34 @@
 # end, r14 = next output byte, r15d = pushes outstanding in the generated
 # code (so calls can keep %rsp 16-byte aligned).
 #
-# Generated code is a stack machine: a value lives in rax (eax for i32 and
-# bool), a pending left operand is pushed, locals live in 8-byte slots
-# below rbp. Traps call a reporter in a fixed runtime prelude.
+# Generated code is a stack machine: a value lives in rax (eax for i32,
+# bool and u8, zero-extended for u8), a view in rax (pointer) and rdx
+# (length), a pending left operand is pushed, locals live in 8-byte slots
+# below rbp (two for a view), statics in a zero-filled data segment. Traps
+# call a reporter in a fixed runtime prelude.
 .intel_syntax noprefix
 .global _start
 
 .equ SOURCE_MAX, 1048575
 .equ FUNCTIONS_MAX, 4096
-.equ SLOTS_MAX, 128
+.equ BUILTINS, 3                # sys_read, sys_write, sys_exit
+.equ LOCALS_MAX, 128
+.equ SLOTS_MAX, 256             # a view takes two slots
+.equ STATICS_MAX, 4096
+.equ DATA, 0x10000000           # address of the static data segment
+.equ DATA_MAX, 0x40000000       # static storage limit in bytes
 .equ BLOCKS_MAX, 64
 .equ DEPTH_MAX, 128
 .equ T_I32, 1
 .equ T_I64, 2
 .equ T_BOOL, 3
+.equ T_U8, 4
+.equ T_USIZE, 5
+.equ T_VIEW, 6                  # []u8
+.equ T_CVIEW, 7                 # []const u8
+.equ T_ARRAY, 8                 # an array static named alone (only # takes it)
 .equ BASE, 0x400000
-.equ CODE, 0x78                 # image offset of the runtime prelude
+.equ CODE, 0xb0                 # image offset of the runtime prelude
 .equ K_CHECK, 1                 # operator kinds in the tables below
 .equ K_PLAIN, 2
 .equ K_HELPER, 3
@@ -36,6 +48,15 @@
 .equ F_ADDR, 16
 .equ F_CHAIN, 20
 .equ F_SIZE, 24
+# A static entry: name pointer, element type, whether it is an array, its
+# element count, its offset in the data segment and its initial value.
+.equ S_NAME, 0
+.equ S_TYPE, 8
+.equ S_ARRAY, 9
+.equ S_COUNT, 12
+.equ S_OFFSET, 16
+.equ S_INIT, 24
+.equ S_SIZE, 32
 
 .section .text
 _start:
@@ -70,6 +91,11 @@ compile:
     mov ecx, prelude_end - elf_header
     rep movsb
     mov r14, rdi
+    lea rsi, [rip + builtin_entries]
+    lea rdi, [rip + functions]
+    mov ecx, BUILTINS * F_SIZE
+    rep movsb
+    mov dword ptr [rip + function_count], BUILTINS
     call prepass
     # main must exist with the signature main(): i32.
     lea rdi, [rip + kw_main]
@@ -85,9 +111,20 @@ items:
     call skip
     cmp r12, r13
     jae link
+    push r12
+    lea rsi, [rip + kw_systems]
+    call expect
+    lea rsi, [rip + kw_static]
+    call accept
+    pop rax
+    je 1f
+    mov r12, rax
     call function
     jmp items
+1:  call static_decl
+    jmp items
 link:
+    call static_init
     lea rbx, [rip + functions]
     mov r10d, [rip + function_count]
 1:  test r10d, r10d
@@ -109,6 +146,11 @@ link:
     sub rdx, rsi
     mov [rsi + 96], rdx        # PT_LOAD file and memory sizes
     mov [rsi + 104], rdx
+    mov rax, [rip + data_size]
+    test rax, rax
+    jz write_output
+    mov dword ptr [rsi + 120], 1 # the data segment becomes PT_LOAD
+    mov [rsi + 160], rax
 write_output:
     mov eax, 1
     mov edi, 1
@@ -131,6 +173,8 @@ prepass:
     cmp r12, r13
     jae 4f
     mov al, [r12]
+    cmp al, '"'
+    je 5f
     call idchar
     jnc 3f
     mov rdi, r12
@@ -141,14 +185,21 @@ prepass:
     lea rsi, [rip + kw_systems]
     call equal_word
     jne 1b
-    lea rsi, [rip + kw_function]
+    lea rsi, [rip + kw_static]
+    call accept
+    jne 6f
+    call static_decl
+    jmp 1b
+6:  lea rsi, [rip + kw_function]
     call expect
     call name
     mov r8, r12
     call find_function
     jnz syntax                   # duplicate
+    call find_static
+    jnz syntax
     mov eax, [rip + function_count]
-    cmp eax, FUNCTIONS_MAX
+    cmp eax, FUNCTIONS_MAX + BUILTINS
     jae limit
     inc dword ptr [rip + function_count]
     imul eax, eax, F_SIZE
@@ -159,7 +210,218 @@ prepass:
     jmp 1b
 3:  inc r12
     jmp 1b
+5:  inc r12                      # skim a string literal
+7:  cmp r12, r13
+    jae 1b
+    mov al, [r12]
+    cmp al, '"'
+    je 3b
+    cmp al, 10
+    je 1b
+    cmp al, 13
+    je 1b
+    inc r12
+    cmp al, 92                   # backslash: skip the escaped byte too
+    jne 7b
+    cmp r12, r13
+    jae 1b
+    inc r12
+    jmp 7b
 4:  ret
+
+# "systems static" has been read. The prepass records the static and
+# allocates its storage; the main pass checks it again and emits nothing.
+static_decl:
+    call name
+    mov r8, r12
+    cmp byte ptr [rip + main_pass], 0
+    jne 1f
+    call find_function
+    jnz syntax
+    call find_static
+    jnz syntax
+    mov eax, [rip + static_count]
+    cmp eax, STATICS_MAX
+    jae limit
+    inc dword ptr [rip + static_count]
+    shl eax, 5
+    lea rbx, [rip + statics]
+    add rbx, rax
+    mov [rbx + S_NAME], rdi
+    jmp 2f
+1:  call find_static
+2:  push rbx
+    lea rsi, [rip + tok_colon]
+    call expect
+    lea rsi, [rip + tok_lbracket]
+    call accept
+    jne 5f
+    call skip                    # [N]T = {..zero}
+    xor eax, eax
+    mov rdi, r12
+3:  movzx ecx, byte ptr [r12]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja 4f
+    imul rax, rax, 10
+    add rax, rcx
+    cmp rax, 0x7fffffff
+    ja syntax
+    inc r12
+    jmp 3b
+4:  cmp r12, rdi
+    je syntax
+    test rax, rax
+    jz syntax
+    push rax
+    mov al, [r12]
+    call idchar
+    jc syntax
+    lea rsi, [rip + tok_rbracket]
+    call expect
+    call elem_type
+    pop rcx
+    mov rbx, [rsp]
+    mov [rbx + S_TYPE], al
+    mov byte ptr [rbx + S_ARRAY], 1
+    mov [rbx + S_COUNT], ecx
+    lea rsi, [rip + tok_equals]
+    call expect
+    lea rsi, [rip + tok_lbrace]
+    call expect
+    lea rsi, [rip + tok_dotdot]
+    call expect
+    lea rsi, [rip + kw_zero]
+    call expect
+    lea rsi, [rip + tok_rbrace]
+    call expect
+    jmp 8f
+5:  call elem_type               # scalar = literal
+    mov rbx, [rsp]
+    mov [rbx + S_TYPE], al
+    mov byte ptr [rbx + S_ARRAY], 0
+    mov dword ptr [rbx + S_COUNT], 1
+    push rax
+    lea rsi, [rip + tok_equals]
+    call expect
+    pop rax
+    cmp eax, T_BOOL
+    jne 6f
+    mov ebx, 1
+    lea rsi, [rip + kw_true]
+    call accept
+    je 7f
+    xor ebx, ebx
+    lea rsi, [rip + kw_false]
+    call expect
+    jmp 7f
+6:  push rax
+    call skip
+    pop rax
+    xor ecx, ecx
+    cmp byte ptr [r12], '-'
+    jne 9f
+    inc r12
+    push rax
+    call skip
+    pop rax
+    mov ecx, 1
+9:  movzx edx, byte ptr [r12]
+    sub edx, '0'
+    cmp edx, 9
+    ja syntax
+    call parse_literal
+7:  mov rax, [rsp]
+    mov [rax + S_INIT], rbx
+8:  pop rbx
+    cmp byte ptr [rip + main_pass], 0
+    jne 9f
+    movzx eax, byte ptr [rbx + S_TYPE]  # allocate: align, then size
+    lea rcx, [rip + elem_sizes]
+    movzx ecx, byte ptr [rcx + rax]
+    mov rax, [rip + data_size]
+    lea rdx, [rcx - 1]
+    add rax, rdx
+    not rdx
+    and rax, rdx
+    mov [rbx + S_OFFSET], eax
+    mov edx, [rbx + S_COUNT]
+    imul rdx, rcx
+    add rax, rdx
+    cmp rax, DATA_MAX
+    ja limit
+    mov [rip + data_size], rax
+9:  ret
+
+# i32, i64, bool or u8 for a static's element type, in eax.
+elem_type:
+    call type_name
+    cmp eax, T_U8
+    ja syntax
+    ret
+
+# Emit the routine that stores nonzero scalar initial values, and point
+# the prelude's first call at it.
+static_init:
+    mov rax, r14
+    lea rcx, [rip + image]
+    sub rax, rcx
+    sub eax, CODE + (call_init - prelude) + 5
+    mov [rip + image + CODE + (call_init - prelude) + 1], eax
+    lea rbx, [rip + statics]
+    mov r10d, [rip + static_count]
+1:  test r10d, r10d
+    jz 9f
+    cmp byte ptr [rbx + S_ARRAY], 0
+    jne 8f
+    mov rdx, [rbx + S_INIT]
+    test rdx, rdx
+    jz 8f
+    movzx eax, byte ptr [rbx + S_TYPE]
+    cmp eax, T_I64
+    je 3f
+    cmp eax, T_I32
+    je 2f
+    mov eax, 0x2504c6            # mov byte [abs32], imm8
+    call emit3
+    call static_disp
+    mov al, [rbx + S_INIT]
+    call emit1
+    jmp 8f
+2:  mov eax, 0x2504c7            # mov dword [abs32], imm32
+    call emit3
+    call static_disp
+    mov eax, [rbx + S_INIT]
+    call emit4
+    jmp 8f
+3:  movsxd rax, edx
+    cmp rax, rdx
+    jne 4f
+    mov eax, 0x2504c748          # mov qword [abs32], simm32
+    call emit4
+    call static_disp
+    mov eax, [rbx + S_INIT]
+    call emit4
+    jmp 8f
+4:  mov eax, 0xb848              # movabs rax, imm64; mov [abs32], rax
+    call emit2
+    mov rax, [rbx + S_INIT]
+    mov [r14], rax
+    add r14, 8
+    mov eax, 0x25048948
+    call emit4
+    call static_disp
+8:  add rbx, S_SIZE
+    dec r10d
+    jmp 1b
+9:  mov al, 0xc3
+    jmp emit1
+
+# The absolute address of the static in rbx, as a disp32.
+static_disp:
+    mov eax, [rbx + S_OFFSET]
+    add eax, DATA
+    jmp emit4
 
 # One function definition, starting at "systems".
 function:
@@ -178,6 +440,7 @@ function:
     mov [rbx + F_ADDR], eax
     xor eax, eax
     mov [rip + local_count], eax
+    mov [rip + slot_count], eax
     mov [rip + max_slots], eax
     mov [rip + block_depth], eax
     mov [rip + loop_depth], eax
@@ -223,6 +486,7 @@ signature:
     lea rsi, [rip + tok_lparen]
     call expect
     mov dword ptr [rip + sig_count], 0
+    mov dword ptr [rip + sig_words], 0
     lea rsi, [rip + tok_rparen]
     call accept
     je 5f
@@ -236,10 +500,18 @@ signature:
     call type_name
     pop r8
     pop rdi
+    mov ecx, 1                   # a view takes two registers
+    cmp eax, T_VIEW
+    jb 7f
+    inc ecx
+7:  add ecx, [rip + sig_words]
+    cmp ecx, 6
+    ja syntax
+    xchg ecx, [rip + sig_words]  # ecx = this parameter's first register
     mov rbx, [rsp]
-    mov ecx, [rip + sig_count]
     cmp byte ptr [rip + main_pass], 0
     jne 2f
+    mov ecx, [rip + sig_count]
     mov [rbx + rcx + F_PARAMS], al
     inc byte ptr [rbx + F_COUNT]
     jmp 3f
@@ -262,40 +534,70 @@ signature:
 6:  pop rbx
     ret
 
-# Bind parameter ecx (name rdi..r8, type eax) and spill its register.
+# Bind a parameter (name rdi..r8, type eax, first register ecx) and spill
+# its register or, for a view, its two registers.
 bind_param:
     push rax
     push rcx
     call find_function
     jnz syntax
+    call find_static
+    jnz syntax
     call find_local
     jnz syntax
+    mov eax, [rsp + 8]
+    call new_local               # edx = local index
+    lea rcx, [rip + local_slot]
+    mov edx, [rcx + rdx*4]       # edx = first slot
     pop rcx
     pop rax
+    push rax
+    call spill
+    pop rax
+    cmp eax, T_VIEW
+    jb 1f
+    inc ecx
+    inc edx
+    call spill
+1:  ret
+# mov [rbp + slot edx], register ecx. Preserves ecx and edx.
+spill:
     push rcx
-    call new_local               # edx = slot index
-    pop rcx
+    push rdx
     lea rsi, [rip + spills]
     lea rsi, [rsi + rcx*4]
     mov ecx, 3
     call emit
-    jmp emit_disp
+    mov edx, [rsp]
+    call emit_disp
+    pop rdx
+    pop rcx
+    ret
 
 # Add local rdi (type and flags in al); return its index in edx.
 new_local:
     mov edx, [rip + local_count]
-    cmp edx, SLOTS_MAX
+    cmp edx, LOCALS_MAX
     jae limit
     lea rcx, [rip + local_names]
     mov [rcx + rdx*8], rdi
     lea rcx, [rip + local_info]
     mov [rcx + rdx], al
-    inc dword ptr [rip + local_count]
-    mov ecx, [rip + local_count]
-    cmp ecx, [rip + max_slots]
-    jbe 1f
-    mov [rip + max_slots], ecx
-1:  ret
+    lea rcx, [rip + local_slot]
+    mov r9d, [rip + slot_count]
+    mov [rcx + rdx*4], r9d
+    inc r9d
+    mov cl, al
+    and cl, 15
+    cmp cl, T_VIEW
+    jb 1f
+    inc r9d
+1:  mov [rip + slot_count], r9d
+    cmp r9d, [rip + max_slots]
+    jbe 2f
+    mov [rip + max_slots], r9d
+2:  inc dword ptr [rip + local_count]
+    ret
 
 # Emit the rbp displacement of slot edx: -8 * (edx + 1).
 emit_disp:
@@ -331,26 +633,36 @@ statements:
     lea rsi, [rip + kw_while]
     call equal_word
     je st_while
+    call builtin_word
+    je 7f
     call reserved
     je syntax
-    mov r8, r12
+7:  mov r8, r12
     push rdi
     push r8
     lea rsi, [rip + tok_lparen]
     call accept
     pop r8
     pop rdi
-    jne st_assign
+    jne 6f
     call find_function           # call statement; any result is dropped
     jz syntax
     call compile_call
     jmp statements
+6:  push rdi
+    push r8
+    lea rsi, [rip + tok_lbracket]
+    call accept
+    pop r8
+    pop rdi
+    je st_element
+    jmp st_assign
 8:  mov eax, 3
 9:  ret
 
 st_assign:
     call find_local
-    jz syntax
+    jz 1f
     lea rcx, [rip + local_info]
     movzx eax, byte ptr [rcx + rdx]
     test al, 0x10                # parameters are immutable
@@ -365,15 +677,143 @@ st_assign:
     pop rdx
     call store_local
     jmp statements
+1:  call find_static             # a scalar static
+    jz syntax
+    cmp byte ptr [rbx + S_ARRAY], 0
+    jne syntax
+    push rbx
+    lea rsi, [rip + tok_equals]
+    call expect
+    mov rbx, [rsp]
+    movzx eax, byte ptr [rbx + S_TYPE]
+    call expr_check
+    pop rbx
+    lea rsi, [rip + static_stores]
+    call static_access
+    jmp statements
+
+# name[index] = value, after the "[": an array static or a []u8 local.
+# The index is checked before the value is evaluated.
+st_element:
+    lea rax, [r12 - 1]
+    push rax                     # offset of "["
+    call find_local
+    jz 2f
+    lea rcx, [rip + local_info]
+    movzx eax, byte ptr [rcx + rdx]
+    and eax, 15
+    cmp eax, T_VIEW
+    jne syntax
+    lea rcx, [rip + local_slot]
+    mov edx, [rcx + rdx*4]
+    push rdx                     # slot
+    call index_value
+    mov edx, [rsp]
+    mov rbx, [rsp + 8]
+    call view_bounds
+    call emit_push
+    lea rsi, [rip + tok_equals]
+    call expect
+    mov eax, T_U8
+    call expr_check
+    call pop_left
+    pop rdx
+    call view_pointer
+    mov eax, 0x020c88            # mov [rdx + rax], cl
+    call emit3
+    pop rax
+    jmp statements
+2:  call find_static
+    jz syntax
+    cmp byte ptr [rbx + S_ARRAY], 0
+    je syntax
+    push rbx
+    call index_value
+    mov rbx, [rsp]
+    mov rax, [rsp + 8]
+    call array_bounds
+    call emit_push
+    lea rsi, [rip + tok_equals]
+    call expect
+    mov rbx, [rsp]
+    movzx eax, byte ptr [rbx + S_TYPE]
+    call expr_check
+    call pop_left
+    pop rbx
+    lea rsi, [rip + element_stores]
+    call static_access
+    pop rax
+    jmp statements
+
+# An index expression and its "]", widened to 64 bits in rax.
+index_value:
+    xor eax, eax
+    call or_level
+    push rax
+    lea rsi, [rip + tok_rbracket]
+    call expect
+    pop rax
+# Widen the integer in rax (type eax) to 64 bits: sign-extend an i32.
+widen:
+    cmp eax, T_BOOL
+    je syntax
+    cmp eax, T_USIZE
+    ja syntax
+    cmp eax, T_I32
+    jne 1f
+    mov eax, 0xc06348            # movsxd rax, eax
+    jmp emit3
+1:  ret
+
+# Bounds check of rax against the length of the view in slot edx; the
+# offset of "[" (or "sub") is at [rbx].
+view_bounds:
+    push rdx
+    mov eax, 0x8d8b48            # mov rcx, [rbp + length]
+    call emit3
+    mov edx, [rsp]
+    inc edx
+    call emit_disp
+    pop rdx
+    mov eax, 17                  # check_index
+    jmp helper_call
+# The same for the array static rbx; the offset is the address in rax.
+array_bounds:
+    push rax
+    mov al, 0xb9                 # mov ecx, N
+    call emit1
+    mov eax, [rbx + S_COUNT]
+    call emit4
+    pop rbx
+    mov eax, 17
+    jmp helper_call
+# mov rdx, [rbp + slot edx]: the pointer of a view local.
+view_pointer:
+    push rdx
+    mov eax, 0x958b48
+    call emit3
+    pop rdx
+    jmp emit_disp
+# Emit the access in table rsi (by element type) to static rbx at
+# [DATA + offset], or element [DATA + offset + rax * size].
+static_access:
+    movzx eax, byte ptr [rbx + S_TYPE]
+    lea rsi, [rsi + rax*8 - 8]
+    movzx ecx, byte ptr [rsi]
+    inc rsi
+    call emit
+    jmp static_disp
 
 st_local:
     call name
     mov r8, r12
     call find_function
     jnz syntax
+    call find_static
+    jnz syntax
     call find_local
     jnz syntax
-    cmp dword ptr [rip + local_count], SLOTS_MAX
+    cmp dword ptr [rip + local_count], LOCALS_MAX
     jae limit
     push rdi
     xor eax, eax
@@ -387,6 +827,8 @@ st_local:
     call expect
     pop rax
     call expr_check
+    cmp eax, T_ARRAY
+    je syntax
     pop rdi
     push rax
     or al, 0x10
@@ -517,10 +959,10 @@ block:
     inc dword ptr [rip + block_depth]
     cmp dword ptr [rip + block_depth], BLOCKS_MAX
     ja limit
-    push qword ptr [rip + local_count]
+    push qword ptr [rip + local_count]   # with slot_count
     call statements
     pop rdx
-    mov [rip + local_count], edx
+    mov [rip + local_count], rdx
     dec dword ptr [rip + block_depth]
     ret
 
@@ -560,19 +1002,29 @@ terminator:
 # Returns its result type in eax.
 compile_call:
     push rbx
-    push 0
+    push 0                       # registers used
+    push 0                       # arguments
     lea rsi, [rip + tok_rparen]
     call accept
     je 2f
-1:  mov rbx, [rsp + 8]
+1:  mov rbx, [rsp + 16]
     mov ecx, [rsp]
     movzx edx, byte ptr [rbx + F_COUNT]
     cmp ecx, edx
     jae syntax
     movzx eax, byte ptr [rbx + rcx + F_PARAMS]
     call expr_check
+    push rax
     call emit_push
-    inc qword ptr [rsp]
+    pop rax
+    inc qword ptr [rsp + 8]
+    cmp eax, T_VIEW
+    jb 7f
+    mov al, 0x52                 # push rdx: a view's length
+    call emit1
+    inc r15d
+    inc qword ptr [rsp + 8]
+7:  inc qword ptr [rsp]
     lea rsi, [rip + tok_rparen]
     call accept
     je 2f
@@ -580,10 +1032,12 @@ compile_call:
     call expect
     jmp 1b
 2:  pop rcx
+    pop rax
     pop rbx
     movzx edx, byte ptr [rbx + F_COUNT]
     cmp ecx, edx
     jne syntax
+    mov ecx, eax
     sub r15d, ecx
 3:  test ecx, ecx                # pop arguments into rdi, rsi, ... in reverse
     jz 4f
@@ -621,7 +1075,12 @@ expr_check:
     test ecx, ecx
     jz 1f
     cmp eax, ecx
+    je 1f
+    cmp ecx, T_CVIEW             # []u8 is accepted as []const u8
     jne syntax
+    cmp eax, T_VIEW
+    jne syntax
+    mov eax, T_CVIEW
 1:  ret
 
 or_level:
@@ -679,11 +1138,19 @@ cmp_level:
     call match_op
     pop rdx
     jz 9f
+    cmp edx, T_USIZE             # views and arrays do not compare
+    ja syntax
     cmp edx, T_BOOL              # ordering needs integers, equality any type
     jne 3f
     cmp eax, 1
     jne syntax
-3:  push rcx
+3:  cmp edx, T_U8                # unsigned types use unsigned conditions
+    jb 5f
+    cmp ecx, 0x9c
+    jb 5f
+    lea rax, [rip + unsigned_cc]
+    movzx ecx, byte ptr [rax + rcx - 0x9c]
+5:  push rcx
     push rdx
     call emit_push
     mov eax, [rsp]
@@ -693,8 +1160,10 @@ cmp_level:
     jne syntax
     call pop_left
     cmp edx, T_I64
+    je 6f
+    cmp edx, T_USIZE
     jne 4f
-    mov al, 0x48
+6:  mov al, 0x48
     call emit1
 4:  mov eax, 0xc839             # cmp eax, ecx
     call emit2
@@ -748,8 +1217,8 @@ arith:
     mov rsi, [rsp + 16]
     call match_op
     jz 9f
-    cmp dword ptr [rsp], T_BOOL
-    je syntax
+    cmp dword ptr [rsp], T_I64   # arithmetic is on i32 and i64 only
+    ja syntax
     push rbx                     # stack: offset, type, next, table
     push rax                     # kind
     push rcx                     # code
@@ -765,8 +1234,10 @@ arith:
     cmp eax, edx
     jne syntax
     jmp 4f
-3:  cmp eax, T_BOOL
+3:  cmp eax, T_BOOL              # a shift count is any integer
     je syntax
+    cmp eax, T_USIZE
+    ja syntax
 4:  push rax                     # right operand's type
     call pop_left
     pop rax
@@ -867,14 +1338,16 @@ unary:
     mov cl, [r12]
     cmp cl, '-'
     je 3f
+    cmp cl, '#'
+    je 5f
     cmp cl, '~'
     jne 1f
     cmp byte ptr [r12 + 1], '='
     je 2f
     inc r12
     call unary
-    cmp eax, T_BOOL
-    je syntax
+    cmp eax, T_I64
+    ja syntax
     push rax
     mov edx, eax
     mov ecx, 9                   # not
@@ -906,8 +1379,8 @@ unary:
     cmp cl, 9
     jbe 4f
     call unary
-    cmp eax, T_BOOL
-    je syntax
+    cmp eax, T_I64
+    ja syntax
     pop rbx
     push rax
     mov edx, eax
@@ -922,6 +1395,26 @@ unary:
 4:  pop rcx
     mov ecx, 1
     call literal
+    jmp 9f
+5:  inc r12                      # #: the length of an array static or view
+    xor eax, eax
+    call unary
+    cmp eax, T_ARRAY
+    jne 6f
+    mov al, 0xb8                 # mov eax, N
+    call emit1
+    mov rbx, [rip + last_static]
+    mov eax, [rbx + S_COUNT]
+    call emit4
+    mov eax, T_USIZE
+    jmp 9f
+6:  cmp eax, T_VIEW
+    jb syntax
+    cmp eax, T_CVIEW
+    ja syntax
+    mov eax, 0xd08948            # mov rax, rdx
+    call emit3
+    mov eax, T_USIZE
 9:  dec dword ptr [rip + depth]
     ret
 
@@ -936,7 +1429,9 @@ primary:
     call expect
     pop rax
     ret
-1:  sub cl, '0'
+1:  cmp cl, '"'
+    je p_string
+    sub cl, '0'
     cmp cl, 9
     ja 2f
     xor ecx, ecx
@@ -950,10 +1445,20 @@ primary:
     lea rsi, [rip + kw_false]
     call equal_word
     je p_false
+    mov eax, T_I32
     lea rsi, [rip + kw_i32]
     call equal_word
     je p_conv
+    mov eax, T_I64
     lea rsi, [rip + kw_i64]
+    call equal_word
+    je p_conv
+    mov eax, T_U8
+    lea rsi, [rip + kw_u8]
+    call equal_word
+    je p_conv
+    mov eax, T_USIZE
+    lea rsi, [rip + kw_usize]
     call equal_word
     je p_conv
     lea rsi, [rip + kw_quot]
@@ -962,29 +1467,298 @@ primary:
     lea rsi, [rip + kw_rem]
     call equal_word
     je p_division
+    call builtin_word
+    je 4f
     call reserved
     je syntax
-    mov r8, r12
+4:  mov r8, r12
     push rdi
     push r8
     lea rsi, [rip + tok_lparen]
     call accept
+    je p_call
+    lea rsi, [rip + tok_lbracket]
+    call accept
+    je p_index
+    lea rsi, [rip + tok_colon]
+    call accept
+    je p_method
     pop r8
     pop rdi
-    jne 3f
+    pop rax
+    call find_local
+    jz 3f
+    lea rcx, [rip + local_info]
+    movzx eax, byte ptr [rcx + rdx]
+    and eax, 15
+    jmp load_local
+3:  call find_static
+    jz syntax
+    cmp byte ptr [rbx + S_ARRAY], 0
+    je 5f
+    mov [rip + last_static], rbx
+    mov eax, T_ARRAY
+    ret
+5:  push rbx
+    lea rsi, [rip + static_loads]
+    call static_access
+    pop rbx
+    movzx eax, byte ptr [rbx + S_TYPE]
+    ret
+
+p_call:
+    pop r8
+    pop rdi
     pop rax
     call find_function
     jz syntax
     cmp byte ptr [rbx + F_RESULT], 0
     je syntax
     jmp compile_call
-3:  pop rax
+
+# name[index], after the "[": an element of an array static or a view.
+p_index:
+    pop r8
+    pop rdi
+    pop rax
+    lea rax, [r12 - 1]
+    push rax                     # offset of "["
     call find_local
-    jz syntax
+    jz 2f
     lea rcx, [rip + local_info]
     movzx eax, byte ptr [rcx + rdx]
     and eax, 15
-    jmp load_local
+    cmp eax, T_VIEW
+    jb syntax
+    cmp eax, T_CVIEW
+    ja syntax
+    lea rcx, [rip + local_slot]
+    mov edx, [rcx + rdx*4]
+    push rdx
+    call index_value
+    mov edx, [rsp]
+    mov rbx, [rsp + 8]
+    call view_bounds
+    pop rdx
+    call view_pointer
+    mov eax, 0x0204b60f          # movzx eax, byte [rdx + rax]
+    call emit4
+    pop rax
+    mov eax, T_U8
+    ret
+2:  call find_static
+    jz syntax
+    cmp byte ptr [rbx + S_ARRAY], 0
+    je syntax
+    push rbx
+    call index_value
+    mov rbx, [rsp]
+    mov rax, [rsp + 8]
+    call array_bounds
+    mov rbx, [rsp]
+    lea rsi, [rip + element_loads]
+    call static_access
+    pop rbx
+    pop rax
+    movzx eax, byte ptr [rbx + S_TYPE]
+    ret
+
+# name:view() and name:sub(lo, hi), after the ":". The target is a [N]u8
+# static or (for sub) a view local; it is resolved before the method.
+p_method:
+    pop r8
+    pop rdi
+    pop rax
+    call find_local
+    jz 1f
+    lea rcx, [rip + local_info]
+    movzx eax, byte ptr [rcx + rdx]
+    and eax, 15
+    cmp eax, T_VIEW
+    jb syntax
+    cmp eax, T_CVIEW
+    ja syntax
+    lea rcx, [rip + local_slot]
+    mov edx, [rcx + rdx*4]
+    push rax                     # result type
+    push rdx                     # slot
+    push 0                       # no static
+    jmp 2f
+1:  call find_static
+    jz syntax
+    cmp byte ptr [rbx + S_ARRAY], 0
+    je syntax
+    cmp byte ptr [rbx + S_TYPE], T_U8
+    jne syntax
+    push T_VIEW
+    push 0
+    push rbx
+2:  call skip                    # stack: static or 0, slot, result type
+    mov rdi, r12
+    call identifier
+    push rdi                     # offset of the method name
+    lea rsi, [rip + kw_view]
+    call equal_word
+    je 5f
+    lea rsi, [rip + kw_sub]
+    call equal_word
+    jne syntax
+    lea rsi, [rip + tok_lparen]
+    call expect
+    xor eax, eax
+    call or_level
+    call widen
+    call emit_push
+    lea rsi, [rip + tok_comma]
+    call expect
+    xor eax, eax
+    call or_level
+    call widen
+    lea rsi, [rip + tok_rparen]
+    call expect
+    call pop_left                # rax = lo, rcx = hi
+    mov rbx, [rsp + 8]
+    test rbx, rbx
+    jz 3f
+    mov al, 0xba                 # mov edx, N
+    call emit1
+    mov eax, [rbx + S_COUNT]
+    call emit4
+    jmp 4f
+3:  mov eax, 0x958b48            # mov rdx, [rbp + length]
+    call emit3
+    mov edx, [rsp + 16]
+    inc edx
+    call emit_disp
+4:  mov rbx, [rsp]
+    mov eax, 18                  # check_sub
+    call helper_call
+    mov rax, 0xc22948ca8948      # mov rdx, rcx; sub rdx, rax
+    mov [r14], rax
+    add r14, 6
+    mov rbx, [rsp + 8]
+    test rbx, rbx
+    jz 6f
+    mov eax, 0x0548              # add rax, imm32
+    call emit2
+    mov eax, [rbx + S_OFFSET]
+    add eax, DATA
+    call emit4
+    jmp 7f
+6:  mov eax, 0x850348            # add rax, [rbp + pointer]
+    call emit3
+    mov edx, [rsp + 16]
+    call emit_disp
+7:  add rsp, 24
+    pop rax
+    ret
+5:  mov rbx, [rsp + 8]           # view(): [N]u8 statics only
+    test rbx, rbx
+    jz syntax
+    lea rsi, [rip + tok_lparen]
+    call expect
+    lea rsi, [rip + tok_rparen]
+    call expect
+    mov al, 0xb8                 # mov eax, DATA + offset
+    call emit1
+    mov eax, [rbx + S_OFFSET]
+    add eax, DATA
+    call emit4
+    mov al, 0xba                 # mov edx, N
+    call emit1
+    mov eax, [rbx + S_COUNT]
+    call emit4
+    add rsp, 24
+    pop rax
+    ret
+
+# A string literal: lea rax, [rip + 5]; jmp over the bytes; the bytes;
+# mov edx, length. Its type is []const u8.
+p_string:
+    mov rax, 0x00000005058d48    # lea rax, [rip + 5]
+    mov [r14], rax
+    add r14, 7
+    mov al, 0xe9
+    call emit1
+    push r14
+    add r14, 4
+    inc r12
+1:  cmp r12, r13
+    jae syntax
+    movzx eax, byte ptr [r12]
+    cmp al, '"'
+    je 9f
+    cmp al, 10
+    je syntax
+    cmp al, 13
+    je syntax
+    inc r12
+    cmp al, 92
+    jne 2f
+    movzx eax, byte ptr [r12]    # escape
+    inc r12
+    lea rsi, [rip + escapes]
+3:  mov cl, [rsi]
+    test cl, cl
+    jz 4f
+    cmp al, cl
+    je 5f
+    add rsi, 2
+    jmp 3b
+5:  mov al, [rsi + 1]
+    jmp 2f
+4:  cmp al, 'x'
+    jne 6f
+    call hex_digit
+    mov ecx, eax
+    shl ecx, 4
+    call hex_digit
+    or eax, ecx
+    jmp 2f
+6:  sub eax, '0'                 # \ddd: one to three decimal digits
+    cmp eax, 9
+    ja syntax
+    mov ecx, 2
+7:  movzx edx, byte ptr [r12]
+    sub edx, '0'
+    cmp edx, 9
+    ja 8f
+    imul eax, eax, 10
+    add eax, edx
+    inc r12
+    dec ecx
+    jnz 7b
+8:  cmp eax, 255
+    ja syntax
+2:  call emit1
+    jmp 1b
+9:  inc r12
+    pop rax
+    mov rcx, r14
+    sub rcx, rax
+    sub ecx, 4
+    mov [rax], ecx
+    push rcx
+    mov al, 0xba                 # mov edx, length
+    call emit1
+    pop rax
+    call emit4
+    mov eax, T_CVIEW
+    ret
+# One hexadecimal digit at r12, consumed; its value in eax.
+hex_digit:
+    movzx eax, byte ptr [r12]
+    sub eax, '0'
+    cmp eax, 9
+    jbe 1f
+    movzx eax, byte ptr [r12]
+    or eax, 32
+    sub eax, 'a'
+    cmp eax, 5
+    ja syntax
+    add eax, 10
+1:  inc r12
+    ret
 
 p_true:
     pop rax
@@ -1001,34 +1775,43 @@ p_false:
     mov eax, T_BOOL
     ret
 
-# i32(x) and i64(x): rdi is the name; its second byte tells them apart.
+# i32(x), i64(x), u8(x), usize(x): eax is the target type, rdi the name.
+# conversions[target][source] says whether to sign-extend an i32 first and
+# which range check to call.
 p_conv:
-    pop rax
+    pop rcx
     push rdi
+    push rax
     lea rsi, [rip + tok_lparen]
     call expect
     xor eax, eax
     call or_level
     cmp eax, T_BOOL
     je syntax
+    cmp eax, T_USIZE
+    ja syntax
     push rax
     lea rsi, [rip + tok_rparen]
     call expect
-    pop rax
-    pop rbx
-    cmp byte ptr [rbx + 1], '6'
-    je 1f
-    cmp eax, T_I64               # to i32
-    jne 2f
-    mov eax, 12
-    call helper_call
-2:  mov eax, T_I32
-    ret
-1:  cmp eax, T_I32               # to i64
-    jne 3f
+    pop rax                      # source
+    pop rdx                      # target
+    pop rbx                      # name, for the trap offset
+    push rdx
+    lea ecx, [rdx + rdx*4 - 6]
+    add ecx, eax
+    lea rsi, [rip + conversions]
+    movzx ecx, byte ptr [rsi + rcx]
+    test cl, 0x80
+    jz 1f
+    push rcx
     mov eax, 0xc06348            # movsxd rax, eax
     call emit3
-3:  mov eax, T_I64
+    pop rcx
+1:  and ecx, 0x7f
+    jz 2f
+    lea eax, [rcx - 1]
+    call helper_call
+2:  pop rax
     ret
 
 # quot(a, b) and rem(a, b): rdi is the name.
@@ -1040,8 +1823,8 @@ p_division:
     call expect
     pop rax
     call or_level
-    cmp eax, T_BOOL
-    je syntax
+    cmp eax, T_I64
+    ja syntax
     push rax
     call emit_push
     lea rsi, [rip + tok_comma]
@@ -1066,7 +1849,37 @@ p_division:
     ret
 
 # Integer literal at r12; ecx = 1 if a '-' preceded it; eax = expected.
+# Emits it and returns its type in eax.
 literal:
+    call parse_literal
+    push rax
+    cmp eax, T_I32
+    je 1f
+    cmp eax, T_U8
+    jne 2f
+1:  mov al, 0xb8                 # mov eax, imm32
+    call emit1
+    mov eax, ebx
+    call emit4
+    pop rax
+    ret
+2:  movsxd rax, ebx
+    cmp rax, rbx
+    jne 3f
+    mov eax, 0xc0c748            # mov rax, simm32
+    call emit3
+    mov eax, ebx
+    call emit4
+    pop rax
+    ret
+3:  mov eax, 0xb848              # movabs rax, imm64
+    call emit2
+    mov [r14], rbx
+    add r14, 8
+    pop rax
+    ret
+# The same without emitting: value in rbx, type in eax.
+parse_literal:
     push rax
     push rcx
     xor ebx, ebx
@@ -1121,57 +1934,66 @@ literal:
     test eax, eax
     jnz 7f
     mov eax, T_I64
-7:  cmp eax, T_BOOL
-    je syntax
-    mov rdx, 0x7fffffffffffffff
-    cmp eax, T_I32
-    jne 8f
-    mov edx, 0x7fffffff
-8:  add rdx, rcx
-    cmp rbx, rdx
+7:  cmp eax, T_I32
+    je 10f
+    cmp eax, T_I64
+    je 11f
+    cmp eax, T_U8
+    je 12f
+    cmp eax, T_USIZE
+    jne syntax
+    mov rdx, -1                  # unsigned: only -0 may be negative
+    jmp 13f
+12: mov edx, 255
+13: test ecx, ecx
+    jz 8f
+    xor edx, edx
+    jmp 8f
+10: mov edx, 0x7fffffff
+    add rdx, rcx
+    jmp 8f
+11: mov rdx, 0x7fffffffffffffff
+    add rdx, rcx
+8:  cmp rbx, rdx
     ja syntax
     test ecx, ecx
     jz 9f
     neg rbx
-9:  push rax
-    cmp eax, T_I32
-    jne 10f
-    mov al, 0xb8                 # mov eax, imm32
-    call emit1
-    mov eax, ebx
-    call emit4
-    pop rax
-    ret
-10: movsxd rax, ebx
-    cmp rax, rbx
-    jne 11f
-    mov eax, 0xc0c748            # mov rax, simm32
-    call emit3
-    mov eax, ebx
-    call emit4
-    pop rax
-    ret
-11: mov eax, 0xb848              # movabs rax, imm64
-    call emit2
-    mov [r14], rbx
-    add r14, 8
-    pop rax
-    ret
+9:  ret
 
-# Load (or store) local edx of type eax; loads return the type in eax.
+# Load (or store) local edx of type eax; loads return the type in eax. A
+# view is its pointer (rax) in its first slot and its length (rdx) next.
 load_local:
     lea rsi, [rip + loads]
     jmp 1f
 store_local:
     lea rsi, [rip + stores]
 1:  push rax
+    lea rcx, [rip + local_slot]
+    mov edx, [rcx + rdx*4]
+    cmp eax, T_VIEW
+    jae 2f
     lea rsi, [rsi + rax*4 - 4]
+    call 3f
+    pop rax
+    ret
+2:  push rsi
+    push rdx
+    add rsi, 20                  # entry 6: the pointer
+    call 3f
+    pop rdx
+    pop rsi
+    inc edx
+    add rsi, 24                  # entry 7: the length
+    call 3f
+    pop rax
+    ret
+3:  push rdx
     movzx ecx, byte ptr [rsi]
     inc rsi
     call emit
-    call emit_disp
-    pop rax
-    ret
+    pop rdx
+    jmp emit_disp
 
 emit_push:
     mov al, 0x50                 # push rax
@@ -1298,8 +2120,31 @@ reserved:
 
 type_name:
     call skip
-    mov rdi, r12
+    cmp byte ptr [r12], '['
+    jne 2f
+    inc r12                      # []u8 or []const u8
+    lea rsi, [rip + tok_rbracket]
+    call expect
+    lea rsi, [rip + kw_const]
+    call accept
+    mov eax, T_CVIEW
+    je 3f
+    mov eax, T_VIEW
+3:  push rax
+    lea rsi, [rip + kw_u8]
+    call expect
+    pop rax
+    ret
+2:  mov rdi, r12
     call identifier
+    mov eax, T_U8
+    lea rsi, [rip + kw_u8]
+    call equal_word
+    je 1f
+    mov eax, T_USIZE
+    lea rsi, [rip + kw_usize]
+    call equal_word
+    je 1f
     mov eax, T_I32
     lea rsi, [rip + kw_i32]
     call equal_word
@@ -1399,6 +2244,33 @@ find_function:
     jmp 1b
 2:  test rbx, rbx
 3:  ret
+
+# Static named rdi..r8: rbx = its entry with ZF clear, or ZF set.
+find_static:
+    lea rbx, [rip + statics]
+    mov r9d, [rip + static_count]
+1:  test r9d, r9d
+    jz 3f
+    mov rdx, [rbx + S_NAME]
+    call same_name
+    je 2f
+    add rbx, S_SIZE
+    dec r9d
+    jmp 1b
+2:  test rbx, rbx
+3:  ret
+
+# ZF set if rdi..r12 names a built-in function.
+builtin_word:
+    lea rsi, [rip + kw_sys_read]
+    call equal_word
+    je 1f
+    lea rsi, [rip + kw_sys_write]
+    call equal_word
+    je 1f
+    lea rsi, [rip + kw_sys_exit]
+    call equal_word
+1:  ret
 
 # Local named rdi..r8: edx = its index with ZF clear, or ZF set.
 find_local:
@@ -1558,6 +2430,21 @@ kw_i64: .asciz "i64"
 kw_bool: .asciz "bool"
 kw_quot: .asciz "quot"
 kw_rem: .asciz "rem"
+kw_u8: .asciz "u8"
+kw_usize: .asciz "usize"
+kw_const: .asciz "const"
+kw_static: .asciz "static"
+kw_zero: .asciz "zero"
+kw_view: .asciz "view"
+kw_sub: .asciz "sub"
+kw_sys_read: .asciz "sys_read"
+kw_sys_write: .asciz "sys_write"
+kw_sys_exit: .asciz "sys_exit"
+tok_lbracket: .asciz "["
+tok_rbracket: .asciz "]"
+tok_lbrace: .asciz "{"
+tok_rbrace: .asciz "}"
+tok_dotdot: .asciz ".."
 tok_lparen: .asciz "("
 tok_rparen: .asciz ")"
 tok_comma: .asciz ","
@@ -1595,10 +2482,51 @@ op_codes:
 .byte 2,0x01,0xc8,0, 2,0x29,0xc8,0, 3,0x0f,0xaf,0xc1  # wrapping forms
 .byte 2,0x21,0xc8,0, 2,0x09,0xc8,0, 2,0x31,0xc8,0     # and, or, xor
 .byte 2,0xf7,0xd0,0, 2,0xf7,0xd8,0                    # not, neg
-loads:                           # [rbp + disp32] by type
-.byte 2,0x8b,0x85,0, 3,0x48,0x8b,0x85, 3,0x0f,0xb6,0x85
+loads:                           # [rbp + disp32]: i32 i64 bool u8 usize ptr len
+.byte 2,0x8b,0x85,0, 3,0x48,0x8b,0x85, 3,0x0f,0xb6,0x85, 3,0x0f,0xb6,0x85
+.byte 3,0x48,0x8b,0x85, 3,0x48,0x8b,0x85, 3,0x48,0x8b,0x95
 stores:
-.byte 2,0x89,0x85,0, 3,0x48,0x89,0x85, 2,0x88,0x85,0
+.byte 2,0x89,0x85,0, 3,0x48,0x89,0x85, 2,0x88,0x85,0, 2,0x88,0x85,0
+.byte 3,0x48,0x89,0x85, 3,0x48,0x89,0x85, 3,0x48,0x89,0x95
+# Static accesses by element type (i32 i64 bool u8): length, then bytes
+# that a disp32 completes. Scalars use [abs32]; elements [rax*size + abs32]
+# and store from rcx.
+static_loads:
+.byte 3,0x8b,0x04,0x25,0,0,0,0, 4,0x48,0x8b,0x04,0x25,0,0,0
+.byte 4,0x0f,0xb6,0x04,0x25,0,0,0, 4,0x0f,0xb6,0x04,0x25,0,0,0
+static_stores:
+.byte 3,0x89,0x04,0x25,0,0,0,0, 4,0x48,0x89,0x04,0x25,0,0,0
+.byte 3,0x88,0x04,0x25,0,0,0,0, 3,0x88,0x04,0x25,0,0,0,0
+element_loads:
+.byte 3,0x8b,0x04,0x85,0,0,0,0, 4,0x48,0x8b,0x04,0xc5,0,0,0
+.byte 4,0x0f,0xb6,0x04,0x05,0,0,0, 4,0x0f,0xb6,0x04,0x05,0,0,0
+element_stores:
+.byte 3,0x89,0x0c,0x85,0,0,0,0, 4,0x48,0x89,0x0c,0xc5,0,0,0
+.byte 3,0x88,0x0c,0x05,0,0,0,0, 3,0x88,0x0c,0x05,0,0,0,0
+elem_sizes: .byte 0, 4, 8, 1, 1
+# setl setge setle setg become setb setae setbe seta for u8 and usize.
+unsigned_cc: .byte 0x92, 0x93, 0x96, 0x97
+# Conversions by target (i32 i64 bool u8 usize) and source: bit 7 sign-
+# extends an i32 first; the rest is 1 + a helper index, or 0.
+conversions:
+.byte 0,    13,    0, 0,  14    # to i32: from i32 i64 - u8 usize
+.byte 0x80,  0,    0, 0,  15    # to i64
+.byte 0,     0,    0, 0,   0
+.byte 0x90, 16,    0, 0,  16    # to u8
+.byte 0x91, 17,    0, 0,   0    # to usize
+# String escapes other than \x and \ddd.
+escapes: .byte 'n',10, 'r',13, 't',9, 92,92, '"','"', 39,39, 0
+.balign 8
+builtin_entries:                 # function entries, as F_* lays them out
+.quad kw_sys_read
+.byte T_I64, 2, T_I32, T_VIEW, 0, 0, 0, 0
+.long CODE + (sys_read_stub - prelude), 0
+.quad kw_sys_write
+.byte T_I64, 2, T_I32, T_CVIEW, 0, 0, 0, 0
+.long CODE + (sys_write_stub - prelude), 0
+.quad kw_sys_exit
+.byte 0, 1, T_I32, 0, 0, 0, 0, 0
+.long CODE + (sys_exit_stub - prelude), 0
 spills:                          # mov [rbp + disp32], rdi .. r9
 .byte 0x48,0x89,0xbd,0, 0x48,0x89,0xb5,0, 0x48,0x89,0x95,0
 .byte 0x48,0x89,0x8d,0, 0x4c,0x89,0x85,0, 0x4c,0x89,0x8d,0
@@ -1617,7 +2545,10 @@ helpers:
 .long CODE + (rem32 - prelude), CODE + (rem64 - prelude)
 .long CODE + (shl32 - prelude), CODE + (shl64 - prelude)
 .long CODE + (sar32 - prelude), CODE + (sar64 - prelude)
-.long CODE + (to_i32 - prelude)
+.long CODE + (to_i32 - prelude), CODE + (to_i32u - prelude)
+.long CODE + (to_i64u - prelude), CODE + (to_u8 - prelude)
+.long CODE + (to_usize - prelude), CODE + (check_index - prelude)
+.long CODE + (check_sub - prelude)
 bad: .ascii "lub0: invalid or unsupported source"
 bad_end:
 full: .ascii "lub0: bootstrap limit exceeded"
@@ -1634,9 +2565,11 @@ elf_header:
 .long 1
 .quad BASE + CODE,64,0
 .long 0
-.short 64,56,1,0,0,0
-.long 1,5
+.short 64,56,2,0,0,0
+.long 1,5                        # code: read and execute
 .quad 0,BASE,BASE,0,0,4096
+.long 0,6                        # statics: PT_LOAD when any, read and write
+.quad 0,DATA,DATA,0,0,4096
 prelude:
     # r15 = the lowest %rsp a function may start with: half of
     # min(RLIMIT_STACK, 8 MiB) below the entry stack. Functions check it
@@ -1657,6 +2590,9 @@ prelude:
     shr rax, 1
     mov r15, rsp
     sub r15, rax
+call_init:
+    .byte 0xe8                   # call the static initialiser (patched)
+    .long 0
 call_main:
     .byte 0xe8                   # call main (patched)
     .long 0
@@ -1857,9 +2793,55 @@ to_i32:
     movsxd rcx, eax
     cmp rcx, rax
     je 1f
+t_conv32:
     lea rsi, [rip + m_conv32]
     jmp report
 1:  ret
+to_i32u:                         # from usize
+    cmp rax, 0x7fffffff
+    ja t_conv32
+    ret
+to_i64u:
+    test rax, rax
+    js t_conv64
+    ret
+to_u8:                           # from a sign-extended or unsigned value
+    cmp rax, 255
+    ja t_convu8
+    ret
+to_usize:
+    test rax, rax
+    js t_convusize
+    ret
+check_index:                     # index rax, length rcx
+    cmp rax, rcx
+    jae t_index
+    ret
+check_sub:                       # lo rax, hi rcx, length rdx
+    cmp rcx, rdx
+    ja t_index
+    cmp rax, rcx
+    ja t_index
+    ret
+sys_read_stub:
+    xor eax, eax
+    syscall
+    ret
+sys_write_stub:
+    mov eax, 1
+    syscall
+    ret
+sys_exit_stub:
+    mov eax, 231
+    syscall
+t_conv64: lea rsi, [rip + m_conv64]
+    jmp report
+t_convu8: lea rsi, [rip + m_convu8]
+    jmp report
+t_convusize: lea rsi, [rip + m_convusize]
+    jmp report
+t_index: lea rsi, [rip + m_index]
+    jmp report
 z_fdiv: lea rsi, [rip + m_zfdiv]
     jmp report
 z_fmod: lea rsi, [rip + m_zfmod]
@@ -1909,6 +2891,10 @@ message m_shl, "shift count '<<'"
 message m_sar, "shift count '>>'"
 message m_conv32, "conversion range 'i32'"
 message m_stack, "stack exhausted"
+message m_conv64, "conversion range 'i64'"
+message m_convu8, "conversion range 'u8'"
+message m_convusize, "conversion range 'usize'"
+message m_index, "index out of bounds"
 trap_prefix: .ascii "lub0: "
 trap_at: .ascii " at byte "
 .balign 8
@@ -1920,9 +2906,10 @@ prelude_end:
 source: .skip SOURCE_MAX + 1
 source_end: .skip 15             # zero sentinel after the input
 .balign 8
-functions: .skip FUNCTIONS_MAX * F_SIZE
+functions: .skip (FUNCTIONS_MAX + BUILTINS) * F_SIZE
 function_count: .skip 4
 local_count: .skip 4
+slot_count: .skip 4              # restored with local_count as one qword
 max_slots: .skip 4
 block_depth: .skip 4
 loop_depth: .skip 4
@@ -1930,13 +2917,20 @@ depth: .skip 4
 break_chain: .skip 4
 last_return: .skip 4
 sig_count: .skip 4
+sig_words: .skip 4
 main_pass: .skip 4
+static_count: .skip 4
 .balign 8
 current: .skip 8
 frame_site: .skip 8
 function_start: .skip 8
-local_names: .skip SLOTS_MAX * 8
-local_info: .skip SLOTS_MAX
+data_size: .skip 8
+last_static: .skip 8
+local_names: .skip LOCALS_MAX * 8
+local_slot: .skip LOCALS_MAX * 4
+local_info: .skip LOCALS_MAX
+.balign 8
+statics: .skip STATICS_MAX * S_SIZE
 diagnostic: .skip 128
 .balign 16
 image:

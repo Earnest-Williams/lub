@@ -279,10 +279,10 @@ systems-errors and x86-64 ABI specifications. Full P1 is not a prerequisite.
 
 - The original assembly seed accepts the
   [bootstrap subset](spec/bootstrap-subset.md) and emits executable x86-64
-  ELF directly. It grows in levels: S1 (one `i32` function) and S2
-  (functions, calls, `i64`, `bool`, the integer operators) are
-  implemented; S3 adds static storage, bytes, views, strings and raw I/O,
-  enough to write `lub1` in. The seed never implements structs,
+  ELF directly. It grows in levels, all implemented: S1 (one `i32`
+  function), S2 (functions, calls, `i64`, `bool`, the integer operators)
+  and S3 (static storage, bytes, views, strings and raw I/O), enough to
+  write `lub1` in. The seed never implements structs,
   pointers, error unions or DWARF; `lub1` does, so the M1 struct and ABI
   gate is passed by `lub1`, not the seed. A GNU assembler/linker
   development build is not proof of the C/C++-free path.
