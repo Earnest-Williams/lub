@@ -15,10 +15,11 @@ local function kindOf(node)
 end
 
 local function check(bytes, expectedKind)
-    local source = Source.new(bytes)
+    local source = Source.new("return " .. bytes)
     local tree = parse(source, {})
-    -- The expression is the last non-eof child for these cases
-    local expr = tree.children[#tree.children - 1] or tree.children[1]
+    -- return <expr> so the expression is the child of ReturnStat
+    local ret = tree.children[1]
+    local expr = ret and ret.children and ret.children[2] or tree.children[1]
     assert(kindOf(expr) == expectedKind, "expected " .. expectedKind .. " got " .. kindOf(expr) .. " for " .. bytes)
 end
 

@@ -102,10 +102,26 @@ local function check(tree, source)
     return violations
 end
 
+local function compact(node)
+    if not node then return "?" end
+    if node.tag == "token" then
+        return node.kind or "?"
+    end
+    if node.tag ~= "node" then return "?" end
+    local parts = {node.kind}
+    for _, child in ipairs(node.children or {}) do
+        if child.tag == "node" then
+            parts[#parts + 1] = compact(child)
+        end
+    end
+    return "(" .. table.concat(parts, " ") .. ")"
+end
+
 return {
     token = token,
     missing = missing,
     node = node,
     print = print,
     check = check,
+    compact = compact,
 }
