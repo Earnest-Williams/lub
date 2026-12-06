@@ -5,21 +5,41 @@ on:
   push:
     branches: [main, front/p1-parser]
 
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: Front-end (${{ matrix.interpreter }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        interpreter: [luau, lua5.4]
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Lua
-        run: sudo apt-get update && sudo apt-get install -y lua5.4 lua5.1
-      - name: Run unit tests under lua5.4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: luau-lang/luau
+          ref: 77642988c2a949b16568bb83ded1adc76906cc06
+          path: .seed/luau
+          persist-credentials: false
+      - name: Install Lua interpreters and Python checkers
         run: |
-          lua5.4 tests/front/source.luau
-          lua5.4 tests/front/trivia.luau
-          lua5.4 tests/front/lexer.luau
-          lua5.4 tests/front/roundtrip_more.luau
-          lua5.4 tests/front/expressions_basic.luau
-          lua5.4 tests/front/statements_basic.luau
-          lua5.4 tests/front/review_regressions.luau
-      - name: Note
-        run: echo "Full Luau oracle tests require the pinned build; this workflow runs the portable tests."
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 lua5.1 mypy black
+          command -v luac5.1 >/dev/null || {
+            echo "::error::luac5.1 is required for the Lua 5.1 syntax oracle"
+            exit 1
+          }
+      - name: Build the pinned Luau CLI and AST oracle
+        run: |
+          cmake -S .seed/luau -B .seed/build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+          cmake --build .seed/build --target Luau.Repl.CLI Luau.Ast.CLI --parallel 4
+      - name: Run the P1 parser gate
+        run: bash tests/front/milestone.sh ci "$INTERPRETER"
+        env:
+          INTERPRETER: ${{ matrix.interpreter }}

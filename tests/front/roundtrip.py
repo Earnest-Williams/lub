@@ -23,9 +23,9 @@ def check_batch(interpreter: str, paths: list[Path]) -> int:
     lines = [
         "local check",
         'if _VERSION == "Luau" then',
-        '    check = require("./roundtrip_check")',
+        '    check = require("./roundtrip")',
         "else",
-        '    check = dofile("tests/front/roundtrip_check.luau")',
+        '    check = dofile("tests/front/roundtrip.luau")',
         "end",
         "local passed = 0",
     ]

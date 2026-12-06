@@ -1,7 +1,7 @@
 # P1 syntax tree contract and pinned Luau mapping
 
-This is the prototype's intended tree contract, not a claim that the
-current parser implements it. The right-hand mappings below are
+This documents the P1 parser's tree and the normalization used to compare
+it with the pinned Luau parser. The right-hand mappings below are
 verified by `tests/front/test_oracle.py` and `tests/front/corpus/`
 against upstream Luau revision
 `77642988c2a949b16568bb83ded1adc76906cc06`.
@@ -74,11 +74,11 @@ bytes, reproducing the input exactly even after recovery.
 | `FunctionType` | `AstTypeFunction`, with `argTypes` and `returnTypes` as `AstTypeList` |
 | `TableType` | `AstTypeTable`, properties and optional indexer; array shorthand supplies a `number` index |
 | `UnionType`, `IntersectionType` | `AstTypeUnion`, `AstTypeIntersection` |
-| `OptionalType` | No separate node; the encoder exposes a `nil` reference as a union member. `(number)? \| string` has three members. |
+| Optional marker `?` in `UnionType` | No separate node; the encoder exposes a `nil` reference as a union member. `(number)? \| string` has three members. |
 | `TypeofType` | `AstTypeTypeof` with an expression child |
 | `SingletonType` | `AstTypeSingletonString` or `AstTypeSingletonBool` |
-| `ParenType` | Wire JSON for `AstTypeGroup` repeats the `type` key. Normal JSON decoding keeps the last value (an object for the inner type), not the preceding kind string. |
-| `VariadicType` | `AstTypePackVariadic` under the containing `AstTypeList.tailType` |
+| `GroupedType` | Wire JSON for `AstTypeGroup` repeats the `type` key. Normal JSON decoding keeps the last value (an object for the inner type), not the preceding kind string. |
+| `VariadicTypePack` | `AstTypePackVariadic` under the containing `AstTypeList.tailType` |
 | `TypePack` | `AstTypeList` for argument/return lists; an explicit generic pack such as `F<(number, string)>` is `AstTypePackExplicit`, containing `typeList` |
 | `GenericTypePack` | `AstTypePackGeneric` with `genericName` |
 | `ErrorType` | `AstTypeError` |
@@ -110,15 +110,16 @@ rejects this spelling.
 
 ## Diagnostics
 
-Diagnostics are ordered by discovery, with `code`, `first`, `limit`
-and optional string `detail`. Preserve the existing lexer codes.
-The parser contract adds `unterminated_interpolation`, `expected_token`
-(with the expected text), `unexpected_token` (span of skipped tokens),
-`expected_expression`, `expected_type`, `expected_name`,
+Diagnostics are ordered by discovery and carry `code`, `first`, `limit`,
+and optional string `detail`. Lexer diagnostics, such as
+`unterminated_interpolation`, are retained. The parser reports
+`expected_token` with the expected spelling (or `name` for an identifier),
+`expected_expression`, `expected_type`, and `unexpected_token` for skipped
+tokens or an invalid statement. Other parser diagnostics include
 `invalid_assignment_target`, `return_not_last`, `break_not_last`,
-`ambiguous_call`, `dialect_unsupported` (with the feature name), and
-`nesting_too_deep`. The reference parser decides grammar edge cases;
-this section does not claim that diagnostics are already implemented.
+`ambiguous_call`, `dialect_unsupported` with the feature name, and
+`nesting_too_deep`. Lua 5.1 mode also diagnoses an out-of-range decimal
+escape as `malformed_escape`.
 
 ## Statement boundaries verified for Step 4
 
@@ -128,8 +129,8 @@ last in its block, as are `break` and `return`. A semicolon after a
 statement is retained as a Lub `EmptyStat` separator but omitted from
 the structural comparison; a stand-alone semicolon is diagnosed.
 A call's opening parenthesis on a later line is ambiguous under the
-pin, including after a method name. No location equivalence is
-asserted by this structural comparison.
+pin, including after a method name. Location equivalence is checked
+separately by the Step 6 comparison.
 
 ## Type syntax verified for Step 5
 
@@ -196,8 +197,9 @@ List and block loops explicitly check cursor progress at the back edge.
 
 Lexical diagnostics are collected as tokens (including attached trivia)
 are visited, without moving or dropping bytes. An operator that turns a
-call on the preceding line into an invalid assignment or expression, or a suffix that leaves it incomplete, is
-reported at the operator instead of at the beginning of that earlier call.
+call on the preceding line into an invalid assignment or expression, or
+a suffix that leaves it incomplete, is reported at the operator rather
+than at the earlier call.
 
 The mutation harness edits lexer token boundaries and preserves word
 separation with trivia so an insertion or swap does not inadvertently
@@ -234,3 +236,13 @@ exercise the real 200-level parser boundary separately. Run
 `python3 tests/front/robustness.py --interpreter .seed/build/luau`
 for both the boundary checks and a timed 1 MiB parse-and-print using
 whole, scoped copies of pinned conformance files.
+
+
+## Verification
+
+[The front-end guide](../../front/README.md) lists the pinned tool build,
+the local milestone runner and both CI profiles. The full profile checks
+the 180 reference sources with no diagnostics, lossless reproduction,
+structural and location agreement, acceptance on generated inputs,
+mutation recovery, and the 1 MiB performance gate. Name resolution,
+type checking, and the Lub dialect are outside this contract.

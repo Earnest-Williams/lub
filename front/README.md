@@ -1,105 +1,86 @@
-# Prototype front end
+# Lub P1 front end
 
-P1 Step 0 verifies the reference parsers and mappings. Step 1 lexes
-interpolated strings. Step 2 establishes lossless token ownership and
-checking. Step 3 parses expressions with a simple type stub. Step 4
-covers statements and nested blocks. Full types, error recovery and the
-hosted milestone gate
-are later work.
+The P1 parser builds a lossless concrete syntax tree for Luau and Lua 5.1.
+It handles comments and trivia, interpolated strings, expressions, statements,
+Luau type annotations and packs, and recoverable syntax errors. Its default
+dialect is Luau; use `parse(source, {dialect = "lua51"})` for Lua 5.1 or
+`dialect_for(path, source)` to select the dialect from a suffix or directive.
+Pass a `Source` to `parse`; it returns the tree, diagnostics, and peak
+nesting. `syntax.print(tree, source)` reconstructs the original bytes, and
+`syntax.check(tree, source)` checks ownership, ordering, and spans.
 
-From the repository root, build the revision used by the foundations
-workflow:
+P1 is a parser prototype, not a compiler or type checker. Lub systems syntax,
+Lua 5.4 syntax, evaluation, and semantic name resolution are out of scope.
+Lua 5.4 runs the test harness; it is not an input dialect. Recovery can lose the
+structure of damaged statements, never their bytes. The 200-level nesting limit
+keeps the unfinished statement and all later tokens in one error node.
+[The syntax-tree contract](../docs/spec/syntax-tree.md) describes the pinned
+oracle's JSON and location conventions and what can be compared.
+
+## Build the reference tools
+
+From the repository root, install the same tools as the Ubuntu CI job:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y lua5.4 lua5.1 mypy black
 git clone https://github.com/luau-lang/luau .seed/luau
-git -C .seed/luau checkout 77642988c2a949b16568bb83ded1adc76906cc06
+git -C .seed/luau checkout --detach 77642988c2a949b16568bb83ded1adc76906cc06
 cmake -S .seed/luau -B .seed/build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
 cmake --build .seed/build --target Luau.Repl.CLI Luau.Ast.CLI --parallel 4
 ```
 
-With Lua 5.4 and Lua 5.1 installed, including `luac5.1` on PATH:
+The Python runners use the standard library. The Lua 5.1 oracle requires
+the `luac5.1` binary; the milestone runner fails if it is missing.
+
+## Run the gates
+
+[Front-end CI](../.github/workflows/front-end.yml) runs the `ci` profile
+under both interpreters on Ubuntu 24.04. Run the same commands locally:
 
 ```sh
-for test in source trivia lexer; do
-    .seed/build/luau "tests/front/$test.luau"
-    lua5.4 "tests/front/$test.luau"
-done
-python3 tests/front/differential.py .seed/build/luau
+bash tests/front/milestone.sh ci luau
+bash tests/front/milestone.sh ci lua5.4
+bash tests/front/milestone.sh full luau
+bash tests/front/milestone.sh full lua5.4
+git diff --stat origin/main...front/p1-parser
+```
+
+Both profiles run the standalone Lua unit suites; verify all 180 pinned
+sources and project fixtures; check pinned AST structure and locations;
+run the lexer differential, oracle probes, and Python lint; and benchmark
+a 1 MiB conformance file. CI uses 1,000 programs per Luau generator kind,
+1,000 Lua 5.1 programs, and 2,000 mutations. The full P1 profile uses
+2,000 programs per Luau generator kind for each of seeds 1 and 2,
+2,000 Lua 5.1 programs, and 10,000 Luau mutations across the reference
+and generated corpora. It requires successful recovery of all valid
+statement kinds and at least 90% untouched-suffix preservation; an
+additional 1,000 Lua 5.1 mutations check that dialect's recovery.
+Milestone results, including the measured timings, are recorded in
+[PR #19](https://github.com/Earnest-Williams/lub/pull/19).
+
+## Run individual checks
+
+Substitute `lua5.4` for the Luau executable or the `--interpreter` value
+to use the other host runtime. See `tests/front/milestone.sh` for every
+unit entry point and the exact seed and corpus arguments.
+
+```sh
+.seed/build/luau tests/front/recovery.luau
 python3 tests/front/test_oracle.py
-mypy --strict tests/front/oracle.py tests/front/test_oracle.py
-black --check --line-length 88 tests/front/oracle.py tests/front/test_oracle.py
-```
-
-The oracle checks all 180 files from the pinned Luau checkout and 74
-focused AST fixtures, including five invalid inputs with recovered trees.
-The Lua 5.1 probe checks both acceptance and rejection and reports when
-`luac5.1` is unavailable. Use `--luau-source` and `--luau-ast` with
-`test_oracle.py` for alternative build locations.
-
-The observed AST mapping and encoder limitations are in
-[the syntax-tree specification](../docs/spec/syntax-tree.md).
-Step 0 tests the reference programs, not Lub's structural agreement
-with them. The 3,000-input baseline differential compares lexer
-tokens/positions with the existing Python model; it does not prove
-interpolation agrees with upstream Luau.
-
-For Step 1, rerun the lexer differential with 5,000 inputs on both
-runtimes and compare focused syntax examples to the pinned oracle:
-
-```sh
-python3 tests/front/differential.py .seed/build/luau 20261205 5000
-python3 tests/front/differential.py lua5.4 20261205 5000
 python3 tests/front/test_interpolation.py
-```
-
-Step 2 round-trip verification feeds real file bytes to either runtime.
-The Luau standalone CLI has no file I/O, so a Python driver reads the
-files, runs the same Lua checker for both runtimes, and fails if a file
-is unreadable, does not round-trip, or violates a tree invariant.
-
-```sh
+python3 tests/front/test_locations.py --interpreter .seed/build/luau
+python3 tests/front/differential.py .seed/build/luau 20261205 5000
 python3 tests/front/roundtrip.py --pinned-corpus .seed/build/luau
-python3 tests/front/roundtrip.py --pinned-corpus lua5.4
-.seed/build/luau tests/front/syntax.luau
-.seed/build/luau tests/front/roundtrip_invalid.luau
-lua5.4 tests/front/syntax.luau
-lua5.4 tests/front/roundtrip_invalid.luau
+lua5.4 tests/front/roundtrip.luau tests/front/corpus/chunk.luau
+python3 tests/front/compare.py --pinned-corpus --locations
+python3 tests/front/robustness.py --interpreter .seed/build/luau
+mypy --strict tests/front/*.py
+black --check --line-length 88 tests/front/*.py
 ```
 
-Use ``roundtrip.py INTERPRETER FILE...`` for individual files. On Lua
-5.4, ``lua5.4 tests/front/roundtrip.luau FILE...`` works directly. A
-round-trip success is a byte- and tree-invariant result, not a syntax
-verdict or proof of agreement with upstream ASTs.
-
-For Step 3, compare expressions with the pinned oracle:
-
-```sh
-.seed/build/luau tests/front/expressions.luau
-python3 tests/front/gen.py --kind expr --count 3000 --seed 1 --out /tmp/lub-expr-1
-python3 tests/front/compare.py /tmp/lub-expr-1
-python3 tests/front/gen.py --kind expr --count 3000 --seed 2 --out /tmp/lub-expr-2
-python3 tests/front/compare.py /tmp/lub-expr-2
-```
-
-`compare.py` feeds source bytes to `front/dump.luau` and compares
-operators, values, names, ordered children and function parameters.
-It ignores semantic name resolution and source locations. For Lua
-5.4, pass `--interpreter lua5.4`.
-
-For Step 4, run the statement cases, verify the untyped subset of the
-pinned corpus, and check two seeded sets of generated chunks:
-
-```sh
-.seed/build/luau tests/front/statements.luau
-python3 tests/front/compare.py --untyped-corpus
-python3 tests/front/gen.py --kind chunk --count 2000 --seed 1 --out /tmp/lub-chunk-1
-python3 tests/front/compare.py /tmp/lub-chunk-1
-python3 tests/front/gen.py --kind chunk --count 2000 --seed 2 --out /tmp/lub-chunk-2
-python3 tests/front/compare.py /tmp/lub-chunk-2
-```
-
-`--untyped-corpus` selects by the upstream AST, never by Lub's
-success or failure. It reports the ten files deferred for full types.
-Both typed and untyped files are still included in the independent
-round-trip run. For Step 3 expression structure or Step 4 statements,
-the Python comparison supports both pinned Luau and Lua 5.4.
+For file tests, the Python launcher feeds source bytes to the same
+round-trip entry point on both runtimes because standalone Luau has no
+file I/O. Both `compare.py` and the mutation runner independently check
+each compared file for losslessness and tree invariants. Files nested
+above 100 levels are tested locally rather than passed to the Luau oracle.

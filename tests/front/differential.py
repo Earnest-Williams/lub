@@ -19,10 +19,11 @@ KEYWORDS = set(
 )
 COMPOUND = ("... //= ..= .. == ~= <= >= // :: += -= *= /= %= ^= ->").split()
 SYMBOLS = set("+-*/%^#=<>;:,().{}[]&|~?@")
-VALID_NUMBER = re.compile(rb"""(?x)
+NUMBER_PATTERN = rb"""(?x)
     (\d+\.?\d*|\.\d+)([eE][+-]?\d+)?
   | 0[xX](([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?)
-  | 0[bB][01]+""")
+  | 0[bB][01]+"""
+VALID_NUMBER = re.compile(NUMBER_PATTERN)
 
 
 def long_level(s: bytes, i: int) -> tuple[int | None, int]:

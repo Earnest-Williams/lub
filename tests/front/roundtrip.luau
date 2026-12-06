@@ -1,8 +1,12 @@
 if _VERSION == "Luau" then
-    error("Luau has no file I/O; run python3 tests/front/roundtrip.py PATH_TO_LUAU FILE...")
+    return require("./roundtrip_check")
 end
 
 local check = dofile("tests/front/roundtrip_check.luau")
+if not arg or not arg[0] or arg[0]:match("([^/\\]+)$") ~= "roundtrip.luau" then
+    return check
+end
+
 assert(arg and #arg > 0, "pass at least one source file")
 local passed = 0
 for _, path in ipairs(arg) do
