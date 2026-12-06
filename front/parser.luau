@@ -288,15 +288,21 @@ local function parse(source, options)
             return syntax.node("NumericForStat", children)
         elseif t == "repeat" then
             local children = {wrap(advance())}
+            local foundUntil = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
                 if text(source, nextTok) == "until" then
+                    foundUntil = true
                     if peek() then
                         children[#children + 1] = parseExpr(0)
                     end
                     break
                 end
+            end
+            if not foundUntil then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "until"}
+                children[#children + 1] = missing("until", #source.bytes)
             end
             return syntax.node("RepeatStat", children)
         elseif t == "function" then

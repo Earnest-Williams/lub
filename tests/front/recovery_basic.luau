@@ -30,4 +30,13 @@ assert(hasExpectedEnd(diags4), "for without end should diagnose")
 local _, diags5 = parse(Source.new("function f()"), {})
 assert(hasExpectedEnd(diags5), "function without end should diagnose")
 
+local function hasExpectedUntil(diags)
+    for _, d in ipairs(diags) do
+        if d.code == "expected_token" and d.detail == "until" then return true end
+    end
+    return false
+end
+local _, diags6 = parse(Source.new("repeat"), {})
+assert(hasExpectedUntil(diags6), "repeat without until should diagnose")
+
 print("recovery diagnostics for incomplete blocks passed")
