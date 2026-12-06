@@ -770,7 +770,11 @@ def upstream_shape(n: Ast) -> Shape:
 
 
 def dump_batch(
-    paths: list[Path], runtime: str, locations: bool = False, dialect: str | None = None
+    paths: list[Path],
+    runtime: str,
+    locations: bool = False,
+    dialect: str | None = None,
+    evidence: bool = False,
 ) -> list[Ast]:
     lines = [
         "local dump",
@@ -782,8 +786,10 @@ def dump_batch(
     ]
     flag = "true" if locations else "false"
     mode = json.dumps(dialect) if dialect else "nil"
+    detail = "true" if evidence else "false"
     lines.extend(
-        f"print(dump({literal(p.read_bytes())}, {flag}, {mode}))" for p in paths
+        f"print(dump({literal(p.read_bytes())}, {flag}, {mode}, nil, {detail}))"
+        for p in paths
     )
     with NamedTemporaryFile(
         dir=Path(__file__).parent, suffix=".luau", prefix=".compare-", mode="w"

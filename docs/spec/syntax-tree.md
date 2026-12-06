@@ -182,3 +182,31 @@ This oracle accepts `0x1p2` on the tested host, but not a fractional
 hexadecimal mantissa or signed binary exponent. Binary numerals and
 numeric separators are also rejected. Dialect checks validate syntax,
 not Lua 5.1 string evaluation.
+
+## Error recovery
+
+When an expected token is absent, a caller supplies a synchronization set.
+Statement starters, block terminators and EOF also stop a search. The
+parser keeps skipped real tokens in one error node, then consumes the
+expected token if found; otherwise it inserts a zero-width missing token.
+A block groups non-statement tokens and leaves a mismatched terminator
+available to its enclosing block. An absent expression or type gets an
+error node containing a missing token, without taking the next token.
+List and block loops explicitly check cursor progress at the back edge.
+
+Lexical diagnostics are collected as tokens (including attached trivia)
+are visited, without moving or dropping bytes. An operator that turns a
+call on the preceding line into an invalid assignment or expression, or a suffix that leaves it incomplete, is
+reported at the operator instead of at the beginning of that earlier call.
+
+The mutation harness edits lexer token boundaries and preserves word
+separation with trivia so an insertion or swap does not inadvertently
+join neighboring words. Sidecars record exact source and edit intervals.
+For recovery quality, the original trailing semicolon belongs to its
+statement; the statement immediately following the damaged one is the
+synchronization boundary. We compare every later unchanged statement's
+position and compact tree, including token spellings. A case is eligible
+only if at least one such statement survives the edit, so truncations
+that remove the whole suffix do not inflate the percentage. Coverage
+counts valid statement kinds preserved in successful suffixes, including
+loop-control statements nested inside a recovered outer statement.

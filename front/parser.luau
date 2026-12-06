@@ -67,6 +67,13 @@ local function parse(source, options)
         end
     end
 
+    local function reportLexical(token)
+        for _, trivia in ipairs(token.leading) do
+            if trivia.diagnostic then diagnostic(trivia.diagnostic, trivia) end
+        end
+        if token.diagnostic then diagnostic(token.diagnostic, token) end
+    end
+
     local function peek()
         local token = raw[i]
         if token.kind ~= "eof" then return token end
@@ -75,6 +82,7 @@ local function parse(source, options)
     local function advance()
         local token = peek()
         if token then
+            reportLexical(token)
             if dialect == "lua51" then dialectRules.literal_diagnostics(token, source, diagnostic) end
             i = i + 1
         end
@@ -115,27 +123,73 @@ local function parse(source, options)
         return item
     end
 
-    local function exact(children, value)
-        if at(value) then return take(children) end
-        return add(children, missing(value))
-    end
-
-    local function identifier(children)
-        if atKind("identifier") then return take(children) end
-        return add(children, missing("name"))
-    end
-
     local function node(kind, children, fields)
         local result = syntax.node(kind, children)
         for key, value in pairs(fields or {}) do result[key] = value end
         return result
     end
 
+    local blockEnd = {["end"] = true, ["else"] = true, ["elseif"] = true, ["until"] = true}
+    local starters = {
+        ["local"] = true, ["function"] = true, ["if"] = true, ["while"] = true,
+        ["for"] = true, ["repeat"] = true, ["do"] = true, ["return"] = true,
+        ["break"] = true, ["("] = true, ["@"] = true, [";"] = true,
+    }
+    local function statementStarter(token)
+        return token.kind == "identifier" or starters[text(source, token)]
+    end
+    local delimiters = {
+        [","] = true, [")"] = true, ["]"] = true, ["}"] = true,
+        ["then"] = true, ["do"] = true, ["in"] = true, ["->"] = true,
+        ["="] = true, ["::"] = true, [":"] = true, [">"] = true,
+        interp_end = true, interp_mid = true,
+    }
+    local function expect(children, value, recovery, kind)
+        local function matches()
+            if value == "name" then return atKind("identifier") end
+            return at(value)
+        end
+        local skipped = {}
+        local token = peek()
+        while token and not matches() do
+            local spelling = text(source, token)
+            if statementStarter(token) or blockEnd[spelling]
+                or (recovery and (recovery[spelling] or recovery[token.kind])) then
+                break
+            end
+            local before = i
+            take(skipped)
+            assert(i > before)
+            token = peek()
+        end
+        if #skipped > 0 then
+            local errorNode = add(children, node(kind or "ErrorExpr", skipped))
+            diagnostic("unexpected_token", errorNode)
+        end
+        if matches() then return take(children) end
+        return add(children, missing(value))
+    end
+
+    local valueRecovery = setmetatable({number = true, string = true, long_string = true,
+        interp_simple = true, interp_begin = true, ["{"] = true, ["..."] = true,
+        ["nil"] = true, ["true"] = true, ["false"] = true, ["not"] = true,
+        ["#"] = true, ["-"] = true}, {__index = delimiters})
+    local function exact(children, value, kind)
+        local recovery = (value == "=" or value == "in" or value == ",") and valueRecovery or delimiters
+        return expect(children, value, recovery, kind)
+    end
+
+    local function identifier(children)
+        return expect(children, "name", delimiters)
+    end
+
     local function expressionList(children)
         local items = {add(children, parseExpr(0))}
         while at(",") do
+            local before = i
             take(children)
             items[#items + 1] = add(children, parseExpr(0))
+            assert(i > before)
         end
         return items
     end
@@ -174,6 +228,7 @@ local function parse(source, options)
         take(children)
         local seenPack, seenDefault
         repeat
+            local before = i
             local parts = {}
             local name = identifier(parts)
             local dots = at("...") and take(parts) or nil
@@ -196,7 +251,8 @@ local function parse(source, options)
             }))
             if not at(",") then break end
             take(children)
-        until not peek()
+            assert(i > before)
+        until false
         exact(children, ">")
         return node("GenericList", children, {parameters = parameters})
     end
@@ -205,6 +261,7 @@ local function parse(source, options)
         local children, props, indexer, array = {}, {}
         take(children)
         while peek() and not at("}") do
+            local before = i
             local parts = {}
             local access
             if (at("read") or at("write")) and not followedBy(":") then access = take(parts) end
@@ -239,6 +296,7 @@ local function parse(source, options)
             end
             if not at(",") and not at(";") then break end
             take(children)
+            assert(i > before)
         end
         exact(children, "}")
         return node("TableType", children, {props = props, indexer = indexer, array = array})
@@ -251,6 +309,7 @@ local function parse(source, options)
         local named
         if not at(")") and peek() then
             repeat
+                local before = i
                 local pack = explicitPrefixPack()
                 if pack then
                     items[#items + 1] = add(children, pack)
@@ -268,7 +327,8 @@ local function parse(source, options)
                 end
                 if not at(",") then break end
                 take(children)
-            until not peek()
+                assert(i > before)
+            until false
         end
         exact(children, ")")
         if at("->") or generics or named then
@@ -317,10 +377,12 @@ local function parse(source, options)
                     take(children)
                     if not at(">") then
                         repeat
+                            local before = i
                             arguments[#arguments + 1] = add(children, packOrType())
                             if not at(",") then break end
                             take(children)
-                        until not peek()
+                            assert(i > before)
+                        until false
                     end
                     exact(children, ">")
                 end
@@ -341,6 +403,7 @@ local function parse(source, options)
         local mode, optional
         if first then items[1] = add(children, first) end
         while at("?") or at("|") or at("&") do
+            local before = i
             local op = text(source, peek())
             local token = take(children)
             local nextMode = op == "&" and "IntersectionType" or "UnionType"
@@ -352,6 +415,7 @@ local function parse(source, options)
                 optional = token
                 items[#items + 1] = token
             end
+            assert(i > before)
         end
         return mode and node(mode, children, {items = items}) or first
     end
@@ -415,6 +479,7 @@ local function parse(source, options)
         local vararg
         if not at(")") and peek() then
             repeat
+                local before = i
                 local argument, isVararg = parameter()
                 add(children, argument)
                 if isVararg then
@@ -424,7 +489,8 @@ local function parse(source, options)
                 args[#args + 1] = argument
                 if not at(",") then break end
                 take(children)
-            until not peek()
+                assert(i > before)
+            until false
         end
         exact(children, ")")
         local returns
@@ -466,8 +532,9 @@ local function parse(source, options)
                 field = node("ListField", parts, {value = value})
             end
             fields[#fields + 1] = add(children, field)
-            if i == before or (not at(",") and not at(";")) then break end
+            if not at(",") and not at(";") then break end
             take(children)
+            assert(i > before)
         end
         exact(children, "}")
         return node("TableExpr", children, {fields = fields})
@@ -493,6 +560,7 @@ local function parse(source, options)
         local children, segments, expressions = {}, {}, {}
         segments[1] = take(children)
         repeat
+            local before = i
             expressions[#expressions + 1] = add(children, parseExpr(0))
             if atKind("interp_end") then
                 segments[#segments + 1] = take(children)
@@ -503,6 +571,7 @@ local function parse(source, options)
                 break
             end
             segments[#segments + 1] = take(children)
+            assert(i > before)
         until false
         return node("InterpStringExpr", children, {segments = segments, expressions = expressions})
     end
@@ -525,7 +594,10 @@ local function parse(source, options)
     end
 
     local function parseSuffix(left)
+        local lineJoin
         while peek() do
+            local before, suffix = i, peek()
+            local priorLine = source:position(left.limit)
             if at(".") then
                 local parts = {left}
                 take(parts)
@@ -556,8 +628,10 @@ local function parse(source, options)
             else
                 break
             end
+            if not lineJoin and source:position(suffix.first) > priorLine then lineJoin = suffix end
+            assert(i > before)
         end
-        return left
+        return left, lineJoin
     end
 
     local leaves = {["nil"] = "NilExpr", ["true"] = "TrueExpr", ["false"] = "FalseExpr", ["..."] = "VarargExpr"}
@@ -568,14 +642,9 @@ local function parse(source, options)
     local function parsePrimary()
         local tok = peek()
         local t = tok and text(source, tok)
-        if not tok or terminates[t] or atKind("interp_end") or atKind("interp_mid") then
-            local offset = raw[i].first
-            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = offset, limit = offset}
-            return node("ErrorExpr", {syntax.missing("expression", offset)})
-        end
         local leaf = leaves[t]
-        if tok.kind == "number" then leaf = "NumberExpr" end
-        if tok.kind == "string" or tok.kind == "long_string" or tok.kind == "interp_simple" then
+        if tok and tok.kind == "number" then leaf = "NumberExpr" end
+        if tok and (tok.kind == "string" or tok.kind == "long_string" or tok.kind == "interp_simple") then
             if tok.kind == "interp_simple" then checkDialect(tok, "interpolated_string") end
             leaf = "StringExpr"
         end
@@ -585,7 +654,7 @@ local function parse(source, options)
             end
             local item = wrap(advance())
             return node(leaf, {item}, {token = item})
-        elseif tok.kind == "identifier" then
+        elseif tok and tok.kind == "identifier" then
             local item = wrap(advance())
             return parseSuffix(node("NameExpr", {item}, {token = item}))
         elseif t == "(" then
@@ -602,11 +671,30 @@ local function parse(source, options)
         elseif t == "if" then
             checkDialect(tok, "if_expression")
             return ifExpr()
-        elseif tok.kind == "interp_begin" then
+        elseif tok and tok.kind == "interp_begin" then
             checkDialect(tok, "interpolated_string")
             return interpolated()
         end
-        return node("ErrorExpr", {wrap(advance())})
+        local offset = raw[i].first
+        local item = syntax.missing("expression", offset)
+        diagnostic("expected_expression", item)
+        return node("ErrorExpr", {item})
+    end
+
+    local function binaryTail(left, minPrec)
+        while peek() do
+            local before = i
+            local operator = peek()
+            local spelling = text(source, operator)
+            local info = binops[spelling]
+            if not info or info[1] < minPrec then break end
+            if spelling == "//" then checkDialect(operator, "compound_or_floor_div") end
+            local op = wrap(advance())
+            local right = parseExpr(info[2] == "left" and info[1] + 1 or info[1])
+            left = node("BinaryExpr", {left, op, right}, {left = left, op = op, right = right})
+            assert(i > before)
+        end
+        return left
     end
 
     parseExpr = function(minPrec)
@@ -632,21 +720,11 @@ local function parse(source, options)
                 left = node("TypeAssertionExpr", {left, op, annotation}, {inner = left, annotation = annotation})
             end
         end
-        while peek() do
-            local operator = peek()
-            local spelling = text(source, operator)
-            local info = binops[spelling]
-            if not info or info[1] < minPrec then break end
-            if spelling == "//" then checkDialect(operator, "compound_or_floor_div") end
-            local op = wrap(advance())
-            local right = parseExpr(info[2] == "left" and info[1] + 1 or info[1])
-            left = node("BinaryExpr", {left, op, right}, {left = left, op = op, right = right})
-        end
+        left = binaryTail(left, minPrec)
         depth = depth - 1
         return left
     end
 
-    local blockEnd = {["end"] = true, ["else"] = true, ["elseif"] = true, ["until"] = true}
     local compound = {["+="] = true, ["-="] = true, ["*="] = true, ["/="] = true,
         ["//="] = true, ["%="] = true, ["^="] = true, ["..="] = true}
 
@@ -673,16 +751,18 @@ local function parse(source, options)
         local children, clauses = {}, {}
         take(children)
         local condition = add(children, parseExpr(0))
-        exact(children, "then")
+        exact(children, "then", "ErrorStat")
         local stops = {["elseif"] = true, ["else"] = true, ["end"] = true}
         local yes = add(children, parseBlock(stops))
         while at("elseif") do
+            local before = i
             local clause = {}
             take(clause)
             local cond = add(clause, parseExpr(0))
-            exact(clause, "then")
+            exact(clause, "then", "ErrorStat")
             local body = add(clause, parseBlock(stops))
             clauses[#clauses + 1] = add(children, node("ElseIfClause", clause, {condition = cond, body = body}))
+            assert(i > before)
         end
         local otherwise
         if at("else") then
@@ -691,21 +771,23 @@ local function parse(source, options)
             local body = add(clause, parseBlock({["end"] = true}))
             otherwise = add(children, node("ElseClause", clause, {body = body}))
         end
-        exact(children, "end")
+        exact(children, "end", "ErrorStat")
         return node("IfStat", children, {condition = condition, yes = yes, clauses = clauses, otherwise = otherwise})
     end
 
     local function functionStatement(children, attributes, isLocal)
-        exact(children, "function")
+        exact(children, "function", "ErrorStat")
         local parts = {}
         local first = identifier(parts)
         local name
         if isLocal then
-            name = add(children, first)
+            for _, item in ipairs(parts) do add(children, item) end
+            name = first
         else
             local target = node("NameExpr", parts, {token = first})
             local method
             while at(".") or at(":") do
+                local before = i
                 local colon = at(":")
                 parts = {target}
                 take(parts)
@@ -715,6 +797,7 @@ local function parse(source, options)
                     method = field
                     break
                 end
+                assert(i > before)
             end
             name = add(children, target)
             if method then
@@ -730,11 +813,13 @@ local function parse(source, options)
     local function attributes()
         local children, items = {}, {}
         while at("@") do
+            local before = i
             local parts = {}
             local mark = take(parts)
             checkDialect(mark, "attribute")
             local name = identifier(parts)
             items[#items + 1] = add(children, node("Attribute", parts, {name = name}))
+            assert(i > before)
         end
         return children, items
     end
@@ -751,9 +836,16 @@ local function parse(source, options)
         return parseSuffix(node("ParenExpr", children, {inner = inner}))
     end
 
-    local function assignmentTarget(item)
+    local function continuationAnchor(item, join)
+        if join and source:position(join.first) > source:position(item.limit) then
+            return join
+        end
+        return nil
+    end
+
+    local function assignmentTarget(item, join)
         if item.kind ~= "NameExpr" and item.kind ~= "FieldExpr" and item.kind ~= "IndexExpr" then
-            diagnostic("invalid_assignment_target", item)
+            diagnostic("invalid_assignment_target", continuationAnchor(item, join) or item)
         end
     end
 
@@ -772,10 +864,12 @@ local function parse(source, options)
             if at("function") then return functionStatement(children, {}, true) end
             local names, values = {}, {}
             repeat
+                local before = i
                 names[#names + 1] = add(children, binding())
                 if not at(",") then break end
                 take(children)
-            until not peek()
+                assert(i > before)
+            until false
             if at("=") then
                 take(children)
                 values = expressionList(children)
@@ -797,19 +891,19 @@ local function parse(source, options)
         elseif t == "do" then
             local children = {wrap(advance())}
             local body = add(children, parseBlock({["end"] = true}))
-            exact(children, "end")
+            exact(children, "end", "ErrorStat")
             return node("DoStat", children, {body = body})
         elseif t == "while" then
             local children = {wrap(advance())}
             local condition = add(children, parseExpr(0))
-            exact(children, "do")
+            exact(children, "do", "ErrorStat")
             local body = add(children, loopBody({["end"] = true}))
-            exact(children, "end")
+            exact(children, "end", "ErrorStat")
             return node("WhileStat", children, {condition = condition, body = body})
         elseif t == "repeat" then
             local children = {wrap(advance())}
             local body = add(children, loopBody({["until"] = true}))
-            exact(children, "until")
+            exact(children, "until", "ErrorStat")
             local condition = add(children, parseExpr(0))
             return node("RepeatStat", children, {condition = condition, body = body})
         elseif t == "for" then
@@ -818,40 +912,44 @@ local function parse(source, options)
             if at("=") then
                 take(children)
                 local first = add(children, parseExpr(0))
-                exact(children, ",")
+                exact(children, ",", "ErrorStat")
                 local last = add(children, parseExpr(0))
                 local step
                 if at(",") then
                     take(children)
                     step = add(children, parseExpr(0))
                 end
-                exact(children, "do")
+                exact(children, "do", "ErrorStat")
                 local body = add(children, loopBody({["end"] = true}))
-                exact(children, "end")
+                exact(children, "end", "ErrorStat")
                 return node("NumericForStat", children, {name = name, start = first, finish = last, step = step, body = body})
             end
             local names = {name}
             while at(",") do
+                local before = i
                 take(children)
                 names[#names + 1] = add(children, binding())
+                assert(i > before)
             end
-            exact(children, "in")
+            exact(children, "in", "ErrorStat")
             local values = expressionList(children)
-            exact(children, "do")
+            exact(children, "do", "ErrorStat")
             local body = add(children, loopBody({["end"] = true}))
-            exact(children, "end")
+            exact(children, "end", "ErrorStat")
             return node("GenericForStat", children, {names = names, values = values, body = body})
         elseif t == ";" then
             diagnostic("unexpected_token", tok, "standalone semicolon")
             return node("EmptyStat", {wrap(advance())})
         elseif tok.kind == "identifier" or t == "(" then
             local start = i
-            local target = statementPrefix()
-            local operation = peek() and text(source, peek())
+            local target, lineJoin = statementPrefix()
+            local join = peek()
+            local operation = join and text(source, join)
             if operation == "=" or operation == "," then
                 local children, targets = {target}, {target}
-                assignmentTarget(target)
+                assignmentTarget(target, join)
                 while at(",") do
+                    local before = i
                     take(children)
                     local nextToken = peek()
                     if not nextToken or (nextToken.kind ~= "identifier" and not at("(")) then
@@ -860,18 +958,30 @@ local function parse(source, options)
                     end
                     local nextTarget = add(children, statementPrefix())
                     targets[#targets + 1] = nextTarget
-                    assignmentTarget(nextTarget)
+                    assignmentTarget(nextTarget, peek())
+                    assert(i > before)
                 end
-                exact(children, "=")
+                exact(children, "=", "ErrorStat")
                 local values = expressionList(children)
                 return node("AssignStat", children, {targets = targets, values = values})
             elseif compound[operation] then
                 local children = {target}
-                assignmentTarget(target)
+                assignmentTarget(target, join)
                 checkDialect(peek(), "compound_assignment")
                 local op = take(children)
                 local value = add(children, parseExpr(0))
                 return node("CompoundAssignStat", children, {target = target, op = op, value = value})
+            elseif binops[operation] or operation == "::" then
+                local anchor = continuationAnchor(target, join)
+                if operation == "::" then
+                    local op = wrap(advance())
+                    checkDialect(op, "type_assertion")
+                    local annotation = parseType()
+                    target = node("TypeAssertionExpr", {target, op, annotation}, {inner = target, annotation = annotation})
+                end
+                local expr = binaryTail(target, 0)
+                diagnostic("unexpected_token", anchor or expr, "expected assignment or call")
+                return node("ErrorStat", {expr})
             elseif target.kind == "CallExpr" or target.kind == "MethodCallExpr" then
                 return node("CallStat", {target}, {call = target})
             elseif i == start + 1 and t == "continue" then
@@ -886,43 +996,58 @@ local function parse(source, options)
                 checkDialect(exported and children[2] or tok, "type_alias")
                 local name = identifier(children)
                 local generics = at("<") and add(children, genericList(true)) or nil
-                exact(children, "=")
+                exact(children, "=", "ErrorStat")
                 local value = add(children, parseType())
                 return node("TypeAliasStat", children, {
                     exported = exported, name = name, generics = generics, value = value,
                 })
             end
-            diagnostic("unexpected_token", tok, "expected assignment or call")
+            diagnostic("unexpected_token", lineJoin or tok, "expected assignment or call")
             return node("ErrorStat", {target})
         end
         diagnostic("unexpected_token", tok, "expected statement")
         return node("ErrorStat", {wrap(advance())})
     end
 
+    local function skipStatement()
+        local skipped = {}
+        repeat
+            local before = i
+            take(skipped)
+            assert(i > before)
+        until not peek() or statementStarter(peek()) or blockEnd[text(source, peek())]
+        local item = node("ErrorStat", skipped)
+        diagnostic("unexpected_token", item, "expected statement")
+        return item
+    end
+
     parseBlock = function(stops)
         local children = {}
+        local root = not next(stops)
         depth = depth + 1
         if checkDepth() then
-            local skipped = {}
-            while peek() and not blockEnd[text(source, peek())] do take(skipped) end
-            if #skipped > 0 then add(children, node("ErrorStat", skipped)) end
+            while peek() and (root or not blockEnd[text(source, peek())]) do
+                local before = i
+                add(children, skipStatement())
+                assert(i > before)
+            end
             depth = depth - 1
             return node("Block", children)
         end
         local previousLast
-        while peek() and not stops[text(source, peek())] and (not next(stops) or not blockEnd[text(source, peek())]) do
+        while peek() and (root or not blockEnd[text(source, peek())]) do
             local before, token = i, peek()
-            if previousLast then
+            if previousLast and statementStarter(token) then
                 local code = previousLast == "ReturnStat" and "return_not_last"
                     or previousLast == "BreakStat" and "break_not_last" or "unexpected_token"
                 diagnostic(code, token, "statement after " .. previousLast)
                 previousLast = nil
             end
-            local stmt = add(children, parseStatement())
+            local stmt = add(children, statementStarter(token) and parseStatement() or skipStatement())
             if stmt.kind == "ReturnStat" or stmt.kind == "BreakStat" or stmt.kind == "ContinueStat" then
                 previousLast = stmt.kind
             end
-            if at(";") and stmt.kind ~= "EmptyStat" then
+            if at(";") and stmt.kind ~= "EmptyStat" and stmt.kind ~= "ErrorStat" then
                 add(children, node("EmptyStat", {wrap(advance())}))
             end
             assert(i > before)
@@ -932,6 +1057,7 @@ local function parse(source, options)
     end
 
     local statements = parseBlock({}).children
+    reportLexical(raw[#raw])
     statements[#statements + 1] = wrap(raw[#raw])
     return syntax.node("Chunk", statements), diagnostics
 end

@@ -29,7 +29,7 @@ local function quote(s)
     return table.concat(out)
 end
 
-local function dump(bytes, locations, mode, path)
+local function dump(bytes, locations, mode, path, evidence)
     local source = Source.new(bytes)
     local tree, diagnostics = parse(source, {dialect = mode or (path and dialect.dialect_for(path, source))})
     local errors = syntax.check(tree, source)
@@ -83,6 +83,13 @@ local function dump(bytes, locations, mode, path)
             end
             emit("}")
         end
+        if evidence and item.first then
+            emit(',"offset":' .. tostring(item.first) .. ',"stop":' .. tostring(item.limit))
+            if item.missing then
+                emit(',"missing":')
+                emit(quote(item.text))
+            end
+        end
         if locations then
             local following = reference[nextToken]
             if item.first then
@@ -109,6 +116,13 @@ local function dump(bytes, locations, mode, path)
     for i, diag in ipairs(diagnostics) do
         if i > 1 then emit(",") end
         emit(quote(diag.code))
+    end
+    emit('],"diagnosticSpans":[')
+    if evidence then
+        for i, diag in ipairs(diagnostics) do
+            if i > 1 then emit(",") end
+            emit('[' .. tostring(diag.first) .. ',' .. tostring(diag.limit) .. ']')
+        end
     end
     emit('],"violations":[')
     for i, issue in ipairs(errors) do
