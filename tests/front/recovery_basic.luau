@@ -1,0 +1,27 @@
+-- Recovery diagnostics for incomplete blocks.
+local Source, parse
+if _VERSION == "Luau" then
+    Source = require("../../front/source")
+    parse = require("../../front/parser")
+else
+    Source = dofile("front/source.luau")
+    parse = dofile("front/parser.luau")
+end
+
+local function hasExpectedEnd(diags)
+    for _, d in ipairs(diags) do
+        if d.code == "expected_token" and d.detail == "end" then return true end
+    end
+    return false
+end
+
+local _, diags1 = parse(Source.new("do"), {})
+assert(hasExpectedEnd(diags1), "do without end should diagnose")
+
+local _, diags2 = parse(Source.new("while true do"), {})
+assert(hasExpectedEnd(diags2), "while without end should diagnose")
+
+local _, diags3 = parse(Source.new("if true then"), {})
+assert(hasExpectedEnd(diags3), "if without end should diagnose")
+
+print("recovery diagnostics for incomplete blocks passed")

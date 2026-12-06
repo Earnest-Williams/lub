@@ -224,26 +224,50 @@ local function parse(source, options)
             return syntax.node("ContinueStat", {wrap(advance())})
         elseif t == "do" then
             local children = {wrap(advance())}
+            local foundEnd = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == "end" then break end
+                if text(source, nextTok) == "end" then
+                    foundEnd = true
+                    break
+                end
+            end
+            if not foundEnd then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = source.bytes and #source.bytes or 0, limit = source.bytes and #source.bytes or 0, detail = "end"}
+                children[#children + 1] = missing("end", #source.bytes)
             end
             return syntax.node("DoStat", children)
         elseif t == "while" then
             local children = {wrap(advance())}
+            local foundEnd = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == "end" then break end
+                if text(source, nextTok) == "end" then
+                    foundEnd = true
+                    break
+                end
+            end
+            if not foundEnd then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
+                children[#children + 1] = missing("end", #source.bytes)
             end
             return syntax.node("WhileStat", children)
         elseif t == "if" then
             local children = {wrap(advance())}
+            local foundEnd = false
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == "end" then break end
+                if text(source, nextTok) == "end" then
+                    foundEnd = true
+                    break
+                end
+            end
+            if not foundEnd then
+                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
+                children[#children + 1] = missing("end", #source.bytes)
             end
             return syntax.node("IfStat", children)
         elseif t == "for" then
