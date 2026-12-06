@@ -31,10 +31,6 @@ local function parse(source, options)
     options = options or {}
     local dialect = options.dialect or "luau"
     local raw = tokensMod(source)
-    if #raw == 1 and raw[1].kind == "eof" then
-        local eof = syntax.token("eof", 0, 0, raw[1].leading or {}, nil)
-        return syntax.node("Chunk", {eof}), {}
-    end
     local i = 1
     local diagnostics = {}
     local depth = 0
@@ -64,19 +60,22 @@ local function parse(source, options)
     end
 
     local function peek()
-        return raw[i]
+        local token = raw[i]
+        if token.kind ~= "eof" then return token end
+        return nil
     end
     local function advance()
-        local t = raw[i]
-        i = i + 1
-        return t
+        local token = peek()
+        if token then i = i + 1 end
+        return token
     end
 
     local function wrap(rawTok)
         return syntax.token(rawTok.kind, rawTok.first, rawTok.limit, rawTok.leading, rawTok.diagnostic)
     end
 
-    local function missing(text, at)
+    local function missing(text)
+        local at = raw[i].first
         diagnostics[#diagnostics + 1] = {code = "expected_token", first = at, limit = at, detail = text}
         return syntax.missing(text, at)
     end
@@ -85,13 +84,10 @@ local function parse(source, options)
 
     local function parsePrimary()
         local tok = advance()
-        if not tok or tok.kind == "eof" then
-            if tok and tok.kind == "eof" and #diagnostics == 0 then
-                -- empty file is fine
-            else
-                diagnostics[#diagnostics + 1] = {code = "expected_expression", first = (tok and tok.first) or 0, limit = (tok and tok.limit) or 0}
-            end
-            return syntax.node("ErrorExpr", {})
+        if not tok then
+            local at = raw[i].first
+            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = at, limit = at}
+            return syntax.node("ErrorExpr", {syntax.missing("expression", at)})
         end
         local t = text(source, tok)
         if t == "nil" then
@@ -120,7 +116,7 @@ local function parse(source, options)
             local expr = parseExpr(0)
             local close = advance()
             depth = depth - 1
-            local closeTok = close and wrap(close) or missing(")", tok.limit)
+            local closeTok = close and wrap(close) or missing(")")
             return syntax.node("ParenExpr", {wrap(tok), expr, closeTok})
         elseif t == "{" then
             -- Basic table constructor: consume until matching }
@@ -162,19 +158,19 @@ local function parse(source, options)
             if t == "." then
                 advance()
                 local name = advance()
-                left = syntax.node("FieldExpr", {left, wrap(tok), wrap(name or tok)})
+                left = syntax.node("FieldExpr", {left, wrap(tok), name and wrap(name) or missing("name")})
             elseif t == "[" then
                 advance()
                 local index = parseExpr(0)
                 local close = advance()
-                local closeTok = close and wrap(close) or missing("]", tok.limit)
+                local closeTok = close and wrap(close) or missing("]")
                 left = syntax.node("IndexExpr", {left, wrap(tok), index, closeTok})
             elseif t == ":" then
                 advance()
                 local name = advance()
                 local args = advance()  -- expect (
-                local nameTok = name and wrap(name) or missing("name", tok.limit)
-                local argsTok = args and wrap(args) or missing("(", tok.limit)
+                local nameTok = name and wrap(name) or missing("name")
+                local argsTok = args and wrap(args) or missing("(")
                 left = syntax.node("MethodCallExpr", {left, wrap(tok), nameTok, argsTok})
             elseif t == "(" then
                 advance()
@@ -220,7 +216,7 @@ local function parse(source, options)
                 advance()
                 -- Stub type: accept a name or simple token sequence until we hit a statement boundary
                 local typeTok = advance()
-                left = syntax.node("TypeAssertionExpr", {left, wrap(tok), wrap(typeTok or tok)})
+                left = syntax.node("TypeAssertionExpr", {left, wrap(tok), typeTok and wrap(typeTok) or missing("type")})
                 -- Continue in case of further suffixes, but for the prototype stop here
                 break
             end
@@ -232,9 +228,6 @@ local function parse(source, options)
             advance()
             local nextMin = info[2] == "left" and info[1] + 1 or info[1]
             local right = parseExpr(nextMin)
-            if not right or (right.kind == "ErrorExpr" and #right.children == 0) then
-                diagnostics[#diagnostics + 1] = {code = "expected_expression", first = tok.limit, limit = tok.limit}
-            end
             left = syntax.node("BinaryExpr", {left, wrap(tok), right})
         end
         return left
@@ -250,7 +243,7 @@ local function parse(source, options)
             while peek() do
                 local nextTok = peek()
                 local nt = text(source, nextTok)
-                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nextTok.kind == "eof" then
+                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" then
                     break
                 end
                 children[#children + 1] = wrap(advance())
@@ -277,7 +270,7 @@ local function parse(source, options)
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == ";" or nextTok.kind == "eof" then break end
+                if text(source, nextTok) == ";" then break end
                 -- Stop at next statement starter for this prototype
                 local nt = text(source, nextTok)
                 if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" then
@@ -293,7 +286,7 @@ local function parse(source, options)
             while peek() do
                 local nextTok = advance()
                 children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == ";" or nextTok.kind == "eof" then break end
+                if text(source, nextTok) == ";" then break end
             end
             return syntax.node("ExportTypeStat", children)
         elseif t == "do" then
@@ -314,8 +307,7 @@ local function parse(source, options)
             end
             depth = depth - 1
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
-                children[#children + 1] = missing("end", #source.bytes)
+                children[#children + 1] = missing("end")
             end
             return syntax.node("DoStat", children)
         elseif t == "while" then
@@ -330,8 +322,7 @@ local function parse(source, options)
                 end
             end
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
-                children[#children + 1] = missing("end", #source.bytes)
+                children[#children + 1] = missing("end")
             end
             return syntax.node("WhileStat", children)
         elseif t == "if" then
@@ -346,8 +337,7 @@ local function parse(source, options)
                 end
             end
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
-                children[#children + 1] = missing("end", #source.bytes)
+                children[#children + 1] = missing("end")
             end
             return syntax.node("IfStat", children)
         elseif t == "for" then
@@ -362,8 +352,7 @@ local function parse(source, options)
                 end
             end
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
-                children[#children + 1] = missing("end", #source.bytes)
+                children[#children + 1] = missing("end")
             end
             return syntax.node("NumericForStat", children)
         elseif t == "repeat" then
@@ -381,8 +370,7 @@ local function parse(source, options)
                 end
             end
             if not foundUntil then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "until"}
-                children[#children + 1] = missing("until", #source.bytes)
+                children[#children + 1] = missing("until")
             end
             return syntax.node("RepeatStat", children)
         elseif t == "function" then
@@ -397,8 +385,7 @@ local function parse(source, options)
                 end
             end
             if not foundEnd then
-                diagnostics[#diagnostics + 1] = {code = "expected_token", first = #source.bytes, limit = #source.bytes, detail = "end"}
-                children[#children + 1] = missing("end", #source.bytes)
+                children[#children + 1] = missing("end")
             end
             return syntax.node("FunctionStat", children)
         else
@@ -438,7 +425,7 @@ local function parse(source, options)
                 while peek() do
                     local nextTok2 = peek()
                     local nt = text(source, nextTok2)
-                    if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nextTok2.kind == "eof" or
+                    if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or
                        nt == "local" or nt == "function" or nt == "if" or nt == "while" or nt == "for" or
                        nt == "do" or nt == "repeat" or nt == "return" or nt == "break" or nt == "continue" then
                         break
@@ -467,37 +454,21 @@ local function parse(source, options)
         end
     end
 
-    if #statements > 0 and (not peek() or peek().kind == "eof") then
-        if peek() and peek().kind == "eof" then
-            statements[#statements + 1] = wrap(advance())
-        end
-        local chunk = syntax.node("Chunk", statements)
-        return chunk, diagnostics
+    if handled then
+        statements[#statements + 1] = wrap(raw[#raw])
+        return syntax.node("Chunk", statements), diagnostics
     end
 
-    -- Fallback: original flat behaviour so round-trip always holds.
     i = 1
-    local first = raw[1]
-    local isReturn = first and text(source, first) == "return"
-    if isReturn then advance() end
-
-    local expr = parseExpr(0)
-    local rest = {}
-    while i <= #raw do
-        rest[#rest + 1] = wrap(raw[i])
-        i = i + 1
-    end
-
+    diagnostics = {}
     local children = {}
-    if isReturn then
-        children[#children + 1] = wrap(first)
+    if text(source, raw[1]) == "return" then
+        children[#children + 1] = wrap(advance())
     end
-    children[#children + 1] = expr
-    for _, t in ipairs(rest) do
-        children[#children + 1] = t
-    end
-    local chunk = syntax.node("Chunk", children)
-    return chunk, diagnostics
+    if peek() then children[#children + 1] = parseExpr(0) end
+    while peek() do children[#children + 1] = wrap(advance()) end
+    children[#children + 1] = wrap(raw[#raw])
+    return syntax.node("Chunk", children), diagnostics
 end
 
 return parse

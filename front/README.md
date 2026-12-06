@@ -1,9 +1,9 @@
 # Prototype front end
 
-P1 Step 0 verifies the reference parsers and mappings. The prototype
-parser on this draft branch is still incomplete. Step 1 lexes interpolated strings, but the prototype
-parser does not yet establish tree invariants, full grammar, recovery
-or the hosted milestone gate.
+P1 Step 0 verifies the reference parsers and mappings. Step 1 lexes
+interpolated strings. Step 2 establishes lossless token ownership and
+checking. Full grammar, error recovery and the hosted milestone gate
+are later work.
 
 From the repository root, build the revision used by the foundations
 workflow:
@@ -49,3 +49,22 @@ python3 tests/front/differential.py .seed/build/luau 20261205 5000
 python3 tests/front/differential.py lua5.4 20261205 5000
 python3 tests/front/test_interpolation.py
 ```
+
+Step 2 round-trip verification feeds real file bytes to either runtime.
+The Luau standalone CLI has no file I/O, so a Python driver reads the
+files, runs the same Lua checker for both runtimes, and fails if a file
+is unreadable, does not round-trip, or violates a tree invariant.
+
+```sh
+python3 tests/front/roundtrip.py --pinned-corpus .seed/build/luau
+python3 tests/front/roundtrip.py --pinned-corpus lua5.4
+.seed/build/luau tests/front/syntax.luau
+.seed/build/luau tests/front/roundtrip_invalid.luau
+lua5.4 tests/front/syntax.luau
+lua5.4 tests/front/roundtrip_invalid.luau
+```
+
+Use ``roundtrip.py INTERPRETER FILE...`` for individual files. On Lua
+5.4, ``lua5.4 tests/front/roundtrip.luau FILE...`` works directly. A
+round-trip success is a byte- and tree-invariant result, not a syntax
+verdict or proof of agreement with upstream ASTs.
