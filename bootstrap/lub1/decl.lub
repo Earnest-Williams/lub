@@ -32,7 +32,7 @@ systems function lookup_global(at: i64): i32
 end
 
 systems function check_free(at: i64)
-    if lookup_global(at) ~= 0 or lookup_local(at) >= 0 then invalid() end
+    if lookup_global(at) ~= 0 or lookup_local(at) >= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
 end
 
 systems function lookup_local(at: i64): i64
@@ -58,7 +58,7 @@ systems function declaration_static(): i64
     local idx: i64 = static_count
     local at: i64 = name_token()
     local bucket: i64 = symbol_slot(at)
-    if symbols[bucket] ~= 0 then invalid() end
+    if symbols[bucket] ~= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
     if idx >= 4096 then day_limit() end
     need(58)
     local count: i64 = 0
@@ -105,7 +105,7 @@ systems function declaration_func(start_at: i64): i64
     local idx: i64 = function_count
     local at: i64 = name_token()
     local bucket: i64 = symbol_slot(at)
-    if symbols[bucket] ~= 0 then invalid() end
+    if symbols[bucket] ~= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
     if idx >= 4096 then day_limit() end
     function_tok[idx] = i32(at)
     function_pos[idx] = i32(start_at)
@@ -114,15 +114,15 @@ systems function declaration_func(start_at: i64): i64
     local words: i64 = 0
     if not eat(41) then
         while true do
-            if arity >= 6 or words >= 6 then invalid() end
-            function_param[idx*6+arity] = i32(name_token())
+            if arity >= 32 or (not m_mode and (arity >= 6 or words >= 6)) then invalid() end
+            function_param[idx*32+arity] = i32(name_token())
             need(58)
             local ty: i32 = read_type()
-            function_pcm[idx*6+arity] = ty
+            function_pcm[idx*32+arity] = ty
             arity = arity+1
             words = words+1
-            if ty >= 6 then words = words+1 end
-            if words > 6 then invalid() end
+            if is_view_ty(ty) then words = words+1 end
+            if not m_mode and words > 6 then invalid() end
             if eat(41) then break end
             need(44)
         end
@@ -144,7 +144,12 @@ end
 systems function read_all_declarations()
     while cursor < token_count do
         local at: i64 = cursor
-        if eat(10) then
+        if m_mode and token_aux[at] > i32(at) and (peek() == 64 or peek() == 156 or peek() == 157) then
+            cursor = i64(token_aux[at])
+        elseif m_mode and eat(162) then
+            m_compile_assert()
+            token_aux[at] = i32(cursor)
+        elseif eat(10) then
             if eat(12) then
                 token_value[at] = declaration_static()
             else
@@ -159,6 +164,7 @@ systems function read_all_declarations()
 end
 
 systems function compile_initializers()
+    if m_mode then m_initialize_guard() end
     local idx: i64 = 0
     while idx < static_count do
         local initial: i64 = static_init[idx]

@@ -1,9 +1,11 @@
 storage.lub
 lex.lub
 decl.lub
+m1.lub
 x64.lub
 @platform
 elf.lub
+dwarf.lub
 expr.lub
 parse.lub
 main.lub

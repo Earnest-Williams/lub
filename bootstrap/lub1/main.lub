@@ -6,13 +6,18 @@ systems function main(): i32
         if got > 0 then source_size = source_size+got end
     end
     if source_size >= i64(#source_bytes) then reject_at(source_size, true) end
+    m_mode = same_text(0, 6, "--!lub") and (source_size == 6 or is_space(byte_at(6)))
     lex_all()
+    if m_mode then m_register_declarations() end
     read_all_declarations()
+    if m_mode then m_reserve_guard() end
     local init_pos: i64 = platform_stubs()
     x_bind(init_pos)
     compile_initializers()
     compile_procedures()
+    d_build()
     plan_elf()
+    d_fix()
     platform_check_image()
     output_elf()
     return 0

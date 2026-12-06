@@ -36,6 +36,17 @@ systems function same_name(a: i64, b: i64): bool
 end
 
 systems function word_kind(at: i64, edge: i64): i32
+    if m_mode then
+        if same_text(at, edge, "struct") then return 156 end
+        if same_text(at, edge, "error") then return 157 end
+        if same_text(at, edge, "try") then return 158 end
+        if same_text(at, edge, "size") then return 159 end
+        if same_text(at, edge, "align") then return 160 end
+        if same_text(at, edge, "offset") then return 161 end
+        if same_text(at, edge, "static_assert") then return 162 end
+        if same_text(at, edge, "as") then return 165 end
+        if same_text(at, edge, "i8") then return 166 end
+    end
     if same_text(at, edge, "systems") then return 10 end
     if same_text(at, edge, "function") then return 11 end
     if same_text(at, edge, "static") then return 12 end
@@ -195,12 +206,14 @@ systems function lex_all()
                 elseif ch == 42 and nx == 37 then kind = 138
                 elseif ch == 47 and nx == 47 then kind = 139
                 elseif ch == 46 and nx == 46 then kind = 140
+                elseif m_mode and ch == 33 then kind = 164
+                elseif m_mode and (ch == 46 or ch == 64) then kind = i32(ch)
                 elseif ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125 or ch == 44 or ch == 58 or ch == 61 or ch == 35 or ch == 43 or ch == 45 or ch == 42 or ch == 37 or ch == 38 or ch == 124 or ch == 126 or ch == 60 or ch == 62 then
                     kind = i32(ch)
                 else
                     reject_at(at, false)
                 end
-                if kind >= 130 then scan = scan+1 end
+                if kind >= 130 and kind <= 140 then scan = scan+1 end
             end
             token_kind[token_count] = kind
             token_lo[token_count] = i32(at)
@@ -228,10 +241,17 @@ end
 
 systems function type_token(kind: i32): i32
     if kind >= 25 and kind <= 29 then return kind-24 end
+    if m_mode and kind == 166 then return 9 end
     return 0
 end
 
 systems function read_type(): i32
+    if m_mode and peek() == 164 then return m_read_union() end
+    if m_mode and peek() == 1 then
+        local found: i32 = m_name_type(name_token())
+        if found == 0 then invalid() end
+        return found
+    end
     if eat(91) then
         need(93)
         local frozen: bool = eat(30)
@@ -258,6 +278,10 @@ systems function lift_integer(at: i64, negated: bool, wanted: i32): i64
         local max32: i64 = 2147483647
         if negated then max32 = max32+1 end
         if val < 0 or val > max32 then invalid() end
+    elseif wanted == 9 then
+        local max8: i64 = 127
+        if negated then max8 = 128 end
+        if val < 0 or val > max8 then invalid() end
     elseif wanted == 4 then
         if val < 0 or val > 255 or (negated and val ~= 0) then invalid() end
     elseif wanted ~= 5 or (negated and val ~= 0) then
