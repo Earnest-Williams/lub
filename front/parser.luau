@@ -37,6 +37,20 @@ local function parse(source, options)
     end
     local i = 1
     local diagnostics = {}
+    local depth = 0
+    local NESTING_LIMIT = 200
+
+    local function checkDepth()
+        if depth > NESTING_LIMIT then
+            diagnostics[#diagnostics + 1] = {
+                code = "nesting_too_deep",
+                first = raw[i] and raw[i].first or 0,
+                limit = raw[i] and raw[i].limit or 0,
+            }
+            return true
+        end
+        return false
+    end
 
     local function checkDialect(tok, feature)
         if dialect == "lua51" then
@@ -98,8 +112,14 @@ local function parse(source, options)
         elseif tok.kind == "identifier" then
             return syntax.node("NameExpr", {wrap(tok)})
         elseif t == "(" then
+            depth = depth + 1
+            if checkDepth() then
+                depth = depth - 1
+                return syntax.node("ErrorExpr", {wrap(tok)})
+            end
             local expr = parseExpr(0)
             local close = advance()
+            depth = depth - 1
             local closeTok = close and wrap(close) or missing(")", tok.limit)
             return syntax.node("ParenExpr", {wrap(tok), expr, closeTok})
         elseif t == "{" then
