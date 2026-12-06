@@ -32,6 +32,10 @@ for _, bytes in ipairs(cases) do
     assert(#diags == 0)
     local violations = syntax.check(tree, source)
     assert(#violations == 0, "invariant violations: " .. table.concat(violations, "; "))
+    -- Basic location sanity: root should have a span when it has children
+    if tree.first and tree.limit and #bytes > 0 then
+        assert(tree.limit <= #bytes, "root limit exceeds source length")
+    end
     passed = passed + 1
 end
 print(passed .. " round-trip cases passed")

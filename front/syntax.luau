@@ -32,6 +32,18 @@ local function node(kind, children)
         kind = kind,
         children = children or {},
     }
+    -- Compute first/limit from children when possible
+    local first, limit
+    for _, child in ipairs(n.children) do
+        if child.first and (not first or child.first < first) then
+            first = child.first
+        end
+        if child.limit and (not limit or child.limit > limit) then
+            limit = child.limit
+        end
+    end
+    n.first = first
+    n.limit = limit
     return n
 end
 
