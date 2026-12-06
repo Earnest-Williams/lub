@@ -1,14 +1,16 @@
-local Source, parse, syntax, lex
+local Source, parse, syntax, lex, dialect
 if _VERSION == "Luau" then
     Source = require("./source")
     parse = require("./parser")
     syntax = require("./syntax")
     lex = require("./tokens")
+    dialect = require("./dialect")
 else
     Source = dofile("front/source.luau")
     parse = dofile("front/parser.luau")
     syntax = dofile("front/syntax.luau")
     lex = dofile("front/tokens.luau")
+    dialect = dofile("front/dialect.luau")
 end
 
 local function quote(s)
@@ -27,9 +29,9 @@ local function quote(s)
     return table.concat(out)
 end
 
-local function dump(bytes, locations)
+local function dump(bytes, locations, mode, path)
     local source = Source.new(bytes)
-    local tree, diagnostics = parse(source)
+    local tree, diagnostics = parse(source, {dialect = mode or (path and dialect.dialect_for(path, source))})
     local errors = syntax.check(tree, source)
     local printed = syntax.print(tree, source)
     local parts = {}
@@ -123,6 +125,6 @@ if _VERSION ~= "Luau" and arg and arg[0] and arg[0]:match("([^/\\]+)$") == "dump
     local file = assert(io.open(assert(arg[1], "pass a source file"), "rb"))
     local bytes = file:read("*a")
     file:close()
-    print(dump(bytes, arg[2] == "--locations"))
+    print(dump(bytes, arg[2] == "--locations", nil, arg[1]))
 end
 return dump

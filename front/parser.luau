@@ -2,13 +2,15 @@
 -- Precedence climbing. The tree is still lossless: every token appears
 -- in exactly one place in the children lists.
 
-local tokensMod, syntax
+local tokensMod, syntax, dialectRules
 if _VERSION == "Luau" then
     tokensMod = require("./tokens")
     syntax = require("./syntax")
+    dialectRules = require("./dialect")
 else
     tokensMod = dofile("front/tokens.luau")
     syntax = dofile("front/syntax.luau")
+    dialectRules = dofile("front/dialect.luau")
 end
 
 local function text(source, tok)
@@ -48,6 +50,12 @@ local function parse(source, options)
         return false
     end
 
+    local function diagnostic(code, item, detail)
+        diagnostics[#diagnostics + 1] = {
+            code = code, first = item.first, limit = item.limit, detail = detail,
+        }
+    end
+
     local function checkDialect(tok, feature)
         if dialect == "lua51" then
             diagnostics[#diagnostics + 1] = {
@@ -66,7 +74,10 @@ local function parse(source, options)
     end
     local function advance()
         local token = peek()
-        if token then i = i + 1 end
+        if token then
+            if dialect == "lua51" then dialectRules.literal_diagnostics(token, source, diagnostic) end
+            i = i + 1
+        end
         return token
     end
 
@@ -81,7 +92,7 @@ local function parse(source, options)
     end
 
     local parseExpr, parseStatement, parseBlock
-    local loopDepth = 0
+    local loopDepth, varargAllowed = 0, true
 
     local function at(value)
         local token = peek()
@@ -422,10 +433,10 @@ local function parse(source, options)
             take(children)
             returns = add(children, typeReturns())
         end
-        local enclosingLoop = loopDepth
-        loopDepth = 0
+        local enclosingLoop, enclosingVararg = loopDepth, varargAllowed
+        loopDepth, varargAllowed = 0, vararg ~= nil
         local body = add(children, parseBlock({["end"] = true}))
-        loopDepth = enclosingLoop
+        loopDepth, varargAllowed = enclosingLoop, enclosingVararg
         exact(children, "end")
         return node("FunctionBody", children, {
             args = args, vararg = vararg, returns = returns, body = body, generics = generics,
@@ -569,6 +580,9 @@ local function parse(source, options)
             leaf = "StringExpr"
         end
         if leaf then
+            if leaf == "VarargExpr" and not varargAllowed then
+                diagnostic("unexpected_token", tok, "vararg outside a variadic function")
+            end
             local item = wrap(advance())
             return node(leaf, {item}, {token = item})
         elseif tok.kind == "identifier" then
@@ -635,12 +649,6 @@ local function parse(source, options)
     local blockEnd = {["end"] = true, ["else"] = true, ["elseif"] = true, ["until"] = true}
     local compound = {["+="] = true, ["-="] = true, ["*="] = true, ["/="] = true,
         ["//="] = true, ["%="] = true, ["^="] = true, ["..="] = true}
-
-    local function diagnostic(code, item, detail)
-        diagnostics[#diagnostics + 1] = {
-            code = code, first = item.first, limit = item.limit, detail = detail,
-        }
-    end
 
     local function binding()
         local children = {}
@@ -875,7 +883,7 @@ local function parse(source, options)
                 local children = {target.token}
                 local exported = t == "export" and children[1] or nil
                 if exported then take(children) end
-                checkDialect(tok, "type_alias")
+                checkDialect(exported and children[2] or tok, "type_alias")
                 local name = identifier(children)
                 local generics = at("<") and add(children, genericList(true)) or nil
                 exact(children, "=")

@@ -769,7 +769,9 @@ def upstream_shape(n: Ast) -> Shape:
     raise ValueError(f"unexpected upstream node {k}")
 
 
-def dump_batch(paths: list[Path], runtime: str, locations: bool = False) -> list[Ast]:
+def dump_batch(
+    paths: list[Path], runtime: str, locations: bool = False, dialect: str | None = None
+) -> list[Ast]:
     lines = [
         "local dump",
         'if _VERSION == "Luau" then',
@@ -779,7 +781,10 @@ def dump_batch(paths: list[Path], runtime: str, locations: bool = False) -> list
         "end",
     ]
     flag = "true" if locations else "false"
-    lines.extend(f"print(dump({literal(p.read_bytes())}, {flag}))" for p in paths)
+    mode = json.dumps(dialect) if dialect else "nil"
+    lines.extend(
+        f"print(dump({literal(p.read_bytes())}, {flag}, {mode}))" for p in paths
+    )
     with NamedTemporaryFile(
         dir=Path(__file__).parent, suffix=".luau", prefix=".compare-", mode="w"
     ) as runner:

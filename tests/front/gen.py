@@ -174,19 +174,91 @@ def typed_chunk(rng: random.Random, index: int) -> str:
     )
 
 
+def expr51(rng: random.Random, depth: int, vararg: bool) -> str:
+    literals = ("nil", "true", "false", "'sample'", "0x42", "1.25", "2e-2", "a", "x")
+    if depth <= 0 or rng.randrange(3) == 0:
+        return rng.choice(literals + (("...",) if vararg else ()))
+
+    def sub() -> str:
+        return expr51(rng, depth - 1, vararg)
+
+    mode = rng.randrange(8)
+    if mode == 0:
+        op = rng.choice([candidate for candidate in BINARY if candidate != "//"])
+        return f"({sub()}) {op} ({sub()})"
+    if mode == 1:
+        return f"{rng.choice(UNARY)} ({sub()})"
+    if mode == 2:
+        return f"({sub()}).field[{sub()}]"
+    if mode == 3:
+        return f"obj:method(({sub()}), ({sub()}))"
+    if mode == 4:
+        return f"{{ key = {sub()}, [({sub()})] = ({sub()}), ({sub()}); }}"
+    if mode == 5:
+        return f"function(a, ...) return {expr51(rng, depth - 1, True)}, ... end"
+    if mode == 6:
+        return rng.choice(('a"str"', 'a:b"str"', "a[[abc]]"))
+    return f"({sub()})"
+
+
+def statement51(rng: random.Random, depth: int, vararg: bool) -> str:
+    n = rng.randrange(1000)
+    value = expr51(rng, 1 + rng.randrange(3), vararg)
+    if depth <= 0 or rng.randrange(3) == 0:
+        return rng.choice(
+            (
+                f"local x{n}, y{n} = {value}, {n}",
+                f"x{n}, obj.x = ({value}), {n}",
+                f"f{n}({value})",
+            )
+        )
+
+    def fragment() -> str:
+        return statement51(rng, depth - 1, vararg)
+
+    mode = rng.randrange(8)
+    if mode == 0:
+        return f"do {fragment()} end"
+    if mode == 1:
+        return f"if ({value}) then {fragment()} elseif x then {fragment()} else {fragment()} end"
+    if mode == 2:
+        return f"while ({value}) do {fragment()}; break end"
+    if mode == 3:
+        return f"repeat {fragment()} until ({value})"
+    if mode == 4:
+        return f"for i = 1, {n + 1}, 2 do {fragment()} end"
+    if mode == 5:
+        return f"for k, v in next, items do {fragment()} end"
+    body = statement51(rng, depth - 1, mode == 6)
+    if mode == 6:
+        return f"function a{n}.b:c(p, ...) {body}; return p, ... end"
+    return f"local function f{n}(x) {body}; return x end"
+
+
 def main() -> None:
     arg = argparse.ArgumentParser(description=__doc__)
     arg.add_argument("--kind", choices=("expr", "chunk", "typed"), required=True)
+    arg.add_argument("--dialect", choices=("luau", "lua51"), default="luau")
     arg.add_argument("--count", type=int, required=True)
     arg.add_argument("--seed", type=int, required=True)
     arg.add_argument("--out", type=Path, required=True)
     args = arg.parse_args()
     if args.count < 1:
         arg.error("--count must be positive")
+    if args.dialect == "lua51" and args.kind == "typed":
+        arg.error("typed programs are not Lua 5.1")
     args.out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     for i in range(args.count):
-        if args.kind == "expr":
+        if args.dialect == "lua51":
+            result = "return (" + expr51(rng, 1 + i % 8, True) + ")"
+            body = (
+                []
+                if args.kind == "expr"
+                else [statement51(rng, i % 5, True) for _ in range(1 + i % 4)]
+            )
+            value = ";\n".join([*body, result])
+        elif args.kind == "expr":
             value = "return " + expr(rng, 1 + i % 8)
         elif args.kind == "typed":
             value = typed_chunk(rng, i)
@@ -194,7 +266,8 @@ def main() -> None:
             body = [statement(rng, i % 5) for _ in range(1 + i % 4)]
             body.append("return (" + expr(rng, 1 + i % 4) + ")")
             value = ";\n".join(body)
-        (args.out / f"{i:05}.luau").write_text(value + "\n", encoding="utf-8")
+        extension = "lua" if args.dialect == "lua51" else "luau"
+        (args.out / f"{i:05}.{extension}").write_text(value + "\n", encoding="utf-8")
     print(f"generated {args.count} {args.kind} inputs (seed {args.seed})")
 
 

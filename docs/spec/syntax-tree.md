@@ -165,3 +165,20 @@ and expressions, normalized to zero-based byte columns using
 adjacent token boundaries so the comparator can translate the pinned
 oracle's block and semicolon conventions. The checked mappings and
 examples are in [location conventions](../../tests/front/location_exceptions.md).
+
+## Lua 5.1 mode
+
+Pass `{dialect = "lua51"}` to parse with Lua 5.1 restrictions. Whole-file
+callers can use `dialect_for(path, source)` from `front/dialect.luau`:
+a `.lua` suffix or exact first line `--!lua51` selects Lua 5.1. Raw
+source passed to the parser still defaults to Luau. Rejected dialect
+features stay in the lossless tree and get a diagnostic at the
+introducing token (the `type` token for an exported alias).
+
+The Lua 5.1.5 oracle accepts the spellings `\x41`, `\z ab`, and
+`\u{41}` inside quotes as ordinary escapes, not as Luau escape values.
+A `\z` followed by an otherwise unescaped newline is rejected.
+This oracle accepts `0x1p2` on the tested host, but not a fractional
+hexadecimal mantissa or signed binary exponent. Binary numerals and
+numeric separators are also rejected. Dialect checks validate syntax,
+not Lua 5.1 string evaluation.
