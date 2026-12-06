@@ -67,7 +67,8 @@ local function parse(source, options)
         elseif t == "(" then
             local expr = parseExpr(0)
             local close = advance()
-            return syntax.node("ParenExpr", {wrap(tok), expr, wrap(close or tok)})
+            local closeTok = close and wrap(close) or syntax.missing(")", tok.limit)
+            return syntax.node("ParenExpr", {wrap(tok), expr, closeTok})
         elseif t == "{" then
             -- Basic table constructor: consume until matching }
             local children = {wrap(tok)}
@@ -113,12 +114,15 @@ local function parse(source, options)
                 advance()
                 local index = parseExpr(0)
                 local close = advance()
-                left = syntax.node("IndexExpr", {left, wrap(tok), index, wrap(close or tok)})
+                local closeTok = close and wrap(close) or syntax.missing("]", tok.limit)
+                left = syntax.node("IndexExpr", {left, wrap(tok), index, closeTok})
             elseif t == ":" then
                 advance()
                 local name = advance()
                 local args = advance()  -- expect (
-                left = syntax.node("MethodCallExpr", {left, wrap(tok), wrap(name or tok), wrap(args or tok)})
+                local nameTok = name and wrap(name) or syntax.missing("name", tok.limit)
+                local argsTok = args and wrap(args) or syntax.missing("(", tok.limit)
+                left = syntax.node("MethodCallExpr", {left, wrap(tok), nameTok, argsTok})
             elseif t == "(" then
                 advance()
                 -- simple call: consume until matching )
@@ -145,7 +149,8 @@ local function parse(source, options)
         local t = text(source, tok)
         if t == "not" or t == "#" or t == "-" then
             advance()
-            local expr = parseUnary()
+            -- Parse the operand at a precedence that lets ^ bind tighter.
+            local expr = parseExpr(7)
             return syntax.node("UnaryExpr", {wrap(tok), expr})
         end
         local primary = parsePrimary()
