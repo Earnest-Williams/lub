@@ -32,4 +32,19 @@ check("x :: number", "TypeAssertionExpr")
 check("a :: string", "TypeAssertionExpr")
 check("(1) :: boolean", "TypeAssertionExpr")
 
+-- Type alias statements
+local function stmtOf(bytes)
+    local source = Source.new(bytes)
+    local tree = parse(source, {})
+    return tree.children[1]
+end
+
+local function checkStmt(bytes, expectedKind)
+    local stmt = stmtOf(bytes)
+    assert(stmt and stmt.kind == expectedKind, "for [" .. bytes .. "] expected " .. expectedKind .. " got " .. (stmt and stmt.kind or "nil"))
+end
+
+checkStmt("type Foo = number", "TypeAliasStat")
+checkStmt("export type Bar = string", "ExportTypeStat")
+
 print("basic type assertion tests passed")

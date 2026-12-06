@@ -232,6 +232,31 @@ local function parse(source, options)
             return syntax.node("ContinueStat", {wrap(advance())})
         elseif t == ";" then
             return syntax.node("EmptyStat", {wrap(advance())})
+        elseif t == "type" then
+            -- type Name = Type  (basic form)
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == ";" or nextTok.kind == "eof" then break end
+                -- Stop at next statement starter for this prototype
+                local nt = text(source, nextTok)
+                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" then
+                    i = i - 1
+                    children[#children] = nil
+                    break
+                end
+            end
+            return syntax.node("TypeAliasStat", children)
+        elseif t == "export" then
+            -- export type ... (consume similarly)
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == ";" or nextTok.kind == "eof" then break end
+            end
+            return syntax.node("ExportTypeStat", children)
         elseif t == "do" then
             local children = {wrap(advance())}
             local foundEnd = false
