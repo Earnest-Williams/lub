@@ -12,11 +12,11 @@ else
 end
 
 local function isTrivia(kind)
-    return kind == "whitespace" or kind == "line_comment" or kind == "long_comment"
+    return kind == "whitespace" or kind == "line_comment" or kind == "long_comment" or kind == "shebang"
 end
 
-return function(source)
-    local nextRaw = lex(source)
+return function(source, dialect)
+    local nextRaw = lex(source, dialect)
     local tokens = {}
     local pending = {}
 

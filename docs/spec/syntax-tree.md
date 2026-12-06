@@ -11,7 +11,9 @@ against upstream Luau revision
 Offsets are zero-based byte offsets. Spans are half-open `[first, limit)`.
 The existing lexer emits whitespace, line comments and long comments.
 Each trivia item belongs to the `leading` list of the next real token,
-including the final `eof` token for trailing trivia.
+including the final `eof` token for trailing trivia. A byte-zero `#!`
+line is one `shebang` trivia item in either dialect, up to the first
+LF if present; the LF remains whitespace. It is not a shebang after leading whitespace.
 
 A token has `tag = "token"`, a `kind`, its own `first` and `limit`,
 and a `leading` list. Kinds are `keyword`, `identifier`, `number`,
@@ -45,6 +47,7 @@ bytes, reproducing the input exactly even after recovery.
 | `NumericForStat`, `GenericForStat` | `AstStatFor`, `AstStatForIn` |
 | `ReturnStat`, `BreakStat`, `ContinueStat` | `AstStatReturn`, `AstStatBreak`, `AstStatContinue` |
 | `TypeAliasStat` | `AstStatTypeAlias`, with `exported` for `export type` |
+| `TypeFunctionStat` | The pin serializes the function directly as `AstExprFunction` in the statement list. Compare its name, body and function span there; the wrapper span and export marker are checked in the CST. |
 | `EmptyStat` | A legal trailing separator has no separate node. The pin **rejects** a lone semicolon. |
 | `ErrorStat` | `AstStatError` for a stray `)`; other errors can preserve the original kind (for example `local = 1` still yields `AstStatLocal`). |
 
@@ -64,7 +67,7 @@ bytes, reproducing the input exactly even after recovery.
 | `IfExpr`, `TypeAssertionExpr`, `ErrorExpr` | `AstExprIfElse`, `AstExprTypeAssertion`, `AstExprError` |
 | `FunctionBody`, `Param` | Function fields (including `body` as `AstStatBlock`); `args` entries are `AstLocal` with optional `luauType` |
 | `GenericList` | No list node. The pinned encoder emits empty `generics`/ `genericPacks` arrays even with explicit declarations. Multiple generic parameters can yield a comma-only array (invalid JSON); the oracle normalizes these empty slots without inventing parameter nodes. Pack references are observable in annotations. |
-| `Attribute` | `AstAttr` in the function's `attributes` array; tested with `native` and `checked` |
+| `Attribute` | `AstAttr` in the function's `attributes` array for named and anonymous functions; the pinned revision recognizes `native` and `checked` |
 
 ## Luau types
 
@@ -118,8 +121,15 @@ and optional string `detail`. Lexer diagnostics, such as
 tokens or an invalid statement. Other parser diagnostics include
 `invalid_assignment_target`, `return_not_last`, `break_not_last`,
 `ambiguous_call`, `dialect_unsupported` with the feature name, and
-`nesting_too_deep`. Lua 5.1 mode also diagnoses an out-of-range decimal
-escape as `malformed_escape`.
+`nesting_too_deep`, `unknown_attribute` and `duplicate_attribute`.
+`malformed_escape` covers decimal escapes above 255 in either dialect.
+In Luau it also covers incomplete hexadecimal escapes and malformed
+or out-of-range Unicode escapes in quoted strings and every interpolated
+fragment. `malformed_number` includes hexadecimal float spellings in Luau.
+Lua 5.1 mode reports `nested_long_bracket` for nested `[[` in a level-zero
+long string or long comment. Real tokens bearing diagnostics are retained.
+Discovery order need not match offset order: `(` alone can diagnose the
+missing expression at EOF before diagnosing the statement at byte zero.
 
 ## Statement boundaries verified for Step 4
 
@@ -172,7 +182,11 @@ examples are in [location conventions](../../tests/front/location_exceptions.md)
 Pass `{dialect = "lua51"}` to parse with Lua 5.1 restrictions. Whole-file
 callers can use `dialect_for(path, source)` from `front/dialect.luau`:
 a `.lua` suffix or exact first line `--!lua51` selects Lua 5.1. Raw
-source passed to the parser still defaults to Luau. Rejected dialect
+source passed to the parser still defaults to Luau. The parsed `Chunk`
+records its dialect so `syntax.check` can verify mode-specific token
+boundaries and trivia. An explicit dialect
+other than `"lua51"` or `"luau"` is a caller error, not a source diagnostic.
+Rejected dialect
 features stay in the lossless tree and get a diagnostic at the
 introducing token (the `type` token for an exported alias).
 
@@ -203,7 +217,8 @@ than at the earlier call.
 
 The mutation harness edits lexer token boundaries and preserves word
 separation with trivia so an insertion or swap does not inadvertently
-join neighboring words. Sidecars record exact source and edit intervals.
+join neighboring words. It also replaces one byte inside a literal
+to exercise spelling and newline handling. Sidecars record exact source and edit intervals.
 For recovery quality, the original trailing semicolon belongs to its
 statement; the statement immediately following the damaged one is the
 synchronization boundary. We compare every later unchanged statement's
@@ -237,6 +252,10 @@ exercise the real 200-level parser boundary separately. Run
 for both the boundary checks and a timed 1 MiB parse-and-print using
 whole, scoped copies of pinned conformance files.
 
+
+Source size, token count, diagnostic count and cancellation are reserved
+for future parser options. The lexer currently processes the whole input
+before parsing; the nesting budget does not bound lexing or input size.
 
 ## Verification
 

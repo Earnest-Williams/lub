@@ -39,8 +39,12 @@ local typeWeights = {
 
 local function parse(source, options)
     options = options or {}
-    local dialect = options.dialect or "luau"
-    local raw = tokensMod(source)
+    local dialect = options.dialect
+    if dialect == nil then dialect = "luau" end
+    if dialect ~= "luau" and dialect ~= "lua51" then
+        error("unknown parser dialect: " .. tostring(dialect), 2)
+    end
+    local raw = tokensMod(source, dialect)
     local i = 1
     local diagnostics = {}
     local depth, peak = 0, 0
@@ -98,7 +102,7 @@ local function parse(source, options)
         local token = peek()
         if token then
             reportLexical(token)
-            if dialect == "lua51" then dialectRules.literal_diagnostics(token, source, diagnostic) end
+            dialectRules.literal_diagnostics(token, source, diagnostic, dialect)
             i = i + 1
         end
         return token
@@ -322,6 +326,9 @@ local function parse(source, options)
                 local value = add(parts, parseType())
                 array = add(children, node("TypeArray", parts, {value = value, access = access}))
                 break
+            elseif access then
+                add(children, node("ErrorType", parts))
+                diagnostic("unexpected_token", access, "stray table type access modifier")
             else
                 break
             end
@@ -684,6 +691,36 @@ local function parse(source, options)
         ["end"] = true, ["else"] = true, ["elseif"] = true, ["then"] = true,
         ["do"] = true, ["until"] = true }
 
+    local attributeNames = {native = true, checked = true}
+    local function attributes()
+        local children, items, seen = {}, {}, {}
+        while at("@") do
+            local before = i
+            local parts = {}
+            local mark = take(parts)
+            checkDialect(mark, "attribute")
+            local name
+            if atKind("identifier") and peek().first == mark.limit then
+                name = take(parts)
+            else
+                name = add(parts, missing("name"))
+            end
+            local attribute = add(children, node("Attribute", parts, {name = name}))
+            items[#items + 1] = attribute
+            if dialect == "luau" and not name.missing then
+                local spelling = text(source, name)
+                if not attributeNames[spelling] then
+                    diagnostic("unknown_attribute", attribute, spelling)
+                elseif seen[spelling] then
+                    diagnostic("duplicate_attribute", attribute, spelling)
+                end
+                seen[spelling] = true
+            end
+            assert(i > before)
+        end
+        return children, items
+    end
+
     local function parsePrimary()
         local tok = peek()
         local t = tok and text(source, tok)
@@ -709,10 +746,16 @@ local function parse(source, options)
             return parseSuffix(node("ParenExpr", children, {inner = inner}))
         elseif t == "{" then
             return tableExpr()
-        elseif t == "function" then
-            local children = {wrap(advance())}
+        elseif t == "function" or t == "@" then
+            local children, items = {}, {}
+            if t == "@" then children, items = attributes() end
+            if not at("function") then
+                add(children, missing("function"))
+                return node("ErrorExpr", children)
+            end
+            take(children)
             local body = add(children, functionBody())
-            return node("FunctionExpr", children, {body = body})
+            return node("FunctionExpr", children, {body = body, attributes = items})
         elseif t == "if" then
             checkDialect(tok, "if_expression")
             return ifExpr()
@@ -851,20 +894,6 @@ local function parse(source, options)
         local body = add(children, functionBody())
         return node(isLocal and "LocalFunctionStat" or "FunctionStat", children,
             {name = name, attributes = attributes, body = body})
-    end
-
-    local function attributes()
-        local children, items = {}, {}
-        while at("@") do
-            local before = i
-            local parts = {}
-            local mark = take(parts)
-            checkDialect(mark, "attribute")
-            local name = identifier(parts)
-            items[#items + 1] = add(children, node("Attribute", parts, {name = name}))
-            assert(i > before)
-        end
-        return children, items
     end
 
     local function statementPrefix()
@@ -1039,12 +1068,20 @@ local function parse(source, options)
                 checkDialect(tok, "continue")
                 if loopDepth == 0 then diagnostic("unexpected_token", tok, "continue outside a loop") end
                 return node("ContinueStat", {target.token})
-            elseif i == start + 1 and ((t == "type" and atKind("identifier")) or (t == "export" and at("type")
-                and raw[i+1] and raw[i+1].kind == "identifier")) then
+            elseif i == start + 1 and ((t == "type" and (atKind("identifier") or at("function")))
+                or (t == "export" and at("type") and raw[i+1]
+                    and (raw[i+1].kind == "identifier" or followedBy("function")))) then
                 local children = {target.token}
                 local exported = t == "export" and children[1] or nil
-                if exported then take(children) end
-                checkDialect(exported and children[2] or tok, "type_alias")
+                local typeKeyword = exported and take(children) or target.token
+                if at("function") then
+                    checkDialect(typeKeyword, "type_function")
+                    take(children)
+                    local name = identifier(children)
+                    local body = add(children, functionBody())
+                    return node("TypeFunctionStat", children, {exported = exported, name = name, body = body})
+                end
+                checkDialect(typeKeyword, "type_alias")
                 local name = identifier(children)
                 local generics = at("<") and add(children, genericList(true)) or nil
                 exact(children, "=", "ErrorStat")
@@ -1112,7 +1149,7 @@ local function parse(source, options)
         reportLexical(raw[#raw])
     end
     statements[#statements + 1] = wrap(raw[#raw])
-    return syntax.node("Chunk", statements), diagnostics, peak
+    return syntax.node("Chunk", statements, dialect), diagnostics, peak
 end
 
 return parse

@@ -48,6 +48,18 @@ CASES: dict[str, tuple[bytes, tuple[tuple[str, Location], ...]]] = {
             ("String", ("1,18", "1,22")),
         ),
     ),
+    "type_function_and_attributes": (
+        b"type function f(t: U): R return t end;\n"
+        b"export type function g<T>(t: T) return t end\n"
+        b"local f = @native @checked function() return true end\n",
+        (
+            ("Function", ("0,5", "0,37")),
+            ("Function", ("1,12", "1,44")),
+            ("Function", ("2,27", "2,53")),
+            ("Attribute", ("2,10", "2,17")),
+            ("Attribute", ("2,18", "2,26")),
+        ),
+    ),
     "returns": (
         b"local function f(): (number) -- gap\n  return 1;\nend",
         (

@@ -82,11 +82,34 @@ assert(check("type = 1").kind == "AssignStat")
 assert(check("export.type(x)").kind == "CallStat")
 assert(check("local type: type = type").kind == "LocalStat")
 
+local typeFunction = check("type function identity(t) return t end")
+assert(typeFunction.kind == "TypeFunctionStat" and not typeFunction.exported)
+assert(typeFunction.body.args[1].name.kind == "identifier")
+assert(typeFunction.body.body.children[1].kind == "ReturnStat")
+local exportedTypeFunction = check("export type function wrap<T>(value: T): T return value end")
+assert(exportedTypeFunction.kind == "TypeFunctionStat" and exportedTypeFunction.exported)
+assert(#exportedTypeFunction.body.generics.parameters == 1)
+assert(exportedTypeFunction.body.returns.items[1].kind == "TypeReference")
+
+local attributed = "local f = @native @checked function() return true end"
+local expression = check(attributed).values[1]
+assert(expression.kind == "FunctionExpr" and #expression.attributes == 2)
+for i, spelling in ipairs({"native", "checked"}) do
+    local attribute = expression.attributes[i]
+    assert(attribute.kind == "Attribute")
+    assert(Source.new(attributed):slice(attribute.name.first, attribute.name.limit) == spelling)
+end
+
 for _, bytes in ipairs({
     "type T = A | B & C", "type T = A & B?", "type T = ",
     "type T = X<A,>", "type X<A... , B> = A", "type X<A = X, B> = A",
     "type X<P... = A> = A", "type T = {[number]: A, [string]: B}",
     "type T = A...", "type T = ()", "type T = (A, B)",
+    "type function () end", "export type function f(t) return t",
+    "type function f() break end", "type function f() return ... end",
+    "@unknown function f() end", "@native @native function f() end",
+    "local f = @unknown function() end", "local f = @checked @checked function() end",
+    "local f = @ native function() end", "local f = @native true",
 }) do
     check(bytes, true)
 end

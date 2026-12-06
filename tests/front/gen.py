@@ -159,6 +159,12 @@ def typed_chunk(rng: random.Random, index: int) -> str:
         return type_expr(rng, depth)
 
     exported = rng.choice(("", "export "))
+    type_function = (
+        (f"{exported}type function generated<T>(t) return t end",)
+        if index % 4 == 0
+        else ()
+    )
+    attribute = ("@native ", "@checked ", "")[index % 3]
     return "\n".join(
         (
             f"{exported}type T<A = number, Tail... = ({ty()}, ...string)> = {ty()}",
@@ -169,7 +175,8 @@ def typed_chunk(rng: random.Random, index: int) -> str:
             "    return x, ...",
             "end",
             f"function mod:method(x: {ty()}, ...: {ty()}): () return end",
-            f"return function(p: {ty()}): {ty()} return p end, (value :: ({ty()}))",
+            *type_function,
+            f"return {attribute}function(p: {ty()}): {ty()} return p end, (value :: ({ty()}))",
         )
     )
 
@@ -235,6 +242,41 @@ def statement51(rng: random.Random, depth: int, vararg: bool) -> str:
     return f"local function f{n}(x) {body}; return x end"
 
 
+def rejection(rng: random.Random, index: int, dialect: str) -> str:
+    digit = rng.randrange(10)
+    name = f"probe_{rng.randrange(10000)}"
+    newline = rng.choice(("\r", "\r\n", "\n\r"))
+    common = (
+        f"return 0x{digit}g",
+        f"return {digit}e+",
+        rf"return '\{rng.randrange(256, 1000)}'",
+        f"return 'left{newline}right'",
+        "local read, write, type, export, continue = )",
+        "local x = 1\n#!/bin/lub",
+    )
+    variants: tuple[str, ...]
+    if dialect == "lua51":
+        variants = common + (
+            "return [[prefix [[nested]]",
+            "--[[prefix [[nested]]\nreturn 1",
+            f"return 0b{digit}",
+            f"local {name}: number = 1",
+        )
+    else:
+        literal = rng.choice(("'{}'", '"{}"', "`{{1}}{}`", "`{}{{1}}`"))
+        malformed = literal.format(rng.choice((r"\x", r"\u{}", r"\u{110000}")))
+        variants = common + (
+            "return " + malformed,
+            f"return 0x{digit}p4",
+            f"@unknown_{name} function f() end",
+            f"return @unknown_{name} function() end",
+            f"type function {name}(,) end",
+            f"type T = {{a: number{rng.choice((',', ';'))} {rng.choice(('read', 'write'))} ]",
+            f"type T = {{x: number, write write [{name}]: number}}",
+        )
+    return variants[index % len(variants)]
+
+
 def main() -> None:
     arg = argparse.ArgumentParser(description=__doc__)
     arg.add_argument("--kind", choices=("expr", "chunk", "typed"), required=True)
@@ -242,6 +284,7 @@ def main() -> None:
     arg.add_argument("--count", type=int, required=True)
     arg.add_argument("--seed", type=int, required=True)
     arg.add_argument("--out", type=Path, required=True)
+    arg.add_argument("--reject", action="store_true")
     args = arg.parse_args()
     if args.count < 1:
         arg.error("--count must be positive")
@@ -250,7 +293,9 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     for i in range(args.count):
-        if args.dialect == "lua51":
+        if args.reject:
+            value = rejection(rng, i, args.dialect)
+        elif args.dialect == "lua51":
             result = "return (" + expr51(rng, 1 + i % 8, True) + ")"
             body = (
                 []
@@ -266,9 +311,23 @@ def main() -> None:
             body = [statement(rng, i % 5) for _ in range(1 + i % 4)]
             body.append("return (" + expr(rng, 1 + i % 4) + ")")
             value = ";\n".join(body)
+        if not args.reject and args.kind == "chunk" and i % 20 == 0:
+            value = (
+                "#!/usr/bin/env lub\nlocal read, write, type, export, continue = 0\n"
+                + value
+            )
+        if not args.reject and args.kind == "chunk" and i % 20 == 1:
+            newlines = (
+                ("\r", "\r\n", "\n\r") if args.dialect == "lua51" else ("\r", "\r\n")
+            )
+            newline = newlines[(i // 20) % len(newlines)]
+            value = "local newline = 'a" + chr(92) + newline + "b'\n" + value
         extension = "lua" if args.dialect == "lua51" else "luau"
         (args.out / f"{i:05}.{extension}").write_text(value + "\n", encoding="utf-8")
-    print(f"generated {args.count} {args.kind} inputs (seed {args.seed})")
+    mode = "rejected" if args.reject else "valid"
+    print(
+        f"generated {args.count} {mode} {args.dialect} {args.kind} inputs (seed {args.seed})"
+    )
 
 
 if __name__ == "__main__":

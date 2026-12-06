@@ -18,7 +18,7 @@ BATCH = 16
 STATEMENT_KINDS = frozenset(
     "LocalStat LocalFunctionStat FunctionStat AssignStat CompoundAssignStat "
     "CallStat DoStat WhileStat RepeatStat IfStat NumericForStat GenericForStat "
-    "ReturnStat BreakStat ContinueStat TypeAliasStat EmptyStat".split()
+    "ReturnStat BreakStat ContinueStat TypeAliasStat TypeFunctionStat EmptyStat".split()
 )
 
 

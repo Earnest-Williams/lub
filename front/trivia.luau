@@ -1,6 +1,6 @@
 -- Read one run of whitespace or one comment at a lexer token boundary.
 -- The caller owns the cursor. A nil result leaves it at the next token.
-local function scan(source, offset)
+local function scan(source, offset, dialect)
     local bytes = source.bytes
     local start = offset + 1
     local byte = string.byte(bytes, start)
@@ -16,6 +16,11 @@ local function scan(source, offset)
         return {kind = "whitespace", first = offset, limit = limit}
     end
 
+    if offset == 0 and string.sub(bytes, 1, 2) == "#!" then
+        local newline = string.find(bytes, "\n", 3, true)
+        return {kind = "shebang", first = offset, limit = newline and newline - 1 or #bytes}
+    end
+
     if string.sub(bytes, start, start + 1) ~= "--" then
         return nil
     end
@@ -28,9 +33,13 @@ local function scan(source, offset)
         if string.byte(bytes, cursor) == 91 then
             local level = cursor - opener - 1
             local close = "]" .. string.rep("=", level) .. "]"
-            local _, last = string.find(bytes, close, cursor + 1, true)
-            return {kind = "long_comment", first = offset, limit = last or #bytes,
-                diagnostic = not last and "unterminated_long_comment" or nil}
+            local closing, last = string.find(bytes, close, cursor + 1, true)
+            local diagnostic = not last and "unterminated_long_comment" or nil
+            if dialect == "lua51" and level == 0
+                and string.find(string.sub(bytes, cursor + 1, (closing or #bytes + 1) - 1), "[[", 1, true) then
+                diagnostic = "nested_long_bracket"
+            end
+            return {kind = "long_comment", first = offset, limit = last or #bytes, diagnostic = diagnostic}
         end
     end
     local newline = string.find(bytes, "[\r\n]", opener)

@@ -7,16 +7,16 @@ else
     scan = dofile("front/trivia.luau")
 end
 
-local function check(bytes, expected, remaining)
+local function check(bytes, expected, remaining, dialect)
     local source, cursor = Source.new(bytes), 0
     for _, entry in ipairs(expected) do
-        local token = assert(scan(source, cursor))
+        local token = assert(scan(source, cursor, dialect))
         assert(token.first == cursor and token.limit > cursor)
         assert(token.kind == entry[1] and token.diagnostic == entry[3])
         assert(source:slice(cursor, token.limit) == entry[2])
         cursor = token.limit
     end
-    assert(scan(source, cursor) == nil)
+    assert(scan(source, cursor, dialect) == nil)
     assert(source:slice(cursor, #bytes) == remaining)
 end
 
@@ -28,6 +28,11 @@ check(" \t--hello\r\nname", {
 check("--[=broken\n", {{"line_comment", "--[=broken"}, {"whitespace", "\n"}}, "")
 check("--[[]]--tail", {{"long_comment", "--[[]]"}, {"line_comment", "--tail"}}, "")
 check("--[==[a]=]b\0\nc]==]x", {{"long_comment", "--[==[a]=]b\0\nc]==]"}}, "x")
+check("--[[x[[y]]", {{"long_comment", "--[[x[[y]]", "nested_long_bracket"}}, "", "lua51")
+check("--[[x[[y]]", {{"long_comment", "--[[x[[y]]"}}, "")
+check("--[=[x[[y]=]", {{"long_comment", "--[=[x[[y]=]"}}, "", "lua51")
+check("#!lua\r\nx", {{"shebang", "#!lua\r"}, {"whitespace", "\n"}}, "x")
+check(" #!lua", {{"whitespace", " "}}, "#!lua")
 check("--[=[unfinished]]", {{"long_comment", "--[=[unfinished]]", "unterminated_long_comment"}}, "")
 local whitespace = string.char(9, 10, 11, 12, 13, 32)
 check(whitespace .. "x", {{"whitespace", whitespace}}, "x")

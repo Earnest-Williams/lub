@@ -35,7 +35,7 @@ local function dump(bytes, locations, mode, path, evidence)
     local errors = syntax.check(tree, source)
     local printed = syntax.print(tree, source)
     local parts = {}
-    local reference = locations and lex(source) or nil
+    local reference = locations and lex(source, tree.dialect) or nil
     local nextToken, prior = 1, 0
     local function point(offset)
         local line, column = source:position(offset)
@@ -64,7 +64,7 @@ local function dump(bytes, locations, mode, path, evidence)
             emit('],"fields":{')
             local first = true
             for key, value in pairs(item) do
-                if not ({tag=true, kind=true, children=true, first=true, limit=true})[key] then
+                if not ({tag=true, kind=true, children=true, first=true, limit=true, dialect=true})[key] then
                     if not first then emit(",") end
                     first = false
                     emit(quote(key))

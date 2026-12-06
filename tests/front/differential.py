@@ -21,9 +21,12 @@ COMPOUND = ("... //= ..= .. == ~= <= >= // :: += -= *= /= %= ^= ->").split()
 SYMBOLS = set("+-*/%^#=<>;:,().{}[]&|~?@")
 NUMBER_PATTERN = rb"""(?x)
     (\d+\.?\d*|\.\d+)([eE][+-]?\d+)?
-  | 0[xX](([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?)
+  | 0[xX][0-9a-fA-F]+
   | 0[bB][01]+"""
 VALID_NUMBER = re.compile(NUMBER_PATTERN)
+LEGACY_HEX_NUMBER = re.compile(
+    rb"0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?\d+)?"
+)
 
 
 def long_level(s: bytes, i: int) -> tuple[int | None, int]:
@@ -34,7 +37,7 @@ def long_level(s: bytes, i: int) -> tuple[int | None, int]:
     return (j - i - 1, j) if j < len(s) and s[j] == 91 else (None, j)
 
 
-def number_end(s: bytes, i: int) -> tuple[int, str | None]:
+def number_end(s: bytes, i: int, dialect: str) -> tuple[int, str | None]:
     expo = b"pP" if s[i : i + 2].lower() == b"0x" else b"eE"
     j = i
     while j < len(s):
@@ -45,7 +48,10 @@ def number_end(s: bytes, i: int) -> tuple[int, str | None]:
         else:
             break
     text = s[i:j].replace(b"_", b"")
-    return j, None if VALID_NUMBER.fullmatch(text) else "malformed_number"
+    valid = VALID_NUMBER.fullmatch(text) is not None or (
+        dialect == "lua51" and LEGACY_HEX_NUMBER.fullmatch(text) is not None
+    )
+    return j, None if valid else "malformed_number"
 
 
 WS = set(b" \t\n\v\f\r")
@@ -87,20 +93,23 @@ def interpolation_text(s: bytes, start: int, following_hole: bool) -> Token:
             cursor += 2
             while cursor < len(s) and s[cursor] in WS:
                 cursor += 1
-        elif s[cursor + 1 : cursor + 3] in {b"\r\n", b"\n\r"}:
+        elif s[cursor + 1 : cursor + 3] == b"\r\n":
             cursor += 3
         else:
             cursor = min(cursor + 2, len(s))
     return normal_end, start, cursor, "unterminated_interpolation"
 
 
-def tokens(s: bytes) -> list[Token]:
+def tokens(s: bytes, dialect: str = "luau") -> list[Token]:
     out: list[Token] = []
     i, n = 0, len(s)
     braces: list[bool] = []
     while i < n:
         b = s[i]
-        if b in WS:
+        if i == 0 and s.startswith(b"#!"):
+            j = s.find(b"\n", 2)
+            out.append(("shebang", 0, n if j < 0 else j, None))
+        elif b in WS:
             j = i
             while j < n and s[j] in WS:
                 j += 1
@@ -112,15 +121,15 @@ def tokens(s: bytes) -> list[Token]:
                 while m < n and s[m] == 61:
                     m += 1
                 if m < n and s[m] == 91:
-                    close = b"]" + b"=" * (m - k - 1) + b"]"
+                    level = m - k - 1
+                    close = b"]" + b"=" * level + b"]"
                     e = s.find(close, m + 1)
+                    stop = n if e < 0 else e
+                    diag = "unterminated_long_comment" if e < 0 else None
+                    if dialect == "lua51" and level == 0 and b"[[" in s[m + 1 : stop]:
+                        diag = "nested_long_bracket"
                     out.append(
-                        (
-                            "long_comment",
-                            i,
-                            n if e < 0 else e + len(close),
-                            "unterminated_long_comment" if e < 0 else None,
-                        )
+                        ("long_comment", i, n if e < 0 else e + len(close), diag)
                     )
                     i = out[-1][2]
                     continue
@@ -136,21 +145,22 @@ def tokens(s: bytes) -> list[Token]:
                 ("keyword" if s[i:j].decode() in KEYWORDS else "identifier", i, j, None)
             )
         elif 48 <= b <= 57 or b == 46 and i + 1 < n and 48 <= s[i + 1] <= 57:
-            j, diag = number_end(s, i)
+            j, diag = number_end(s, i, dialect)
             out.append(("number", i, j, diag))
         elif b == 91 and long_level(s, i)[0] is not None:
-            level, second = long_level(s, i)
-            assert level is not None
-            close = b"]" + b"=" * level + b"]"
+            string_level, second = long_level(s, i)
+            assert string_level is not None
+            close = b"]" + b"=" * string_level + b"]"
             e = s.find(close, second + 1)
-            out.append(
-                (
-                    "long_string",
-                    i,
-                    n if e < 0 else e + len(close),
-                    "unterminated_long_string" if e < 0 else None,
-                )
-            )
+            stop = n if e < 0 else e
+            diag = "unterminated_long_string" if e < 0 else None
+            if (
+                dialect == "lua51"
+                and string_level == 0
+                and b"[[" in s[second + 1 : stop]
+            ):
+                diag = "nested_long_bracket"
+            out.append(("long_string", i, n if e < 0 else e + len(close), diag))
         elif b in (34, 39):
             j, diag = i + 1, "unterminated_string"
             while j < n:
@@ -158,12 +168,12 @@ def tokens(s: bytes) -> list[Token]:
                 if c == b:
                     j, diag = j + 1, None
                     break
-                if c in (10, 13):
+                if c in (10, 13) or (c == 0 and dialect != "lua51"):
                     break
                 if c == 92:
                     pair = s[j + 1 : j + 3]
                     j = min(j + 2, n)
-                    if pair in (b"\r\n", b"\n\r"):
+                    if pair == b"\r\n" or (dialect == "lua51" and pair == b"\n\r"):
                         j += 1
                     elif pair[:1] == b"z":
                         while j < n and s[j] in WS:
@@ -253,6 +263,13 @@ PIECES = [
     b"+=",
     b"3.25",
     b"0x1.8p3",
+    b"0x1p4",
+    b"#!/usr/bin/env luau",
+    b"\\x",
+    b"\\xG0",
+    b"\\u{}",
+    b"\\u{110000}",
+    b"\\256",
     b"`",
     b"--",
     b"--[[",
@@ -338,7 +355,8 @@ def main() -> None:
         "}",
         "for i, bytes in ipairs(cases) do",
         "  local s = Source.new(bytes)",
-        "  local nt = tokens(s)",
+        "  for _, dialect in ipairs({'luau', 'lua51'}) do",
+        "  local nt = tokens(s, dialect)",
         "  local out = {}",
         "  while true do",
         "    local t = nt()",
@@ -350,7 +368,8 @@ def main() -> None:
         "    local l, c = s:position(off)",
         "    pos[#pos+1] = l .. ',' .. c",
         "  end",
-        "  print(i .. '|' .. table.concat(out, ' ') .. '|' .. table.concat(pos, ' '))",
+        "  print(i .. '|' .. dialect .. '|' .. table.concat(out, ' ') .. '|' .. table.concat(pos, ' '))",
+        "  end",
         "end",
     ]
     script.write_text("\n".join(lines))
@@ -361,27 +380,32 @@ def main() -> None:
     finally:
         script.unlink()
     got = run.stdout.splitlines()
-    assert run.returncode == 0 and len(got) == count, (
+    assert run.returncode == 0 and len(got) == count * 2, (
         run.returncode,
         run.stderr[-2000:],
     )
     bad = 0
-    for i, (case, line) in enumerate(zip(cases, got), 1):
-        _, toks, pos = line.split("|")
+    for line in got:
+        index, dialect, toks, pos = line.split("|")
+        case = cases[int(index) - 1]
         want_toks = " ".join(
-            f"{k}:{a}:{b}:{d if d else 'nil'}" for k, a, b, d in tokens(case)
+            f"{k}:{a}:{b}:{d if d else 'nil'}" for k, a, b, d in tokens(case, dialect)
         )
         want_pos = " ".join(f"{l},{c}" for l, c in positions(case))
         if toks != want_toks or pos != want_pos:
             bad += 1
             if bad <= 5:
                 print(
-                    f"MISMATCH case {i}: {case!r}\n  luau tokens {toks}\n  want tokens {want_toks}"
+                    f"MISMATCH case {index} ({dialect}): {case!r}\n  luau tokens {toks}\n  want tokens {want_toks}"
                     f"\n  luau pos {pos}\n  want pos {want_pos}"
                 )
     if bad:
-        raise SystemExit(f"seed={seed}: {bad} of {count} inputs differ from the model")
-    print(f"lexer and positions match the model on {count} inputs (seed {seed})")
+        raise SystemExit(
+            f"seed={seed}: {bad} of {count * 2} dialect-input pairs differ from the model"
+        )
+    print(
+        f"lexer and positions match the model on {count} inputs in both dialects (seed {seed})"
+    )
 
 
 if __name__ == "__main__":

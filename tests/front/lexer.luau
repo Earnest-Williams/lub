@@ -7,9 +7,9 @@ else
     tokens = dofile("front/lexer.luau")
 end
 
-local function check(bytes, expected, eofDiagnostic)
+local function check(bytes, expected, eofDiagnostic, dialect)
     local source = Source.new(bytes)
-    local nextToken = tokens(source)
+    local nextToken = tokens(source, dialect)
     local cursor, index = 0, 0
     while true do
         local token = assert(nextToken())
@@ -40,12 +40,13 @@ local escaped = '"a' .. string.char(92,13,10,92,34) .. 'b"'
 check(escaped, {{"string",escaped}})
 -- Numerals: Lua reads greedily, then validates; Luau adds _ and 0b.
 for _, good in ipairs({"0", "42", "3.", ".5", "3.25", "1e10", "1E+5", "2.5e-3", ".5e2", "0x1F", "0XfF",
-                "0x.8", "0x1.8p3", "0x1P-2", "0b1010", "1_000_000", "0xFF_FF", "0B1_0"}) do
+                "0b1010", "1_000_000", "0xFF_FF", "0B1_0"}) do
     check(good, {{"number", good}})
 end
-for _, bad in ipairs({"1..2", "42...", "3x", "1e", "1e+", "0x", "0xg", "0b2", "1.2.3", "08z"}) do
+for _, bad in ipairs({"1..2", "42...", "3x", "1e", "1e+", "0x", "0xg", "0b2", "1.2.3", "08z", "0x.8", "0x1.8p3", "0x1p4", "0x1P-2"}) do
     check(bad, {{"number", bad, "malformed_number"}})
 end
+check("0x1p4", {{"number", "0x1p4"}}, nil, "lua51")
 check("a..5", {{"identifier","a"}, {"symbol",".."}, {"number","5"}})
 check("x.y", {{"identifier","x"}, {"symbol","."}, {"identifier","y"}})
 check("1 ..2", {{"number","1"}, {"whitespace"," "}, {"symbol",".."}, {"number","2"}})
@@ -108,6 +109,13 @@ check("x+=1 y//=2 s..=t f:()->T? @native", {{"identifier","x"}, {"symbol","+="},
     {"symbol","->"}, {"identifier","T"}, {"symbol","?"}, {"whitespace"," "}, {"symbol","@"},
     {"identifier","native"}})
 check("`", {{"interp_simple","`","unterminated_interpolation"}})
+check("#!/usr/bin/env luau\nreturn 1", {{"shebang", "#!/usr/bin/env luau"}, {"whitespace", "\n"},
+    {"keyword", "return"}, {"whitespace", " "}, {"number", "1"}})
+check("#!/usr/bin/env lua", {{"shebang", "#!/usr/bin/env lua"}}, nil, "lua51")
+check("x\n#!", {{"identifier", "x"}, {"whitespace", "\n"}, {"symbol", "#"}, {"unrecognized", "!", "unrecognized_byte"}})
+check("[[x[[y]]", {{"long_string", "[[x[[y]]", "nested_long_bracket"}}, nil, "lua51")
+check("[[x[[y]]", {{"long_string", "[[x[[y]]"}})
+check("[=[x[[y]=]", {{"long_string", "[=[x[[y]=]"}}, nil, "lua51")
 check("", {})
 for byte = 0, 255 do
     check(string.char(byte))

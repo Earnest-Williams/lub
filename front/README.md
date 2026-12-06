@@ -9,11 +9,23 @@ Pass a `Source` to `parse`; it returns the tree, diagnostics, and peak
 nesting. `syntax.print(tree, source)` reconstructs the original bytes, and
 `syntax.check(tree, source)` checks ownership, ordering, and spans.
 
+## Known limitations
+
 P1 is a parser prototype, not a compiler or type checker. Lub systems syntax,
 Lua 5.4 syntax, evaluation, and semantic name resolution are out of scope.
+In particular, the parser does not enforce type-function capture rules.
+The numeral scanner still rejects tight concatenation after some numerals
+that the pin accepts, such as `0x1..2` and `1e2..3`; put whitespace
+around `..`. The two file loaders have different hash-line edge cases.
+The parser consistently treats a byte-zero `#!` line as trivia and rejects
+Unicode escape values above U+10FFFF even if the pinned decoder wraps them.
 Lua 5.4 runs the test harness; it is not an input dialect. Recovery can lose the
 structure of damaged statements, never their bytes. The 200-level nesting limit
 keeps the unfinished statement and all later tokens in one error node.
+The Luau oracle is excluded for measured nesting above 100; those cases
+still run the local invariants. Diagnostics are ordered by discovery,
+not by source offset. The lexer scans the whole source before parsing;
+source-size, token, diagnostic and cancellation limits are not implemented.
 [The syntax-tree contract](../docs/spec/syntax-tree.md) describes the pinned
 oracle's JSON and location conventions and what can be compared.
 
@@ -43,17 +55,23 @@ bash tests/front/milestone.sh ci luau
 bash tests/front/milestone.sh ci lua5.4
 bash tests/front/milestone.sh full luau
 bash tests/front/milestone.sh full lua5.4
+bash tests/front/milestone.sh full luau 7 8
 git diff --stat origin/main...front/p1-parser
 ```
 
 Both profiles run the standalone Lua unit suites; verify all 180 pinned
 sources and project fixtures; check pinned AST structure and locations;
-run the lexer differential, oracle probes, and Python lint; and benchmark
+run the lexer differential, handwritten acceptance table, generated
+rejection gates for both dialects, and Python lint; and benchmark
 a 1 MiB conformance file. CI uses 1,000 programs per Luau generator kind,
 1,000 Lua 5.1 programs, and 2,000 mutations. The full P1 profile uses
 2,000 programs per Luau generator kind for each of seeds 1 and 2,
 2,000 Lua 5.1 programs, and 10,000 Luau mutations across the reference
-and generated corpora. It requires successful recovery of all valid
+and generated corpora, including typed chunks and one-byte edits inside
+literals. Pass two distinct seeds to reproduce a rotated full run.
+The workflow also runs the full profile weekly on the default branch
+and supports manual runs; it prints both seeds and uses the workflow
+run number as the first seed unless manually supplied. It requires successful recovery of all valid
 statement kinds and at least 90% untouched-suffix preservation; an
 additional 1,000 Lua 5.1 mutations check that dialect's recovery.
 Milestone results, including the measured timings, are recorded in
@@ -68,6 +86,7 @@ unit entry point and the exact seed and corpus arguments.
 ```sh
 .seed/build/luau tests/front/recovery.luau
 python3 tests/front/test_oracle.py
+python3 tests/front/test_acceptance.py
 python3 tests/front/test_interpolation.py
 python3 tests/front/test_locations.py --interpreter .seed/build/luau
 python3 tests/front/differential.py .seed/build/luau 20261205 5000

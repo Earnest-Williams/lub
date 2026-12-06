@@ -53,7 +53,7 @@ local function range(span)
     return span.missingFirst, span.missingFirst
 end
 
-local function node(kind, children)
+local function node(kind, children, dialect)
     local n = {tag = "node", kind = kind, children = children or {}}
     local span = {}
     for _, child in ipairs(n.children) do
@@ -61,6 +61,7 @@ local function node(kind, children)
     end
     n.first, n.limit = range(span)
     bounds[n] = span
+    if dialect then n.dialect = dialect end
     return n
 end
 
@@ -104,7 +105,8 @@ end
 local nodeFields = {tag = true, kind = true, first = true, limit = true, children = true}
 
 local function check(tree, source)
-    local reference = lexTokens(source)
+    local dialect = type(tree) == "table" and tree.dialect or nil
+    local reference = lexTokens(source, dialect)
     local violations, seen = {}, {}
     local position, eofCount = 1, 0
 
@@ -165,7 +167,11 @@ local function check(tree, source)
 
     local function checkFields(item, children)
         for key, value in pairs(item) do
-            if not nodeFields[key] and not children[value] then
+            if key == "dialect" then
+                if item ~= tree or item.kind ~= "Chunk" or (value ~= "luau" and value ~= "lua51") then
+                    report("invalid dialect metadata")
+                end
+            elseif not nodeFields[key] and not children[value] then
                 local count = arraySize(value)
                 if not count then
                     report("named field does not refer to a direct child or child list")

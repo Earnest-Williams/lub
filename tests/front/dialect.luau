@@ -35,5 +35,18 @@ check("continue", "continue")
 check("return `hello`", "interpolated_string")
 check("return 1 // 2", "compound_or_floor_div")
 check("x += 1", "compound_assignment")
+check("return @native function() end", "attribute")
+check("type function f() end", "type_function")
+check("export type function f() end", "type_function")
+
+local source = Source.new("return 1")
+for _, accepted in ipairs({{}, {dialect = "luau"}, {dialect = "lua51"}}) do
+    local _, diagnostics = parse(source, accepted)
+    assert(#diagnostics == 0)
+end
+for _, rejected in ipairs({"Lua", "lua54", "", false, 51, {}}) do
+    local ok, err = pcall(parse, source, {dialect = rejected})
+    assert(not ok and tostring(err):find("unknown parser dialect", 1, true))
+end
 
 print("dialect tests passed")

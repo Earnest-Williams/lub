@@ -5,6 +5,15 @@ on:
   push:
     branches: [main, front/p1-parser]
 
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First full-gate seed (defaults to the run number)
+        required: false
+        type: string
+
 permissions:
   contents: read
 
@@ -12,7 +21,7 @@ jobs:
   test:
     name: Front-end (${{ matrix.interpreter }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +49,16 @@ jobs:
           cmake -S .seed/luau -B .seed/build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
           cmake --build .seed/build --target Luau.Repl.CLI Luau.Ast.CLI --parallel 4
       - name: Run the P1 parser gate
-        run: bash tests/front/milestone.sh ci "$INTERPRETER"
+        run: |
+          if [[ $EVENT == schedule || $EVENT == workflow_dispatch ]]; then
+            seed=${FIRST_SEED:-$GITHUB_RUN_NUMBER}
+            [[ $seed =~ ^[0-9]{1,15}$ ]] || { echo "::error::Invalid seed: $seed"; exit 2; }
+            second=$((10#$seed + 1))
+            bash tests/front/milestone.sh full "$INTERPRETER" "$seed" "$second"
+          else
+            bash tests/front/milestone.sh ci "$INTERPRETER"
+          fi
         env:
           INTERPRETER: ${{ matrix.interpreter }}
+          EVENT: ${{ github.event_name }}
+          FIRST_SEED: ${{ inputs.seed }}

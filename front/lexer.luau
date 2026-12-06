@@ -37,10 +37,14 @@ local function longLevel(bytes, opener)
     return nil, cursor
 end
 
-local function longString(bytes, first)
+local function longString(bytes, first, dialect)
     local level, second = longLevel(bytes, first + 1)
     local close = "]" .. string.rep("=", level) .. "]"
-    local _, last = string.find(bytes, close, second + 1, true)
+    local closing, last = string.find(bytes, close, second + 1, true)
+    if dialect == "lua51" and level == 0
+        and string.find(string.sub(bytes, second + 1, (closing or #bytes + 1) - 1), "[[", 1, true) then
+        return last or #bytes, "nested_long_bracket"
+    end
     if last then
         return last
     end
@@ -50,7 +54,7 @@ end
 -- Lua reads a numeral greedily (digits, '.', exponent signs) and then
 -- validates it, so "1..2" and "3x" are one malformed token. Luau also allows
 -- '_' separators and 0b binary literals.
-local function numeral(bytes, first)
+local function numeral(bytes, first, dialect)
     local start = first + 1
     local exponent = "[Ee]"
     local prefix = string.lower(string.sub(bytes, start, start + 1))
@@ -72,16 +76,19 @@ local function numeral(bytes, first)
     local text = string.gsub(string.sub(bytes, start, cursor - 1), "_", "")
     local valid = string.find(text, "^%d+%.?%d*$") or string.find(text, "^%.%d+$")
         or string.find(text, "^%d+%.?%d*[Ee][+-]?%d+$") or string.find(text, "^%.%d+[Ee][+-]?%d+$")
-        or string.find(text, "^0[Xx]%x+%.?%x*$") or string.find(text, "^0[Xx]%.%x+$")
-        or string.find(text, "^0[Xx]%x+%.?%x*[Pp][+-]?%d+$") or string.find(text, "^0[Xx]%.%x+[Pp][+-]?%d+$")
-        or string.find(text, "^0[Bb][01]+$")
+        or string.find(text, "^0[Xx]%x+$") or string.find(text, "^0[Bb][01]+$")
+    if not valid and dialect == "lua51" then
+        valid = string.find(text, "^0[Xx]%x+%.?%x*$") or string.find(text, "^0[Xx]%.%x+$")
+            or string.find(text, "^0[Xx]%x+%.?%x*[Pp][+-]?%d+$") or string.find(text, "^0[Xx]%.%x+[Pp][+-]?%d+$")
+    end
     return cursor - 1, not valid and "malformed_number" or nil
 end
 
-local function escapeEnd(bytes, cursor)
+local function escapeEnd(bytes, cursor, dialect)
     local escaped, following = string.byte(bytes, cursor + 2, cursor + 3)
     cursor = math.min(cursor + 2, #bytes)
-    if (escaped == 13 and following == 10) or (escaped == 10 and following == 13) then
+    if (escaped == 13 and following == 10)
+        or (dialect == "lua51" and escaped == 10 and following == 13) then
         return cursor + 1
     end
     if escaped == 122 then
@@ -92,17 +99,17 @@ local function escapeEnd(bytes, cursor)
     return cursor
 end
 
-local function quoted(bytes, first)
+local function quoted(bytes, first, dialect)
     local quote = string.byte(bytes, first + 1)
     local cursor = first + 1
     while cursor < #bytes do
         local byte = string.byte(bytes, cursor + 1)
         if byte == quote then
             return cursor + 1
-        elseif byte == 10 or byte == 13 then
+        elseif byte == 10 or byte == 13 or (byte == 0 and dialect ~= "lua51") then
             break
         elseif byte == 92 then
-            cursor = escapeEnd(bytes, cursor)
+            cursor = escapeEnd(bytes, cursor, dialect)
         else
             cursor = cursor + 1
         end
@@ -139,7 +146,7 @@ local function interpolation(bytes, first, continued, holes)
     return lastKind, cursor, "unterminated_interpolation"
 end
 
-local function scan(source, first, holes)
+local function scan(source, first, holes, dialect)
     local bytes = source.bytes
     if first == #bytes then
         return {
@@ -147,7 +154,7 @@ local function scan(source, first, holes)
             diagnostic = #holes > 0 and "unterminated_interpolation" or nil,
         }
     end
-    local skipped = trivia(source, first)
+    local skipped = trivia(source, first, dialect)
     if skipped then return skipped end
 
     local start = first + 1
@@ -159,10 +166,10 @@ local function scan(source, first, holes)
         kind = keywords[string.sub(bytes, start, limit)] and "keyword" or "identifier"
     elseif string.find(char, "[0-9]") or (char == "." and string.find(string.sub(bytes, start + 1, start + 1), "[0-9]")) then
         kind = "number"
-        limit, diagnostic = numeral(bytes, first)
+        limit, diagnostic = numeral(bytes, first, dialect)
     elseif char == "'" or char == '"' then
         kind = "string"
-        limit, diagnostic = quoted(bytes, first)
+        limit, diagnostic = quoted(bytes, first, dialect)
     elseif char == "`" then
         kind, limit, diagnostic = interpolation(bytes, first, false, holes)
     elseif char == "}" and holes[#holes] == 0 then
@@ -170,7 +177,7 @@ local function scan(source, first, holes)
         kind, limit, diagnostic = interpolation(bytes, first, true, holes)
     elseif char == "[" and longLevel(bytes, start) then
         kind = "long_string"
-        limit, diagnostic = longString(bytes, first)
+        limit, diagnostic = longString(bytes, first, dialect)
     else
         local depth = holes[#holes]
         if depth then
@@ -200,12 +207,12 @@ local function scan(source, first, holes)
     return {kind = kind, first = first, limit = limit, diagnostic = diagnostic}
 end
 
-return function(source)
+return function(source, dialect)
     local cursor = 0
     local holes = {}
     return function()
         if cursor > #source.bytes then return nil end
-        local token = scan(source, cursor, holes)
+        local token = scan(source, cursor, holes, dialect)
         cursor = token.kind == "eof" and cursor + 1 or token.limit
         return token
     end

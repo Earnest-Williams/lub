@@ -102,6 +102,8 @@ def lub_mark(n: Ast, shape: Shape, *, statement: bool = False) -> Shape:
     if not LOCATIONS.get():
         return shape
     first, limit = n["first"], projected_limit(n)
+    if n["kind"] == "FunctionExpr":
+        first = function_start(n)
     if statement:
         limit = n.get("semiLimit", limit)
         if n["kind"] in {"FunctionStat", "LocalFunctionStat"}:
@@ -169,7 +171,7 @@ def upstream_location_count(value: object) -> int:
     kind = value.get("type")
     count = int(
         isinstance(kind, str)
-        and kind.startswith(("AstExpr", "AstStat"))
+        and (kind.startswith(("AstExpr", "AstStat")) or kind == "AstAttr")
         and "location" in value
     )
     return count + sum(
@@ -444,7 +446,20 @@ def lub_block(n: Ast, *, location: bool = True) -> Shape:
 
 
 def upstream_block(n: Ast) -> Shape:
-    return oracle_mark(n, ("Block", *(upstream(child) for child in n["body"])))
+    return oracle_mark(
+        n,
+        (
+            "Block",
+            *(
+                (
+                    ("TypeFunctionStat", child["debugname"], upstream(child))
+                    if child["type"] == "AstExprFunction"
+                    else upstream(child)
+                )
+                for child in n["body"]
+            ),
+        ),
+    )
 
 
 def lub_func(n: Ast) -> Shape:
@@ -501,9 +516,22 @@ def lub_if(n: Ast) -> Shape:
 def lub(n: Ast) -> Shape:
     shape = lub_shape(n)
     k = n["kind"]
+    if k == "TypeFunctionStat":
+        return shape
     if k.endswith("Stat"):
         return lub_mark(n, shape, statement=True)
     return lub_mark(n, shape) if k.endswith("Expr") else shape
+
+
+def lub_attributes(n: Ast) -> Shape:
+    return tuple(
+        lub_mark(a, ("Attribute", txt(field(a, "name"))))
+        for a in fields(n, "attributes")
+    )
+
+
+def upstream_attributes(n: Ast) -> Shape:
+    return tuple(oracle_mark(a, ("Attribute", a["name"])) for a in n["attributes"])
 
 
 def lub_shape(n: Ast) -> Shape:
@@ -548,7 +576,10 @@ def lub_shape(n: Ast) -> Shape:
             return ("Method", receiver, args)
         return ("Call", base, args)
     if k == "FunctionExpr":
-        return lub_func(field(n, "body"))
+        return (
+            *lub_func(field(n, "body")),
+            lub_attributes(n),
+        )
     if k == "IfExpr":
         return ("IfExpr", *(lub(field(n, key)) for key in ("condition", "yes", "no")))
     if k == "TableExpr":
@@ -610,7 +641,7 @@ def lub_shape(n: Ast) -> Shape:
         )
     if k in {"FunctionStat", "LocalFunctionStat"}:
         name = field(n, "name")
-        attrs = tuple(txt(field(a, "name")) for a in fields(n, "attributes"))
+        attrs = lub_attributes(n)
         func = lub_func(field(n, "body"))
         if LOCATIONS.get():
             func = marked(func, function_start(n), n["limit"])
@@ -621,6 +652,10 @@ def lub_shape(n: Ast) -> Shape:
             attrs,
             func,
         )
+    if k == "TypeFunctionStat":
+        func = (*lub_func(field(n, "body")), ())
+        func = marked(func, function_start(n), n["limit"]) if LOCATIONS.get() else func
+        return (k, txt(field(n, "name")), func)
     if k == "TypeAliasStat":
         return (
             k,
@@ -685,7 +720,7 @@ def upstream_shape(n: Ast) -> Shape:
             return ("Method", upstream(n["func"]), args)
         return ("Call", upstream(n["func"]), args)
     if k == "AstExprFunction":
-        return upstream_func(n)
+        return (*upstream_func(n), upstream_attributes(n))
     if k == "AstExprIfElse":
         return (
             "IfExpr",
@@ -756,7 +791,7 @@ def upstream_shape(n: Ast) -> Shape:
             "LocalFunctionStat" if local else "FunctionStat",
             name["name"] if local else upstream(name),
             bool(func.get("self")),
-            tuple(a["name"] for a in func["attributes"]),
+            upstream_attributes(func),
             oracle_mark(func, upstream_func(func)),
         )
     if k == "AstStatTypeAlias":
@@ -832,6 +867,10 @@ def uses_luau_types(value: object) -> bool:
             and (
                 kind.startswith(("AstType", "AstStatDeclare"))
                 or kind in {"AstStatTypeAlias", "AstExprTypeAssertion"}
+                or (
+                    kind == "AstStatBlock"
+                    and any(item["type"] == "AstExprFunction" for item in value["body"])
+                )
             )
         ) or any(uses_luau_types(item) for item in value.values())
     if isinstance(value, list):
@@ -931,7 +970,7 @@ def main() -> None:
     check = "structurally and by location" if args.locations else "structurally"
     print(f"{compared - failures}/{compared} files agree {check} with pinned luau-ast")
     if args.locations:
-        print(f"{nodes} expression and statement locations compared")
+        print(f"{nodes} expression, statement and attribute locations compared")
     if args.untyped_corpus:
         print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
     print(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make seeded, single-edit mutations at lexical token boundaries."""
+"""Make seeded, single-edit mutations at token boundaries and inside literals."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import random
 from differential import tokens
 from oracle import reference_files
 
-KINDS = ("delete", "duplicate", "insert", "swap", "truncate")
+KINDS = ("delete", "duplicate", "insert", "swap", "truncate", "literal")
 INSERTIONS = (
     b"end",
     b"else",
@@ -39,6 +39,9 @@ INSERTIONS = (
     b"?",
     b"break",
     b"continue",
+    b"read",
+    b"write",
+    b"@unknown",
     b"yield",
     b"x",
     b"42",
@@ -56,23 +59,51 @@ def inputs(paths: list[Path]) -> list[Path]:
 
 
 @lru_cache(maxsize=256)
-def token_spans(source: bytes) -> list[tuple[int, int]]:
+def token_spans(source: bytes, dialect: str) -> list[tuple[int, int]]:
     return [
         (first, limit)
-        for kind, first, limit, _ in tokens(source)
-        if kind not in {"whitespace", "line_comment", "long_comment", "eof"}
+        for kind, first, limit, _ in tokens(source, dialect)
+        if kind not in {"whitespace", "line_comment", "long_comment", "shebang", "eof"}
     ]
 
 
-def mutate(source: bytes, rng: random.Random) -> tuple[str, int, int, bytes]:
-    spans = token_spans(source)
+@lru_cache(maxsize=256)
+def literal_bytes(source: bytes, dialect: str) -> list[int]:
+    offsets: list[int] = []
+    for kind, first, limit, _ in tokens(source, dialect):
+        if kind in {
+            "string",
+            "interp_simple",
+            "interp_begin",
+            "interp_mid",
+            "interp_end",
+        }:
+            offsets.extend(range(first + 1, limit - 1))
+        elif kind == "number":
+            offsets.extend(range(first, limit))
+    return offsets
+
+
+def mutate(
+    source: bytes, rng: random.Random, dialect: str
+) -> tuple[str, int, int, bytes]:
+    spans = token_spans(source, dialect)
     if not spans:
         raise ValueError("cannot mutate an empty token stream")
-    operations = (
-        KINDS if len(spans) > 1 else tuple(kind for kind in KINDS if kind != "swap")
+    literals = literal_bytes(source, dialect)
+    operations = tuple(
+        kind
+        for kind in KINDS
+        if (kind != "swap" or len(spans) > 1) and (kind != "literal" or literals)
     )
     while True:
         kind = rng.choice(operations)
+        if kind == "literal":
+            at = rng.choice(literals)
+            changed = rng.choice(
+                [char for char in b"0129xupG{}\\.\r\n" if char != source[at]]
+            )
+            return kind, at, at + 1, bytes((changed,))
         index = rng.randrange(len(spans) - (kind == "swap"))
         first, limit = spans[index]
         if kind == "delete":
@@ -108,8 +139,8 @@ def main() -> None:
     for path in inputs(args.sources):
         data = path.read_bytes()
         if any(
-            kind not in {"whitespace", "line_comment", "long_comment", "eof"}
-            for kind, _, _, _ in tokens(data)
+            kind not in {"whitespace", "line_comment", "long_comment", "shebang", "eof"}
+            for kind, _, _, _ in tokens(data, args.dialect)
         ):
             sources.append((path, data))
     if not sources:
@@ -120,7 +151,7 @@ def main() -> None:
     suffix = "lua" if args.dialect == "lua51" else "luau"
     for index in range(args.count):
         path, data = rng.choice(sources)
-        kind, first, limit, inserted = mutate(data, rng)
+        kind, first, limit, inserted = mutate(data, rng, args.dialect)
         out = args.out / f"{index:05}.{suffix}"
         out.write_bytes(data[:first] + inserted + data[limit:])
         out.with_suffix(".json").write_text(
@@ -138,6 +169,8 @@ def main() -> None:
             encoding="utf-8",
         )
         counts[kind] += 1
+    if args.count >= 100 and not counts["literal"]:
+        arg.error("no in-literal edits generated")
     print(f"{args.count} mutations (seed {args.seed}): {counts}")
 
 

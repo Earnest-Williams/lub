@@ -47,6 +47,9 @@ CASES = {
     "assign": node(STAT, "AstStatAssign"),
     "attribute": node(STAT + ".func.attributes.0", "AstAttr", name="native"),
     "attribute_checked": node(STAT + ".func.attributes.0", "AstAttr", name="checked"),
+    "attribute_expression": node(
+        STAT + ".values.0" + ".attributes.0", "AstAttr", name="native"
+    ),
     "binary": node(EXPR, "AstExprBinary", op="Add"),
     "block": node(STAT + ".body", "AstStatBlock"),
     "break": node(STAT + ".body.body.0", "AstStatBreak"),
@@ -135,6 +138,8 @@ CASES = {
     "paren": node(EXPR, "AstExprGroup"),
     "paren_type": node(TYPE + ".type", "AstTypeReference", name="number"),
     "repeat": node(STAT, "AstStatRepeat"),
+    "shebang": node(EXPR, "AstExprConstantNumber", value=1),
+    "type_function": node(STAT, "AstExprFunction", debugname="f"),
     "return": node(STAT, "AstStatReturn"),
     "singleton_false": node(TYPE, "AstTypeSingletonBool", value=False),
     "singleton_string": node(TYPE, "AstTypeSingletonString", value="yes"),
