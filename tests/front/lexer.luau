@@ -98,7 +98,7 @@ local zap = '"a' .. string.char(92) .. 'z\r\n  \n\tb"'
 check(zap, {{"string", zap}})
 -- Lua 5.4 and Luau operators.
 check("a//b<<1>>c&d|e~f::g", {{"identifier","a"}, {"symbol","//"}, {"identifier","b"},
-    {"symbol","<<"}, {"number","1"}, {"symbol",">>"}, {"identifier","c"}, {"symbol","&"},
+    {"symbol","<"}, {"symbol","<"}, {"number","1"}, {"symbol",">"}, {"symbol",">"}, {"identifier","c"}, {"symbol","&"},
     {"identifier","d"}, {"symbol","|"}, {"identifier","e"}, {"symbol","~"}, {"identifier","f"},
     {"symbol","::"}, {"identifier","g"}})
 check("x+=1 y//=2 s..=t f:()->T? @native", {{"identifier","x"}, {"symbol","+="},

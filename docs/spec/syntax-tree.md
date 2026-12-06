@@ -130,3 +130,29 @@ the structural comparison; a stand-alone semicolon is diagnosed.
 A call's opening parenthesis on a later line is ambiguous under the
 pin, including after a method name. No location equivalence is
 asserted by this structural comparison.
+
+## Type syntax verified for Step 5
+
+The tree retains declaration names, generic parameter order and defaults,
+table access modifiers, and the difference between array shorthand and an
+explicit indexer. A function's return annotation is a `ReturnTypeList`,
+even for one item; an explicit generic pack such as `F<(T)>` is a
+`TypePack`. Within generic arguments, a singleton list followed by
+`?`, `|`, or `&` instead becomes a parenthesized type. The pinned
+dialects do not treat `<<` or `>>` as compound tokens: for example,
+`F<<T>(T) -> G<T>>` uses separate angle brackets.
+
+Leading `|` and `&` create composite nodes even with one member.
+Repeated `?` tokens remain in the tree; the structural mapping inserts
+one synthetic `nil` at the first optional marker of a composite.
+Unparenthesized unions and intersections cannot be mixed. `type` and
+`export` remain identifiers in ordinary variable and call contexts.
+
+The structural oracle compares type defaults in declaration order within
+each of the type and pack groups. Pinned JSON omits generic names and
+table access modifiers, so the focused CST tests assert those independently.
+The pinned encoder can serialize the same variadic argument pack twice
+when a single function type is written as a return annotation, for
+example `function f(): (...number) -> string end`. The normalized return
+list drops only a duplicated tail matching the inner arguments' entire
+serialized node, including its source location.

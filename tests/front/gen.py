@@ -116,9 +116,67 @@ def statement(rng: random.Random, depth: int, inside_loop: bool = False) -> str:
     return f"do {fragment()}; return ({value}) end"
 
 
+def type_expr(rng: random.Random, depth: int) -> str:
+    atoms = ("A", "B", "number", "nil", "true", "false", '"red"', "M.Key", "Never<>")
+    if depth <= 0 or rng.randrange(5) == 0:
+        return rng.choice(atoms)
+
+    def sub() -> str:
+        return type_expr(rng, depth - 1)
+
+    mode = rng.randrange(13)
+    if mode == 0:
+        return f"Box<Vector<{sub()}>>"
+    if mode == 1:
+        return f"Pair<({sub()}), (...number), Tail...>"
+    if mode == 2:
+        return f"{{read item: {sub()}, write [string]: {sub()}; ['fixed']: false}}"
+    if mode == 3:
+        return f"{{{sub()}}}"
+    if mode == 4:
+        return f"| ({sub()}) | nil"
+    if mode == 5:
+        return f"& ({sub()}) & {{key: B}}"
+    if mode == 6:
+        return f"({sub()})?"
+    if mode == 7:
+        return f"<U, V...>(x: ({sub()}), V...) -> (({sub()}), ...number)"
+    if mode == 8:
+        return f"typeof(({expr(rng, 2)}))"
+    if mode == 9:
+        return f"() -> () -> ({sub()})"
+    if mode == 10:
+        return f"({sub()})"
+    if mode == 11:
+        return f"Box<({sub()}) | nil>"
+    return f"(...({sub()})) -> Tail..."
+
+
+def typed_chunk(rng: random.Random, index: int) -> str:
+    depth = 1 + index % 4
+
+    def ty() -> str:
+        return type_expr(rng, depth)
+
+    exported = rng.choice(("", "export "))
+    return "\n".join(
+        (
+            f"{exported}type T<A = number, Tail... = ({ty()}, ...string)> = {ty()}",
+            f"local type: {ty()}, value: {ty()} = a, b",
+            f"local function f<U, P...>(x: {ty()}, ...: P...): (({ty()}), P...)",
+            f"    for i: number = 1, 2 do value = x :: ({ty()}) end",
+            f"    for a: {ty()}, b: number in iter do print(a, b) end",
+            "    return x, ...",
+            "end",
+            f"function mod:method(x: {ty()}, ...: {ty()}): () return end",
+            f"return function(p: {ty()}): {ty()} return p end, (value :: ({ty()}))",
+        )
+    )
+
+
 def main() -> None:
     arg = argparse.ArgumentParser(description=__doc__)
-    arg.add_argument("--kind", choices=("expr", "chunk"), required=True)
+    arg.add_argument("--kind", choices=("expr", "chunk", "typed"), required=True)
     arg.add_argument("--count", type=int, required=True)
     arg.add_argument("--seed", type=int, required=True)
     arg.add_argument("--out", type=Path, required=True)
@@ -130,6 +188,8 @@ def main() -> None:
     for i in range(args.count):
         if args.kind == "expr":
             value = "return " + expr(rng, 1 + i % 8)
+        elif args.kind == "typed":
+            value = typed_chunk(rng, i)
         else:
             body = [statement(rng, i % 5) for _ in range(1 + i % 4)]
             body.append("return (" + expr(rng, 1 + i % 4) + ")")

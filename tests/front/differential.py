@@ -17,7 +17,7 @@ KEYWORDS = set(
     "and break do else elseif end false for function if in local nil not or "
     "repeat return then true until while".split()
 )
-COMPOUND = ("... //= ..= .. == ~= <= >= // :: << >> += -= *= /= %= ^= ->").split()
+COMPOUND = ("... //= ..= .. == ~= <= >= // :: += -= *= /= %= ^= ->").split()
 SYMBOLS = set("+-*/%^#=<>;:,().{}[]&|~?@")
 VALID_NUMBER = re.compile(rb"""(?x)
     (\d+\.?\d*|\.\d+)([eE][+-]?\d+)?

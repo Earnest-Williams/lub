@@ -103,24 +103,168 @@ def txt(n: Ast) -> str:
     return cast(str, n["text"])
 
 
+def ast_list(n: Ast) -> tuple[Shape | None, ...]:
+    types, tail = n["types"], n.get("tailType")
+    if len(types) == 1 and types[0].get("type") == "AstTypeFunction":
+        args = types[0]["argTypes"]
+        if tail is not None and args.get("tailType") == tail:
+            tail = None
+    return tuple(ast_type(t) for t in types) + ((ast_type(tail),) if tail else ())
+
+
+def lub_list(n: Ast) -> tuple[Shape | None, ...]:
+    return tuple(lub_type(t) for t in fields(n, "items"))
+
+
+def lub_defaults(n: Ast) -> tuple[object, ...]:
+    generic = optional(n, "generics")
+    entries = fields(generic, "parameters") if generic else []
+    return tuple(
+        tuple(
+            lub_type(default)
+            for entry in entries
+            if bool(optional(entry, "dots")) == pack
+            and (default := optional(entry, "default"))
+        )
+        for pack in (False, True)
+    )
+
+
 def ast_type(n: Ast | None) -> Shape | None:
     if n is None:
         return None
-    if n["type"] == "AstTypeReference":
-        return ("Type", n.get("prefix"), n["name"])
-    if n["type"] == "AstTypePackGeneric":
+    k = n["type"]
+    if isinstance(k, dict):
+        return ("GroupType", ast_type(k))
+    if k == "AstTypeReference":
+        return (
+            "Type",
+            n.get("prefix"),
+            n["name"],
+            tuple(ast_type(t) for t in n["parameters"]),
+        )
+    if k == "AstTypePackGeneric":
         return ("Pack", n["genericName"])
-    raise ValueError(f"unsupported P1 type stub: {n['type']}")
+    if k == "AstTypePackVariadic":
+        return ("Variadic", ast_type(n["variadicType"]))
+    if k == "AstTypePackExplicit":
+        return ("ExplicitPack", ast_list(n["typeList"]))
+    if k in {"AstTypeUnion", "AstTypeIntersection"}:
+        return (k.removeprefix("AstType"), tuple(ast_type(t) for t in n["types"]))
+    if k == "AstTypeTypeof":
+        return ("Typeof", upstream(n["expr"]))
+    if k in {"AstTypeSingletonBool", "AstTypeSingletonString"}:
+        return ("Singleton", n["value"])
+    if k == "AstTypeFunction":
+        args = ast_list(n["argTypes"])
+        names = n["argNames"]
+        return (
+            "FunctionType",
+            tuple(
+                (names[i]["name"] if i < len(names) and names[i] else None, t)
+                for i, t in enumerate(args)
+            ),
+            ast_list(n["returnTypes"]),
+        )
+    if k == "AstTypeTable":
+        indexer = n.get("indexer")
+        return (
+            "TableType",
+            tuple((p["name"], ast_type(p["propType"])) for p in n["props"]),
+            (
+                (ast_type(indexer["indexType"]), ast_type(indexer["resultType"]))
+                if indexer
+                else None
+            ),
+        )
+    raise ValueError(f"unsupported oracle type: {k}")
 
 
 def lub_type(n: Ast | None) -> Shape | None:
     if n is None:
         return None
-    name = txt(field(n, "name"))
-    if n["kind"] == "GenericTypePack":
-        return ("Pack", name)
-    prefix = optional(n, "prefix")
-    return ("Type", txt(prefix) if prefix else None, name)
+    k = n["kind"]
+    if k == "TypeReference":
+        prefix = optional(n, "prefix")
+        return (
+            "Type",
+            txt(prefix) if prefix else None,
+            txt(field(n, "name")),
+            (
+                tuple(lub_type(t) for t in fields(n, "arguments"))
+                if "arguments" in n["fields"]
+                else ()
+            ),
+        )
+    if k == "GenericTypePack":
+        return ("Pack", txt(field(n, "name")))
+    if k == "VariadicTypePack":
+        return ("Variadic", lub_type(field(n, "annotation")))
+    if k == "TypePack":
+        return ("ExplicitPack", lub_list(n))
+    if k == "GroupedType":
+        return ("GroupType", lub_type(field(n, "inner")))
+    if k in {"UnionType", "IntersectionType"}:
+        return (
+            k.removesuffix("Type"),
+            tuple(
+                lub_type(t) if "fields" in t else ("Type", None, "nil", ())
+                for t in fields(n, "items")
+            ),
+        )
+    if k == "TypeofType":
+        return ("Typeof", lub(field(n, "value")))
+    if k == "SingletonType":
+        literal = txt(field(n, "literal"))
+        return (
+            "Singleton",
+            (
+                literal == "true"
+                if literal in {"true", "false"}
+                else string_value(literal)
+            ),
+        )
+    if k == "FunctionType":
+        return (
+            "FunctionType",
+            tuple(
+                (
+                    (txt(field(t, "name")), lub_type(field(t, "annotation")))
+                    if t["kind"] == "NamedType"
+                    else (None, lub_type(t))
+                )
+                for t in fields(n, "args")
+            ),
+            lub_list(field(n, "returns")),
+        )
+    if k == "TableType":
+        indexer = optional(n, "indexer")
+        array = optional(n, "array")
+        return (
+            "TableType",
+            tuple(
+                (
+                    (
+                        string_value(txt(name))
+                        if name["kind"] != "identifier"
+                        else txt(name)
+                    ),
+                    lub_type(field(p, "value")),
+                )
+                for p in fields(n, "props")
+                for name in (field(p, "name"),)
+            ),
+            (
+                (lub_type(field(indexer, "key")), lub_type(field(indexer, "value")))
+                if indexer
+                else (
+                    (("Type", None, "number", ()), lub_type(field(array, "value")))
+                    if array
+                    else None
+                )
+            ),
+        )
+    raise ValueError(f"unsupported Lub type: {k}")
 
 
 def lub_block(n: Ast) -> Shape:
@@ -140,6 +284,7 @@ def upstream_block(n: Ast) -> Shape:
 
 def lub_func(n: Ast) -> Shape:
     vararg = optional(n, "vararg")
+    returns = optional(n, "returns")
     return (
         "Function",
         tuple(
@@ -148,20 +293,19 @@ def lub_func(n: Ast) -> Shape:
         ),
         bool(vararg),
         lub_type(optional(vararg, "annotation")) if vararg else None,
-        tuple(lub_type(t) for t in fields(n, "returns")),
+        lub_list(returns) if returns else None,
         lub_block(field(n, "body")),
     )
 
 
 def upstream_func(n: Ast) -> Shape:
-    returns = n.get("returnAnnotation") or {}
+    returns = n.get("returnAnnotation")
     return (
         "Function",
         tuple((a["name"], ast_type(a.get("luauType"))) for a in n["args"]),
         n["vararg"],
         ast_type(n.get("varargAnnotation")),
-        tuple(ast_type(t) for t in returns.get("types", []))
-        + ((ast_type(returns["tailType"]),) if returns.get("tailType") else ()),
+        ast_list(returns) if returns else None,
         upstream_block(n["body"]),
     )
 
@@ -296,6 +440,14 @@ def lub(n: Ast) -> Shape:
             attrs,
             lub_func(field(n, "body")),
         )
+    if k == "TypeAliasStat":
+        return (
+            k,
+            txt(field(n, "name")),
+            bool(optional(n, "exported")),
+            lub_defaults(n),
+            lub_type(field(n, "value")),
+        )
     if k in {"BreakStat", "ContinueStat"}:
         return (k,)
     if k in {"Chunk", "Block"}:
@@ -415,6 +567,17 @@ def upstream(n: Ast) -> Shape:
             tuple(a["name"] for a in func["attributes"]),
             upstream_func(func),
         )
+    if k == "AstStatTypeAlias":
+        return (
+            "TypeAliasStat",
+            n["name"],
+            n["exported"],
+            tuple(
+                tuple(ast_type(t) for t in n[key])
+                for key in ("generics", "genericPacks")
+            ),
+            ast_type(n["value"]),
+        )
     if k in {"AstStatBreak", "AstStatContinue"}:
         return (k.removeprefix("AstStat") + "Stat",)
     if k == "AstStatBlock":
@@ -475,7 +638,9 @@ def uses_luau_types(value: object) -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="*", type=Path)
-    parser.add_argument("--untyped-corpus", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--untyped-corpus", action="store_true")
+    group.add_argument("--pinned-corpus", action="store_true")
     parser.add_argument("--luau-source", type=Path, default=LUAU_SOURCE)
     parser.add_argument("--interpreter", default=str(ROOT / ".seed/build/luau"))
     parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
@@ -489,10 +654,10 @@ def main() -> None:
     )
     corpus = (
         {p.resolve() for p in reference_files(args.luau_source)}
-        if args.untyped_corpus
+        if args.untyped_corpus or args.pinned_corpus
         else set()
     )
-    if args.untyped_corpus:
+    if corpus:
         test_reference_corpus(args.luau_source, args.luau_ast)
     paths = sorted(set(paths) | corpus)
     if not paths:
@@ -511,7 +676,7 @@ def main() -> None:
             oracle_rows = pool.map(lambda path: reference(path, args.luau_ast), batch)
             selected = []
             for path, tree in zip(batch, oracle_rows, strict=True):
-                if path in corpus and uses_luau_types(tree):
+                if args.untyped_corpus and path in corpus and uses_luau_types(tree):
                     print(
                         f"typed (Step 5): {path.relative_to(args.luau_source.resolve())}"
                     )
@@ -544,7 +709,7 @@ def main() -> None:
     print(
         f"{compared - failures}/{compared} files agree structurally with pinned luau-ast"
     )
-    if corpus:
+    if args.untyped_corpus:
         print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
     if failures or not compared:
         raise SystemExit(1)

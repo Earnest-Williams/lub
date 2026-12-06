@@ -129,19 +129,245 @@ local function parse(source, options)
         return items
     end
 
-    local function typeAtom()
+    local parseType, typeAtom, typeSuffix, packOrType, typeReturns
+
+    local function followedBy(value)
+        return raw[i+1] and text(source, raw[i+1]) == value
+    end
+
+    local function typeError(item, detail)
+        diagnostics[#diagnostics + 1] = {
+            code = "expected_type", first = item.first, limit = item.limit, detail = detail,
+        }
+    end
+
+    local function isPack(item)
+        return item.kind == "GenericTypePack" or item.kind == "VariadicTypePack" or item.kind == "TypePack"
+    end
+
+    local function explicitPrefixPack()
         local children = {}
-        local name = identifier(children)
         if at("...") then
+            take(children)
+            local annotation = add(children, parseType())
+            return node("VariadicTypePack", children, {annotation = annotation})
+        elseif atKind("identifier") and followedBy("...") then
+            local name = take(children)
             take(children)
             return node("GenericTypePack", children, {name = name})
         end
-        if at(".") then
+    end
+
+    local function genericList(defaults)
+        local children, parameters = {}, {}
+        take(children)
+        local seenPack, seenDefault
+        repeat
+            local parts = {}
+            local name = identifier(parts)
+            local dots = at("...") and take(parts) or nil
+            if dots then
+                seenPack = true
+            elseif seenPack then
+                typeError(name, "generic types precede type packs")
+            end
+            local default
+            if defaults and at("=") then
+                seenDefault = true
+                take(parts)
+                default = add(parts, dots and packOrType() or parseType())
+                if dots and not isPack(default) then typeError(default, "expected a type pack default") end
+            elseif seenDefault then
+                typeError(name, "expected a default")
+            end
+            parameters[#parameters + 1] = add(children, node("GenericParameter", parts, {
+                name = name, dots = dots, default = default,
+            }))
+            if not at(",") then break end
             take(children)
-            local target = identifier(children)
-            return node("TypeReference", children, {prefix = name, name = target})
+        until not peek()
+        exact(children, ">")
+        return node("GenericList", children, {parameters = parameters})
+    end
+
+    local function tableType()
+        local children, props, indexer, array = {}, {}
+        take(children)
+        while peek() and not at("}") do
+            local parts = {}
+            local access
+            if (at("read") or at("write")) and not followedBy(":") then access = take(parts) end
+            if at("[") then
+                take(parts)
+                local stringKey = atKind("string") or atKind("long_string")
+                local key = stringKey and take(parts) or add(parts, parseType())
+                exact(parts, "]")
+                exact(parts, ":")
+                local value = add(parts, parseType())
+                if stringKey then
+                    props[#props + 1] = add(children, node("TypeProperty", parts, {
+                        name = key, value = value, access = access,
+                    }))
+                else
+                    local item = add(children, node("TypeIndexer", parts, {key = key, value = value, access = access}))
+                    if indexer then typeError(key, "duplicate type indexer") else indexer = item end
+                end
+            elseif atKind("identifier") and followedBy(":") then
+                local name = take(parts)
+                take(parts)
+                local value = add(parts, parseType())
+                props[#props + 1] = add(children, node("TypeProperty", parts, {
+                    name = name, value = value, access = access,
+                }))
+            elseif #props == 0 and not indexer then
+                local value = add(parts, parseType())
+                array = add(children, node("TypeArray", parts, {value = value, access = access}))
+                break
+            else
+                break
+            end
+            if not at(",") and not at(";") then break end
+            take(children)
         end
-        return node("TypeReference", children, {name = name})
+        exact(children, "}")
+        return node("TableType", children, {props = props, indexer = indexer, array = array})
+    end
+
+    local function parenthesizedType(allowPack, returnContext, generics)
+        local children, items = {}, {}
+        if generics then add(children, generics) end
+        local opening = exact(children, "(")
+        local named
+        if not at(")") and peek() then
+            repeat
+                local pack = explicitPrefixPack()
+                if pack then
+                    items[#items + 1] = add(children, pack)
+                    break
+                end
+                if atKind("identifier") and followedBy(":") then
+                    local parts = {}
+                    local name = take(parts)
+                    take(parts)
+                    local annotation = add(parts, parseType())
+                    items[#items + 1] = add(children, node("NamedType", parts, {name = name, annotation = annotation}))
+                    named = true
+                else
+                    items[#items + 1] = add(children, parseType())
+                end
+                if not at(",") then break end
+                take(children)
+            until not peek()
+        end
+        exact(children, ")")
+        if at("->") or generics or named then
+            exact(children, "->")
+            local returns = add(children, typeReturns())
+            return node("FunctionType", children, {generics = generics, args = items, returns = returns})
+        end
+        local suffixFollows = at("?") or at("|") or at("&")
+        if #items == 1 and not isPack(items[1]) and (not allowPack or returnContext or suffixFollows) then
+            return node("GroupedType", children, {inner = items[1]})
+        end
+        if not allowPack then typeError(opening, "expected a function type") end
+        return node(returnContext and "ReturnTypeList" or "TypePack", children, {items = items})
+    end
+
+    typeAtom = function(allowPack, returnContext)
+        depth = depth + 1
+        local tok, result = peek(), nil
+        local children = {}
+        if checkDepth() then
+            result = node("ErrorType", {tok and wrap(advance()) or syntax.missing("type", raw[i].first)})
+        elseif at("{") then
+            result = tableType()
+        elseif at("(") or at("<") then
+            local generics = at("<") and genericList(false) or nil
+            result = parenthesizedType(allowPack, returnContext, generics)
+        elseif atKind("string") or atKind("long_string") or at("true") or at("false") then
+            local literal = take(children)
+            result = node("SingletonType", children, {literal = literal})
+        elseif atKind("identifier") or at("nil") then
+            local name = take(children)
+            local prefix, arguments
+            local nilType = text(source, name) == "nil"
+            if not nilType and at(".") then
+                take(children)
+                prefix, name = name, identifier(children)
+            elseif text(source, name) == "typeof" then
+                exact(children, "(")
+                local value = add(children, parseExpr(0))
+                exact(children, ")")
+                result = node("TypeofType", children, {value = value})
+            end
+            if not result then
+                if not nilType and at("<") then
+                    arguments = {}
+                    take(children)
+                    if not at(">") then
+                        repeat
+                            arguments[#arguments + 1] = add(children, packOrType())
+                            if not at(",") then break end
+                            take(children)
+                        until not peek()
+                    end
+                    exact(children, ">")
+                end
+                result = node("TypeReference", children, {prefix = prefix, name = name, arguments = arguments})
+            end
+        else
+            local atOffset = raw[i].first
+            local item = syntax.missing("type", atOffset)
+            typeError(item, "expected a type")
+            result = node("ErrorType", {item})
+        end
+        depth = depth - 1
+        return result
+    end
+
+    typeSuffix = function(first)
+        local children, items = {}, {}
+        local mode, optional
+        if first then items[1] = add(children, first) end
+        while at("?") or at("|") or at("&") do
+            local op = text(source, peek())
+            local token = take(children)
+            local nextMode = op == "&" and "IntersectionType" or "UnionType"
+            if mode and mode ~= nextMode then typeError(token, "parenthesize mixed union and intersection types") end
+            mode = mode or nextMode
+            if op ~= "?" then
+                items[#items + 1] = add(children, typeAtom(false))
+            elseif not optional then
+                optional = token
+                items[#items + 1] = token
+            end
+        end
+        return mode and node(mode, children, {items = items}) or first
+    end
+
+    parseType = function()
+        local first
+        if not at("|") and not at("&") then first = typeAtom(false) end
+        return typeSuffix(first)
+    end
+
+    packOrType = function()
+        local pack = explicitPrefixPack()
+        if pack then return pack end
+        local first
+        if not at("|") and not at("&") then first = typeAtom(true) end
+        if first and isPack(first) then return first end
+        return typeSuffix(first)
+    end
+
+    typeReturns = function()
+        local pack = explicitPrefixPack()
+        if pack then return node("ReturnTypeList", {pack}, {items = {pack}}) end
+        local first
+        if not at("|") and not at("&") then first = typeAtom(true, true) end
+        if first and first.kind == "ReturnTypeList" then return first end
+        local item = typeSuffix(first)
+        return node("ReturnTypeList", {item}, {items = {item}})
     end
 
     local function parameter()
@@ -150,26 +376,29 @@ local function parse(source, options)
         local name = isVararg and take(children) or identifier(children)
         local annotation
         if at(":") then
+            checkDialect(peek(), "type_annotation")
             take(children)
-            annotation = add(children, typeAtom())
+            if isVararg then
+                local pack
+                if atKind("identifier") and followedBy("...") then pack = explicitPrefixPack() end
+                if not pack then
+                    local element = parseType()
+                    pack = node("VariadicTypePack", {element}, {annotation = element})
+                end
+                annotation = add(children, pack)
+            else
+                annotation = add(children, parseType())
+            end
         end
         return node("Param", children, {name = name, annotation = annotation}), isVararg
     end
 
     local function functionBody()
-        local children, args, returns = {}, {}, {}
+        local children, args = {}, {}
         local generics
         if at("<") then
-            local items = {}
-            take(items)
-            repeat
-                identifier(items)
-                if at("...") then take(items) end
-                if not at(",") then break end
-                take(items)
-            until not peek()
-            exact(items, ">")
-            generics = add(children, node("GenericList", items))
+            checkDialect(peek(), "generic_list")
+            generics = add(children, genericList(false))
         end
         exact(children, "(")
         local vararg
@@ -187,21 +416,11 @@ local function parse(source, options)
             until not peek()
         end
         exact(children, ")")
+        local returns
         if at(":") then
+            checkDialect(peek(), "type_annotation")
             take(children)
-            if at("(") then
-                take(children)
-                if not at(")") then
-                    repeat
-                        returns[#returns + 1] = add(children, typeAtom())
-                        if not at(",") then break end
-                        take(children)
-                    until not peek()
-                end
-                exact(children, ")")
-            else
-                returns[1] = add(children, typeAtom())
-            end
+            returns = add(children, typeReturns())
         end
         local enclosingLoop = loopDepth
         loopDepth = 0
@@ -395,7 +614,7 @@ local function parse(source, options)
             if at("::") then
                 local op = wrap(advance())
                 checkDialect(op, "type_assertion")
-                local annotation = typeAtom()
+                local annotation = parseType()
                 left = node("TypeAssertionExpr", {left, op, annotation}, {inner = left, annotation = annotation})
             end
         end
@@ -430,7 +649,7 @@ local function parse(source, options)
         if at(":") then
             checkDialect(peek(), "type_annotation")
             take(children)
-            annotation = add(children, typeAtom())
+            annotation = add(children, parseType())
         end
         return node("Param", children, {name = name, annotation = annotation})
     end
@@ -654,12 +873,16 @@ local function parse(source, options)
             elseif i == start + 1 and ((t == "type" and atKind("identifier")) or (t == "export" and at("type")
                 and raw[i+1] and raw[i+1].kind == "identifier")) then
                 local children = {target.token}
-                if t == "export" then take(children) end
+                local exported = t == "export" and children[1] or nil
+                if exported then take(children) end
                 checkDialect(tok, "type_alias")
-                identifier(children)
+                local name = identifier(children)
+                local generics = at("<") and add(children, genericList(true)) or nil
                 exact(children, "=")
-                add(children, typeAtom())
-                return node("TypeAliasStat", children)
+                local value = add(children, parseType())
+                return node("TypeAliasStat", children, {
+                    exported = exported, name = name, generics = generics, value = value,
+                })
             end
             diagnostic("unexpected_token", tok, "expected assignment or call")
             return node("ErrorStat", {target})

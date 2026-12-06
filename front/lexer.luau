@@ -12,10 +12,10 @@ local keywords = {}
 for word in string.gmatch("and break do else elseif end false for function if in local nil not or repeat return then true until while", "%S+") do
     keywords[word] = true
 end
--- Longest match first. Lua 5.4 adds // :: << >> & | ~; Luau adds compound
+-- Longest match first. Lua 5.4 adds // :: & | ~; Luau adds compound
 -- assignment, -> for function types, ? for optional types and @ for attributes.
 local compound = {}
-for word in string.gmatch("... //= ..= .. == ~= <= >= // :: << >> += -= *= /= %= ^= ->", "%S+") do
+for word in string.gmatch("... //= ..= .. == ~= <= >= // :: += -= *= /= %= ^= ->", "%S+") do
     compound[word] = true
 end
 local symbols = "+-*/%^#=<>;:,().{}[]&|~?@"
