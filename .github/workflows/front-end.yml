@@ -1,0 +1,64 @@
+name: Front-end
+
+on:
+  pull_request:
+  push:
+    branches: [main, front/p1-parser]
+
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First full-gate seed (defaults to the run number)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Front-end (${{ matrix.interpreter }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        interpreter: [luau, lua5.4]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: luau-lang/luau
+          ref: 77642988c2a949b16568bb83ded1adc76906cc06
+          path: .seed/luau
+          persist-credentials: false
+      - name: Install Lua interpreters and Python checkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 lua5.1 mypy black
+          command -v luac5.1 >/dev/null || {
+            echo "::error::luac5.1 is required for the Lua 5.1 syntax oracle"
+            exit 1
+          }
+      - name: Build the pinned Luau CLI and AST oracle
+        run: |
+          cmake -S .seed/luau -B .seed/build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+          cmake --build .seed/build --target Luau.Repl.CLI Luau.Ast.CLI --parallel 4
+      - name: Run the P1 parser gate
+        run: |
+          if [[ $EVENT == schedule || $EVENT == workflow_dispatch ]]; then
+            seed=${FIRST_SEED:-$GITHUB_RUN_NUMBER}
+            [[ $seed =~ ^[0-9]{1,15}$ ]] || { echo "::error::Invalid seed: $seed"; exit 2; }
+            second=$((10#$seed + 1))
+            bash tests/front/milestone.sh full "$INTERPRETER" "$seed" "$second"
+          else
+            bash tests/front/milestone.sh ci "$INTERPRETER"
+          fi
+        env:
+          INTERPRETER: ${{ matrix.interpreter }}
+          EVENT: ${{ github.event_name }}
+          FIRST_SEED: ${{ inputs.seed }}
