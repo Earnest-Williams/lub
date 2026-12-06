@@ -1,2 +1,2 @@
--- binary expression
-return 1 + 2 * 3
+-- BinaryExpr records precedence and the operator name.
+return a + b * c

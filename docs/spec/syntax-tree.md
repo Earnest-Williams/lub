@@ -1,0 +1,104 @@
+# P1 syntax tree contract and pinned Luau mapping
+
+This is the prototype's intended tree contract, not a claim that the
+current parser implements it. The right-hand mappings below are
+verified by `tests/front/test_oracle.py` and `tests/front/corpus/`
+against upstream Luau revision
+`77642988c2a949b16568bb83ded1adc76906cc06`.
+
+## Trivia, tokens and nodes
+
+Offsets are zero-based byte offsets. Spans are half-open `[first, limit)`.
+The existing lexer emits whitespace, line comments and long comments.
+Each trivia item belongs to the `leading` list of the next real token,
+including the final `eof` token for trailing trivia.
+
+A token has `tag = "token"`, a `kind`, its own `first` and `limit`,
+and a `leading` list. Kinds are `keyword`, `identifier`, `number`,
+`string`, `long_string`, `interp_begin`, `interp_mid`, `interp_end`,
+`interp_simple`, `symbol`, `unrecognized`, and `eof`. Keep any
+lexer `diagnostic` unchanged. An inserted token has `missing = true`,
+`first == limit`, empty leading trivia and `text` naming the expected
+token. It prints no bytes.
+
+A node has `tag = "node"`, a `kind`, and a `children` list in source
+order. Named fields refer to elements of that same list, or lists of
+such elements. Each real token occurs exactly once in the tree. The
+root is `Chunk`, and its last child is `eof`. A node spans its first
+and last non-missing tokens; a node containing only missing tokens has
+a zero-width span at the first missing token. Printing visits the
+children in order, writing each token's leading trivia and its own
+bytes, reproducing the input exactly even after recovery.
+
+## Statements
+
+| P1 kind | Pinned Luau representation |
+| --- | --- |
+| `Chunk`, `Block` | `AstStatBlock`, at the root and in nested bodies respectively |
+| `LocalStat`, `LocalFunctionStat` | `AstStatLocal`, `AstStatLocalFunction` |
+| `FunctionStat` | `AstStatFunction`, with dotted and method names represented as index-name expressions |
+| `AssignStat`, `CompoundAssignStat` | `AstStatAssign`, `AstStatCompoundAssign` |
+| `CallStat` | `AstStatExpr` around an `AstExprCall` |
+| `DoStat` | An `AstStatBlock` in the enclosing statement list |
+| `WhileStat`, `RepeatStat`, `IfStat` | `AstStatWhile`, `AstStatRepeat`, `AstStatIf` |
+| `ElseIfClause`, `ElseClause` | Nested `AstStatIf` in `elsebody`, then an `AstStatBlock` in the final `elsebody` |
+| `NumericForStat`, `GenericForStat` | `AstStatFor`, `AstStatForIn` |
+| `ReturnStat`, `BreakStat`, `ContinueStat` | `AstStatReturn`, `AstStatBreak`, `AstStatContinue` |
+| `TypeAliasStat` | `AstStatTypeAlias`, with `exported` for `export type` |
+| `EmptyStat` | A legal trailing separator has no separate node. The pin **rejects** a lone semicolon. |
+| `ErrorStat` | `AstStatError` for a stray `)`; other errors can preserve the original kind (for example `local = 1` still yields `AstStatLocal`). |
+
+## Expressions and function parts
+
+| P1 kind | Pinned Luau representation |
+| --- | --- |
+| `NilExpr`, `TrueExpr`, `FalseExpr` | `AstExprConstantNil`, `AstExprConstantBool` with `value` |
+| `NumberExpr`, `StringExpr` | `AstExprConstantNumber`, `AstExprConstantString` (quoted and long strings) |
+| `InterpStringExpr`, `VarargExpr` | `AstExprInterpString` with `strings` and `expressions` arrays; `AstExprVarargs` |
+| `NameExpr` | `AstExprLocal` or `AstExprGlobal`; compare both as names |
+| `FieldExpr`, `IndexExpr` | `AstExprIndexName` with `op = "."`; `AstExprIndexExpr` |
+| `CallExpr`, `MethodCallExpr` | `AstExprCall`: `self = false` for parentheses, quoted or table arguments; `self = true` and colon index for method calls |
+| `FunctionExpr`, `TableExpr` | `AstExprFunction`, `AstExprTable` |
+| `ListField`, `NamedField`, `KeyedField` | `AstExprTableItem` with `kind` of `item`, `record`, or `general` |
+| `BinaryExpr`, `UnaryExpr`, `ParenExpr` | `AstExprBinary`, `AstExprUnary`, `AstExprGroup` |
+| `IfExpr`, `TypeAssertionExpr`, `ErrorExpr` | `AstExprIfElse`, `AstExprTypeAssertion`, `AstExprError` |
+| `FunctionBody`, `Param` | Function fields (including `body` as `AstStatBlock`); `args` entries are `AstLocal` with optional `luauType` |
+| `GenericList` | No list node. The pinned encoder emits empty `generics`/ `genericPacks` arrays even with explicit declarations. Pack references are observable in annotations. |
+| `Attribute` | `AstAttr` in the function's `attributes` array; tested with `native` and `checked` |
+
+## Luau types
+
+| P1 kind | Pinned Luau representation |
+| --- | --- |
+| `TypeReference` | `AstTypeReference`, optional `prefix` and `parameters` |
+| `FunctionType` | `AstTypeFunction`, with `argTypes` and `returnTypes` as `AstTypeList` |
+| `TableType` | `AstTypeTable`, properties and optional indexer; array shorthand supplies a `number` index |
+| `UnionType`, `IntersectionType` | `AstTypeUnion`, `AstTypeIntersection` |
+| `OptionalType` | No separate node; the encoder exposes a `nil` reference as a union member. `(number)? \| string` has three members. |
+| `TypeofType` | `AstTypeTypeof` with an expression child |
+| `SingletonType` | `AstTypeSingletonString` or `AstTypeSingletonBool` |
+| `ParenType` | Wire JSON for `AstTypeGroup` repeats the `type` key. Normal JSON decoding keeps the last value (an object for the inner type), not the preceding kind string. |
+| `VariadicType` | `AstTypePackVariadic` under the containing `AstTypeList.tailType` |
+| `TypePack` | `AstTypeList` for argument/return lists; an explicit generic pack such as `F<(number, string)>` is `AstTypePackExplicit`, containing `typeList` |
+| `GenericTypePack` | `AstTypePackGeneric` with `genericName` |
+| `ErrorType` | `AstTypeError` |
+
+The pinned AST dumper writes syntax diagnostics to **stderr** and the
+recovered JSON tree to **stdout**, returning 1 for rejected input. A
+failed invocation is not a syntax verdict. Locations are zero-based
+byte columns, with an exclusive end. The dumper's signed-byte escapes
+(for example JSON `\uffffffc3\uffffffa9` for UTF-8 `é`) are normalized
+before decoding into byte-valued Python strings. The literal text of an
+escaped backslash is not treated as an encoded byte.
+
+## Diagnostics
+
+Diagnostics are ordered by discovery, with `code`, `first`, `limit`
+and optional string `detail`. Preserve the existing lexer codes.
+The parser contract adds `unterminated_interpolation`, `expected_token`
+(with the expected text), `unexpected_token` (span of skipped tokens),
+`expected_expression`, `expected_type`, `expected_name`,
+`invalid_assignment_target`, `return_not_last`, `break_not_last`,
+`ambiguous_call`, `dialect_unsupported` (with the feature name), and
+`nesting_too_deep`. The reference parser decides grammar edge cases;
+this section does not claim that diagnostics are already implemented.

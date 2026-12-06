@@ -1,2 +1,2 @@
--- string literal
-return "hello"
+-- StringExpr records decoded bytes.
+return "é"

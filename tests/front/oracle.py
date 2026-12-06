@@ -1,106 +1,113 @@
 #!/usr/bin/env python3
-"""Oracle helpers for comparing against luau-ast and luac5.1.
-
-Requires the pinned Luau build at .seed/build/luau-ast (or equivalent).
-"""
+"""Read syntax from the pinned Luau AST dumper or check syntax with Lua 5.1."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import shutil
 import subprocess
-import sys
 from pathlib import Path
-from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+LUAU_AST = ROOT / ".seed" / "build" / "luau-ast"
+LUAU_SOURCE = ROOT / ".seed" / "luau"
+LUAU_REVISION = "77642988c2a949b16568bb83ded1adc76906cc06"
+PARSE_ERRORS = b"Parse errors were encountered:"
 
 
-def _decode_ffxx(s: str) -> str:
-    """Turn ￿ffXX sequences back into the corresponding bytes."""
-    result: list[str] = []
-    i = 0
-    while i < len(s):
-        if s.startswith("￿ff", i) and i + 6 <= len(s):
-            hex_part = s[i + 4 : i + 6]
-            try:
-                result.append(chr(int(hex_part, 16)))
-                i += 6
+def reference_files(root: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.suffix in {".lua", ".luau"}
+        and ".git" not in path.relative_to(root).parts
+        and path.is_file()
+    )
+
+
+def _normalize_byte_escapes(raw: bytes) -> bytes:
+    parts: list[bytes] = []
+    at = 0
+    while True:
+        slash = raw.find(b"\\", at)
+        if slash == -1:
+            parts.append(raw[at:])
+            return b"".join(parts)
+        parts.append(raw[at:slash])
+        if raw.startswith(b"\\uffffff", slash) and slash + 10 <= len(raw):
+            digits = raw[slash + 8 : slash + 10]
+            if (
+                all(digit in b"0123456789abcdefABCDEF" for digit in digits)
+                and int(digits, 16) >= 128
+            ):
+                parts.append(b"\\u00" + digits)
+                at = slash + 10
                 continue
-            except ValueError:
-                pass
-        result.append(s[i])
-        i += 1
-    return "".join(result)
+        parts.append(raw[slash : slash + 2])
+        at = slash + 2
 
 
-def luau_tree(path: Path, luau_ast: Path = Path("/tmp/luau-ast")) -> dict[str, Any]:
-    """Run luau-ast and return the parsed JSON tree (with ￿ffXX decoded)."""
+def _run_luau(path: Path, binary: Path) -> subprocess.CompletedProcess[bytes]:
     result = subprocess.run(
-        [str(luau_ast), str(path)],
+        [str(binary.resolve()), str(path.resolve())],
         capture_output=True,
-        text=True,
         check=False,
+        timeout=30,
     )
-    output = result.stdout
-    if "Parse errors were encountered:" in output:
-        # Still extract the JSON that follows.
-        json_start = output.find("{")
-        if json_start == -1:
-            raise RuntimeError(f"No JSON in luau-ast output for {path}")
-        output = output[json_start:]
-    try:
-        tree = json.loads(output)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Failed to parse luau-ast JSON for {path}: {exc}") from exc
-
-    def decode(obj: Any) -> Any:
-        if isinstance(obj, str):
-            return _decode_ffxx(obj)
-        if isinstance(obj, dict):
-            return {k: decode(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [decode(v) for v in obj]
-        return obj
-
-    return decode(tree)
-
-
-def luau_valid(path: Path, luau_ast: Path = Path("/tmp/luau-ast")) -> bool:
-    """True if luau-ast exits 0 and reports no parse errors."""
-    result = subprocess.run(
-        [str(luau_ast), str(path)],
-        capture_output=True,
-        text=True,
-        check=False,
+    diagnostics = result.stderr.startswith(PARSE_ERRORS)
+    if result.stdout and (
+        (result.returncode == 0 and not diagnostics)
+        or (result.returncode == 1 and diagnostics)
+    ):
+        return result
+    stderr = result.stderr.decode(errors="replace").strip()
+    raise RuntimeError(
+        f"luau-ast failed for {path} (exit {result.returncode}): {stderr}"
     )
-    return result.returncode == 0 and "Parse errors were encountered:" not in result.stdout
+
+
+def luau_tree(path: Path, luau_ast: Path = LUAU_AST) -> dict[str, object]:
+    result = _run_luau(path, luau_ast)
+    tree: object = json.loads(_normalize_byte_escapes(result.stdout))
+    if not isinstance(tree, dict) or not isinstance(tree.get("root"), dict):
+        raise ValueError(f"{path}: luau-ast output has no root object")
+    if not isinstance(tree.get("commentLocations"), list):
+        raise ValueError(f"{path}: luau-ast output has no commentLocations array")
+    return tree
+
+
+def luau_valid(path: Path, luau_ast: Path = LUAU_AST) -> bool:
+    return _run_luau(path, luau_ast).returncode == 0
 
 
 def lua51_valid(path: Path) -> bool | None:
-    """True if luac5.1 -p succeeds, None if luac5.1 is not installed."""
-    try:
-        result = subprocess.run(
-            ["luac5.1", "-p", str(path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode == 0
-    except FileNotFoundError:
+    binary = shutil.which("luac5.1")
+    if binary is None:
         return None
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    result = subprocess.run(
+        [binary, "-p", str(path.resolve())],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    if result.returncode not in {0, 1}:
+        raise RuntimeError(f"luac5.1 failed for {path} (exit {result.returncode})")
+    return result.returncode == 0
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print("Usage: oracle.py <file> [valid|tree]", file=sys.stderr)
-        sys.exit(2)
-    path = Path(sys.argv[1])
-    mode = sys.argv[2] if len(sys.argv) > 2 else "valid"
-    if mode == "valid":
-        print(luau_valid(path))
-    elif mode == "tree":
-        print(json.dumps(luau_tree(path), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=Path)
+    parser.add_argument("mode", nargs="?", choices=("valid", "tree"), default="valid")
+    parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
+    args = parser.parse_args()
+    if args.mode == "tree":
+        print(json.dumps(luau_tree(args.file, args.luau_ast), indent=2))
     else:
-        print(f"Unknown mode {mode}", file=sys.stderr)
-        sys.exit(2)
+        print(luau_valid(args.file, args.luau_ast))
 
 
 if __name__ == "__main__":
