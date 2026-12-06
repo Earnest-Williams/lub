@@ -1,0 +1,25 @@
+name: Front-end
+
+on:
+  pull_request:
+  push:
+    branches: [main, front/p1-parser]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua
+        run: sudo apt-get update && sudo apt-get install -y lua5.4 lua5.1
+      - name: Run unit tests under lua5.4
+        run: |
+          lua5.4 tests/front/source.luau
+          lua5.4 tests/front/trivia.luau
+          lua5.4 tests/front/lexer.luau
+          lua5.4 tests/front/roundtrip_more.luau
+          lua5.4 tests/front/expressions_basic.luau
+          lua5.4 tests/front/statements_basic.luau
+          lua5.4 tests/front/review_regressions.luau
+      - name: Note
+        run: echo "Full Luau oracle tests require the pinned build; this workflow runs the portable tests."

@@ -272,8 +272,10 @@ local function parse(source, options)
                     end
                 end
                 return syntax.node("AssignStat", children)
+            elseif expr and (expr.kind == "CallExpr" or expr.kind == "MethodCallExpr") then
+                return syntax.node("CallStat", {expr})
             else
-                -- Not an assignment; put back and fall through
+                -- Not a statement we handle; put back and fall through
                 i = startI
                 return nil
             end
