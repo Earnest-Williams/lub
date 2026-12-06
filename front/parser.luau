@@ -195,19 +195,16 @@ local function parse(source, options)
         if not tok then return nil end
         local t = text(source, tok)
         if t == "local" then
-            -- Consume the local statement until end of line or next statement starter (simplified)
-            local children = {}
+            local children = {wrap(advance())}
+            -- Consume until we see something that ends the statement or a terminator
             while peek() do
-                local nextTok = advance()
-                children[#children + 1] = wrap(nextTok)
-                if text(source, nextTok) == ";" then break end
-                -- Stop before next statement keyword for this prototype
+                local nextTok = peek()
                 local nt = text(source, nextTok)
-                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" then
-                    i = i - 1  -- put it back
-                    children[#children] = nil
+                if nt == "end" or nt == "else" or nt == "elseif" or nt == "until" or nt == "eof" then
                     break
                 end
+                children[#children + 1] = wrap(advance())
+                if nt == ";" then break end
             end
             return syntax.node("LocalStat", children)
         elseif t == "return" then
@@ -262,8 +259,24 @@ local function parse(source, options)
             end
             return syntax.node("FunctionStat", children)
         else
-            -- Fall back to expression statement or raw
-            return nil
+            -- Try to parse as an assignment or call statement
+            local startI = i
+            local expr = parseExpr(0)
+            local nextTok = peek()
+            if nextTok and (text(source, nextTok) == "=" or text(source, nextTok) == ",") then
+                local children = {expr}
+                while peek() and (text(source, peek()) == "=" or text(source, peek()) == ",") do
+                    children[#children + 1] = wrap(advance())
+                    if peek() then
+                        children[#children + 1] = parseExpr(0)
+                    end
+                end
+                return syntax.node("AssignStat", children)
+            else
+                -- Not an assignment; put back and fall through
+                i = startI
+                return nil
+            end
         end
     end
 
