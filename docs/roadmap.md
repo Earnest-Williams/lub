@@ -861,3 +861,12 @@ Agreed on 5 December 2026:
    where a glyph's use matches a Lub function exactly, and infix APL is
    available inside delimited `apl[[ ... ]]` expressions
    ([arrays](spec/arrays.md)).
+
+Agreed on 6 December 2026:
+
+7. **AVX2 in the systems tier:** typed, target-specific intrinsics
+   (`x86_64.avx2.loadu`, `xor`, `storeu`) over an opaque, local-only
+   vector type, bounds-checked through views and gated at compile time
+   by the build's hardware profile. No vector ABI, inline assembly or
+   portable vector types yet
+   ([decision 0002](decisions/0002-target-intrinsics.md)).
