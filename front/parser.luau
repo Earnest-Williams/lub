@@ -56,7 +56,11 @@ local function parse(source, options)
     local function parsePrimary()
         local tok = advance()
         if not tok or tok.kind == "eof" then
-            diagnostics[#diagnostics + 1] = {code = "expected_expression", first = (tok and tok.first) or 0, limit = (tok and tok.limit) or 0}
+            if tok and tok.kind == "eof" and #diagnostics == 0 then
+                -- empty file is fine
+            else
+                diagnostics[#diagnostics + 1] = {code = "expected_expression", first = (tok and tok.first) or 0, limit = (tok and tok.limit) or 0}
+            end
             return syntax.node("ErrorExpr", {})
         end
         local t = text(source, tok)
@@ -241,6 +245,22 @@ local function parse(source, options)
                 if text(source, nextTok) == "end" then break end
             end
             return syntax.node("IfStat", children)
+        elseif t == "for" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "end" then break end
+            end
+            return syntax.node("NumericForStat", children)  -- simplified; generic for later
+        elseif t == "function" then
+            local children = {wrap(advance())}
+            while peek() do
+                local nextTok = advance()
+                children[#children + 1] = wrap(nextTok)
+                if text(source, nextTok) == "end" then break end
+            end
+            return syntax.node("FunctionStat", children)
         else
             -- Fall back to expression statement or raw
             return nil
