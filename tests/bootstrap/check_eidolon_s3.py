@@ -145,14 +145,15 @@ def main():
                     platform_cases.add(name)
                 else:
                     rejected += 1
-        check_case(args, directories, static_array(4194304 - 8192), None)
-        check_case(args, directories, static_array(4194304 - 8192 + 1), PLATFORM)
+        # Zero-filled statics may fill the 512 MiB program range.
+        check_case(args, directories, static_array(536870912 - 8192), None)
+        check_case(args, directories, static_array(536870912 - 8192 + 1), PLATFORM)
     print(
         f"{len(CASES)} original cases, {args.count} generated/mutated (seed {args.seed}); "
         f"{admitted} J0-admitted, deterministic and no syscall; "
         f"{rejected} language refusals and {len(platform_cases)} platform refusals"
     )
-    print("4 MiB image-window boundary verified; platform cases: "
+    print("512 MiB program-range boundary verified; platform cases: "
           + ", ".join(sorted(platform_cases)))
     if failures or platform_cases != TOO_BIG:
         raise SystemExit(f"{failures} mismatches; expected the two original 1 GiB exceptions")
