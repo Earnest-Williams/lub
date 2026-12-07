@@ -1,0 +1,167 @@
+systems static handoff_artifact: [4194304]u8 = {..zero}
+systems static handoff_used: i64 = 0
+systems static handoff_manifest: [117]u8 = {..zero}
+systems static handoff_read_buffer: [4096]u8 = {..zero}
+systems static handoff_state: [8]i64 = {..zero}
+systems static handoff_words: [64]i64 = {..zero}
+systems static handoff_block: [64]u8 = {..zero}
+systems static handoff_partial: i64 = 0
+systems static handoff_count: i64 = 0
+
+systems function eidolon_handoff_buffer(data: []const u8): i64
+    local n: i64 = i64(#data)
+    if n > i64(#handoff_artifact)-handoff_used then return -1 end
+    local i: i64 = 0
+    while i < n do
+        handoff_artifact[handoff_used+i] = data[i]
+        i = i+1
+    end
+    handoff_used = handoff_used+n
+    return n
+end
+
+systems function handoff_word_at(data: []const u8, p: i64): i64
+    return (i64(data[p]) << 24) | (i64(data[p+1]) << 16) | (i64(data[p+2]) << 8) | i64(data[p+3])
+end
+
+systems function handoff_rotate(v: i64, n: i64): i64
+    return ((v >> n) | (v << (32-n))) & 0xffffffff
+end
+
+systems function handoff_sha_block(data: []const u8)
+    local constants: []const u8 = "\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2"
+    local i: i64 = 0
+    while i < 16 do
+        handoff_words[i] = handoff_word_at(data, i*4)
+        i = i+1
+    end
+    while i < 64 do
+        local u: i64 = handoff_words[i-15]
+        local v: i64 = handoff_words[i-2]
+        local s0: i64 = handoff_rotate(u, 7) ~ handoff_rotate(u, 18) ~ (u >> 3)
+        local s1: i64 = handoff_rotate(v, 17) ~ handoff_rotate(v, 19) ~ (v >> 10)
+        handoff_words[i] = (handoff_words[i-16]+s0+handoff_words[i-7]+s1) & 0xffffffff
+        i = i+1
+    end
+    local a: i64 = handoff_state[0]
+    local b: i64 = handoff_state[1]
+    local c: i64 = handoff_state[2]
+    local d: i64 = handoff_state[3]
+    local e: i64 = handoff_state[4]
+    local f: i64 = handoff_state[5]
+    local g: i64 = handoff_state[6]
+    local h: i64 = handoff_state[7]
+    i = 0
+    while i < 64 do
+        local upper: i64 = handoff_rotate(e, 6) ~ handoff_rotate(e, 11) ~ handoff_rotate(e, 25)
+        local choose: i64 = g ~ (e & (f ~ g))
+        local t1: i64 = (h+upper+choose+handoff_word_at(constants, i*4)+handoff_words[i]) & 0xffffffff
+        local lower: i64 = handoff_rotate(a, 2) ~ handoff_rotate(a, 13) ~ handoff_rotate(a, 22)
+        local maj: i64 = (a & b) | ((a | b) & c)
+        h = g
+        g = f
+        f = e
+        e = (d+t1) & 0xffffffff
+        d = c
+        c = b
+        b = a
+        a = (t1+lower+maj) & 0xffffffff
+        i = i+1
+    end
+    handoff_state[0] = (handoff_state[0]+a) & 0xffffffff
+    handoff_state[1] = (handoff_state[1]+b) & 0xffffffff
+    handoff_state[2] = (handoff_state[2]+c) & 0xffffffff
+    handoff_state[3] = (handoff_state[3]+d) & 0xffffffff
+    handoff_state[4] = (handoff_state[4]+e) & 0xffffffff
+    handoff_state[5] = (handoff_state[5]+f) & 0xffffffff
+    handoff_state[6] = (handoff_state[6]+g) & 0xffffffff
+    handoff_state[7] = (handoff_state[7]+h) & 0xffffffff
+end
+
+systems function handoff_sha_begin()
+    handoff_state[0] = 0x6a09e667
+    handoff_state[1] = 0xbb67ae85
+    handoff_state[2] = 0x3c6ef372
+    handoff_state[3] = 0xa54ff53a
+    handoff_state[4] = 0x510e527f
+    handoff_state[5] = 0x9b05688c
+    handoff_state[6] = 0x1f83d9ab
+    handoff_state[7] = 0x5be0cd19
+    handoff_partial = 0
+    handoff_count = 0
+end
+
+systems function handoff_sha_feed(data: []const u8)
+    local n: i64 = i64(#data)
+    local i: i64 = 0
+    handoff_count = handoff_count+n
+    while i < n do
+        if handoff_partial == 0 and n-i >= 64 then
+            handoff_sha_block(data:sub(i, i+64))
+            i = i+64
+        else
+            handoff_block[handoff_partial] = data[i]
+            i = i+1
+            handoff_partial = handoff_partial+1
+            if handoff_partial == 64 then
+                handoff_sha_block(handoff_block:view())
+                handoff_partial = 0
+            end
+        end
+    end
+end
+
+systems function handoff_sha_end(at: i64)
+    handoff_block[handoff_partial] = 128
+    handoff_partial = handoff_partial+1
+    if handoff_partial > 56 then
+        while handoff_partial < 64 do
+            handoff_block[handoff_partial] = 0
+            handoff_partial = handoff_partial+1
+        end
+        handoff_sha_block(handoff_block:view())
+        handoff_partial = 0
+    end
+    while handoff_partial < 56 do
+        handoff_block[handoff_partial] = 0
+        handoff_partial = handoff_partial+1
+    end
+    local i: i64 = 0
+    while i < 8 do
+        handoff_block[56+i] = u8(((handoff_count*8) >> (56-i*8)) & 255)
+        i = i+1
+    end
+    handoff_sha_block(handoff_block:view())
+    i = 0
+    while i < 32 do
+        handoff_manifest[at+i] = u8((handoff_state[i//4] >> (24-(i%4)*8)) & 255)
+        i = i+1
+    end
+end
+
+systems function eidolon_handoff_finish(): i32
+    if handoff_used == 0 then return 2 end
+    handoff_sha_begin()
+    handoff_sha_feed(handoff_artifact:sub(0, handoff_used))
+    handoff_sha_end(0)
+    handoff_sha_begin()
+    handoff_sha_feed(source_bytes:sub(0, source_size))
+    handoff_sha_end(32)
+    handoff_sha_begin()
+    while true do
+        local n: i64 = sys_read(1, handoff_read_buffer:view())
+        if n < 0 then return 2 end
+        if n == 0 then break end
+        handoff_sha_feed(handoff_read_buffer:sub(0, n))
+    end
+    handoff_sha_end(64)
+    local log: []const u8 = "Lub1 native build ok\n"
+    local i: i64 = 0
+    while i < i64(#log) do
+        handoff_manifest[96+i] = log[i]
+        i = i+1
+    end
+    send_all(4, handoff_artifact:sub(0, handoff_used))
+    if sys_write(3, handoff_manifest:sub(0, 96+i)) ~= 96+i then return 2 end
+    return 0
+end
