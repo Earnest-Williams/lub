@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 
-from compare import dump_batch
+from compare import checked_lexical_references, dump_batch
 from oracle import LUAU_SOURCE, ROOT, lua51_valid, reference_files
 
 
@@ -31,7 +31,7 @@ def main() -> None:
         }
     )
     corpus = reference_files(LUAU_SOURCE) if args.accepted_corpus else []
-    failures, checked, accepted, rejected, omitted = 0, 0, 0, 0, 0
+    failures, checked, accepted, rejected, omitted, references = 0, 0, 0, 0, 0, 0
     with ThreadPoolExecutor(max_workers=8) as pool:
         for from_corpus, items in ((False, paths), (True, corpus)):
             for offset in range(0, len(items), 48):
@@ -47,11 +47,19 @@ def main() -> None:
                         batch.append((path, want))
                 if not batch:
                     continue
-                actual = dump_batch([p for p, _ in batch], interpreter, dialect="lua51")
+                actual = dump_batch(
+                    [p for p, _ in batch],
+                    interpreter,
+                    True,
+                    dialect="lua51",
+                    resolve=True,
+                )
                 for (p, want), got in zip(batch, actual, strict=True):
                     checked += 1
                     accepted += int(bool(want))
                     rejected += int(not want)
+                    if want and not got["diagnostics"]:
+                        references += len(checked_lexical_references(got))
                     if (
                         bool(want) != (not got["diagnostics"])
                         or got["violations"]
@@ -65,6 +73,7 @@ def main() -> None:
     print(
         f"{checked-failures}/{checked} agree with luac5.1 ({accepted} accept, {rejected} reject); {omitted} non-Lua-5.1 upstream files excluded"
     )
+    print(f"{references} value names resolved in accepted Lua 5.1 inputs")
     if failures or not checked:
         raise SystemExit(1)
 

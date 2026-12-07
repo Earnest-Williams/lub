@@ -258,16 +258,11 @@ The design doc's milestones are marked **[M1]** to **[M4]**.
   by chunk. The output is a lossless syntax tree.
 - Name resolution, constant folding and scope analysis (including what
   later supports `goto`, labels and to-be-closed variables).
-  - Deferred from the P1 parser (PR #19): reject a Luau type function that
-    references an outer local, as the pinned Luau parser does ("Type
-    function cannot reference outer local"). The parser prototype builds
-    its tree without name resolution, so it accepts
-    `local x = 1 type function f() return x end`; `tests/front/types.luau`
-    pins that behaviour. The resolver must reject this and the same
-    capture through a nested function. A local declared inside the type
-    function (even one shadowing the outer name) and a global with the
-    same name stay legal. Update that fixture and the
-    known-limitations note in `front/README.md` when this lands.
+  - The P1 lexical resolver identifies locals, upvalues and globals.
+    In resolved mode it reports `type_function_outer_local` for a
+    type function referencing a runtime local outside its own boundary,
+    including through a nested ordinary function. An inner local that
+    shadows the name, and an unbound global, remain legal.
 - Luau type annotations are parsed and then erased in the ordinary tier.
   Systems-tier types are checked: sized integers, floats, structs, pointers,
   views, function types, layout and alignment rules.

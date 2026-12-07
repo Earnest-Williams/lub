@@ -29,9 +29,11 @@ local function quote(s)
     return table.concat(out)
 end
 
-local function dump(bytes, locations, mode, path, evidence)
+local function dump(bytes, locations, mode, path, evidence, resolve)
     local source = Source.new(bytes)
-    local tree, diagnostics, peak = parse(source, {dialect = mode or (path and dialect.dialect_for(path, source))})
+    local tree, diagnostics, peak, resolution = parse(source, {
+        dialect = mode or (path and dialect.dialect_for(path, source)), resolve = resolve,
+    })
     local errors = syntax.check(tree, source)
     local printed = syntax.print(tree, source)
     local parts = {}
@@ -131,6 +133,31 @@ local function dump(bytes, locations, mode, path, evidence)
     end
     emit('],"nesting":' .. tostring(peak) .. ',"lossless":')
     emit(tostring(printed == bytes))
+    if resolution then
+        emit(',"references":[')
+        for i, ref in ipairs(resolution.references) do
+            if i > 1 then emit(",") end
+            emit("[")
+            emit(quote(ref.name)); emit(",")
+            emit(quote(ref.namespace)); emit(",")
+            emit(quote(ref.kind)); emit(",")
+            emit(quote(point(ref.token.first))); emit(",")
+            emit(ref.declaration and quote(point(ref.declaration.token.first)) or "null"); emit(",")
+            emit(tostring(ref.forbidden == true))
+            emit("]")
+        end
+        emit('],"upvalues":[')
+        for i, fn in ipairs(resolution.functions) do
+            if i > 1 then emit(",") end
+            emit("[")
+            for j, capture in ipairs(fn.upvalues) do
+                if j > 1 then emit(",") end
+                emit(quote(capture.name))
+            end
+            emit("]")
+        end
+        emit("]")
+    end
     emit("}")
     return table.concat(parts)
 end

@@ -51,6 +51,7 @@ python3 tests/front/test_oracle.py
 python3 tests/front/test_mutate.py
 python3 tests/front/test_interpolation.py
 python3 tests/front/test_locations.py --interpreter "$runtime"
+python3 tests/front/test_resolution.py --interpreter "$runtime"
 python3 tests/front/differential.py "$runtime" "${seeds[0]}" 5000
 mypy --strict tests/front/*.py
 black --check --line-length 88 tests/front/*.py
@@ -74,7 +75,7 @@ python3 tests/front/test_acceptance.py --interpreter "$runtime" \
 python3 tests/front/roundtrip.py --pinned-corpus "$runtime" >"$work/roundtrip.log" ||
     { cat "$work/roundtrip.log"; exit 1; }
 tail -n1 "$work/roundtrip.log"
-python3 tests/front/compare.py --pinned-corpus --locations --interpreter "$runtime" "${generated[@]}"
+python3 tests/front/compare.py --pinned-corpus --locations --resolve --interpreter "$runtime" "${generated[@]}"
 python3 tests/front/compare51.py --accepted-corpus --interpreter "$runtime" "$work/lua51"
 
 python3 tests/front/mutate.py --from .seed/luau --count "$mutations" --seed "${seeds[0]}" --out "$work/mut-ref"

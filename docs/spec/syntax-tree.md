@@ -53,9 +53,11 @@ bytes, reproducing the input exactly even after recovery.
 | `EmptyStat` | A legal trailing separator has no separate node. The pin **rejects** a lone semicolon. |
 | `ErrorStat` | `AstStatError` for a stray `)`; other errors can preserve the original kind (for example `local = 1` still yields `AstStatLocal`). |
 
-The pinned Luau parser rejects type functions that capture an outer local.
-P1 still produces a `TypeFunctionStat` without diagnostics for that case:
-enforcing capture requires semantic name resolution, outside this contract.
+The tree retains a `TypeFunctionStat` even if it references an outer local.
+With `{resolve = true}`, Lub reports `type_function_outer_local`
+at the reference token and keeps its declaration span. The pinned Luau AST
+does not retain the reference in its error expression; that recovery
+representation is not part of the CST contract.
 
 ## Expressions and function parts
 
@@ -197,11 +199,13 @@ examples are in [location conventions](../../tests/front/location_exceptions.md)
 
 Pass `{dialect = "lua51"}` to parse with Lua 5.1 restrictions. Whole-file
 callers can use `dialect_for(path, source)` from `front/dialect.luau`:
-a `.lua` suffix or exact first line `--!lua51` selects Lua 5.1. Raw
-source passed to the parser still defaults to Luau. The parsed `Chunk`
-records its dialect so `syntax.check` can verify mode-specific token
-boundaries and trivia. An explicit dialect
-other than `"lua51"` or `"luau"` is a caller error, not a source diagnostic.
+the exact first lines `--!lua51` and `--!lub` override the suffix.
+Otherwise `.lua` selects Lua 5.1 and `.lub` selects Lub. Raw source
+passed to the parser still defaults to Luau. The parsed `Chunk` records
+its dialect so `syntax.check` can verify mode-specific token boundaries
+and trivia. Explicit dialects are `"lua51"`, `"luau"`, and `"lub"`.
+Lub mode currently accepts the same ordinary syntax as Luau, not the
+systems tier.
 Rejected dialect
 features stay in the lossless tree and get a diagnostic at the
 introducing token (the `type` token for an exported alias).
@@ -282,5 +286,8 @@ before parsing; the nesting budget does not bound lexing or input size.
 the local milestone runner and both CI profiles. The full profile checks
 the 180 reference sources with no diagnostics, lossless reproduction,
 structural and location agreement, acceptance on generated inputs,
-mutation recovery, and the 1 MiB performance gate. Name resolution,
-type checking, and the Lub dialect are outside this contract.
+mutation recovery, and the 1 MiB performance gate. The conformance
+gate also compares lexical bindings with the pinned Luau AST.
+[Resolution](../../front/README.md#lexical-resolution) is a separate
+result and does not change the tree schema; type checking is outside
+this contract.

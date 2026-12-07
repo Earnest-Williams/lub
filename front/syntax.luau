@@ -168,7 +168,7 @@ local function check(tree, source)
     local function checkFields(item, children)
         for key, value in pairs(item) do
             if key == "dialect" then
-                if item ~= tree or item.kind ~= "Chunk" or (value ~= "luau" and value ~= "lua51") then
+                if item ~= tree or item.kind ~= "Chunk" or (value ~= "luau" and value ~= "lua51" and value ~= "lub") then
                     report("invalid dialect metadata")
                 end
             elseif not nodeFields[key] and not children[value] then
