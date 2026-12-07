@@ -14,6 +14,9 @@ from lub0_model import reference
 BASE = 0x60000000
 PAGE = 4096
 MAX_EIDOLON = 4 * 1024 * 1024
+# Zero-filled statics may run past the image window to the end of
+# Eidolon's program range; file bytes may not.
+MAX_EIDOLON_RANGE = 512 * 1024 * 1024
 STACK = 0x6474E551
 HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
 PROGRAM = struct.Struct("<IIQQQQQQ")
@@ -44,7 +47,7 @@ def shape(image):
         raise ValueError("expected R, RX, optional RW and non-executable GNU_STACK")
     if rows[-1][3] or rows[-1][5] or rows[-1][6]:
         raise ValueError("GNU_STACK must have zero address and sizes")
-    next_page = BASE
+    next_page = file_end = BASE
     for _, _, off, address, _, filesz, memsz, align in rows[:-1]:
         if not (
             address == next_page and off == address - BASE and align == PAGE
@@ -52,11 +55,14 @@ def shape(image):
         ):
             raise ValueError("invalid PT_LOAD placement, bounds or alignment")
         next_page = (address + memsz + PAGE - 1) & -PAGE
+        if filesz:
+            file_end = (address + filesz + PAGE - 1) & -PAGE
     if offset + phsize * phnum > rows[0][5]:
         raise ValueError("headers are not in the file bytes of the read-only segment")
     if entry != rows[1][3] or not rows[1][5]:
         raise ValueError("entry stub is not at the start of the code")
-    return len(image) > MAX_EIDOLON or next_page - BASE > MAX_EIDOLON
+    return (len(image) > MAX_EIDOLON or file_end - BASE > MAX_EIDOLON
+            or next_page - BASE > MAX_EIDOLON_RANGE)
 
 
 def compiled(compiler, cwd, source):

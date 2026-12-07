@@ -15,9 +15,12 @@ or seed. The compiler executable built by the command is still a Linux
 tool. Running the compiler itself on Eidolon is not part of J2.
 
 The default Linux driver retains the full 1 GiB S3 static-storage limit.
-The Eidolon unit checks the planned file and mapped image against the
-ABI pin's 4 MiB limit before writing an ELF. The fixed, page-separated
-mapping then occupies at most 1,024 image pages. The language validates
+The Eidolon unit checks the planned file against the ABI pin's 4 MiB
+image window and the whole image against its 512 MiB program range
+before writing an ELF. File bytes therefore occupy at most 1,024 image
+pages. Zero-filled statics past them are mapped by Eidolon as anonymous
+memory and charged to the launch's memory budget, so a program with
+large statics needs `run --memory` at least that large. The language validates
 the whole program before these checks: an S3 refusal is never renamed to
 a platform refusal. A platform refusal exits 1, writes
 `lub1: platform limit exceeded at byte N` to standard error (where
@@ -67,7 +70,7 @@ accepted input twice, runs pinned Eidolon's `elf-admit` on each output,
 and disassembles the entire file-backed executable segment with
 GNU `objdump`. It distinguishes a real `syscall` instruction from
 the same two bytes in an immediate operand. It also checks the exact
-4 MiB image boundary and reports the two 1 GiB platform refusals
+512 MiB program-range boundary and reports the two 1 GiB platform refusals
 separately from S3 language refusals.
 
 The optional Q35 smoke test exercises the emitted programs directly

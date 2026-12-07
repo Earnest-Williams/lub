@@ -42,7 +42,9 @@ systems function platform_check_image()
         image_end = elf_rw_at + data_size
         output_end = elf_rw_at + 1
     end
-    if image_end > 4194304 or output_end > 4194304 then
+    -- File bytes stay in the 4 MiB image window; zero-filled statics may
+    -- run on to the end of the 512 MiB program range (Eidolon M1).
+    if image_end > 536870912 or output_end > 4194304 then
         send_all(2, "lub1: platform limit exceeded at byte ")
         send_all(2, decimal_bytes(source_size))
         send_all(2, "\n")
