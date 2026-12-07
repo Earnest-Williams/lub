@@ -19,12 +19,15 @@ bodies, so function calls and static references can point forward. Scope
 and expression checks precede publication; a rejected chunk writes no
 ELF. The bootstrap back end emits x86-64 directly, with frame slots for
 locals, System V register arguments and separate branches for traps.
-It does not yet produce M1's typed IR, DWARF or checked results. Linux
+For a chunk that starts with `--!lub` it also compiles the M1 forms in
+[the M1 note](../../docs/j6-m1.md): records, checked results and DWARF
+line and frame tables. It does not produce M1's typed IR. Linux
 entry, raw I/O and trap delivery live in the platform stub unit. The build
 helper resolves the manifest's `@platform` slot to `linux.lub`, or to the
 file named by `LUB1_PLATFORM_UNIT`. The unit supplies native stubs and may
 check the planned image limits before the platform-independent writer
-emits the ELF. J1 supplies only the Linux unit.
+emits the ELF. J1 supplied the Linux unit; J2 added the Eidolon unit,
+`platform/eidolon/s3.lub`, which `tools/build_lub1_eidolon.sh` selects.
 
 Output uses a read-only header and constant segment at `0x60000000`,
 then an executable segment, an optional writable static segment and a

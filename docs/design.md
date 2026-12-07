@@ -1,7 +1,10 @@
 # Lub design
 
-**Status: design direction, agreed 4 December 2026. Nothing is implemented
-yet.** Lub started as the self-hosting language for
+**Status: design direction, agreed 4 December 2026.** Implementation has
+begun: the assembly seed `lub0` and the native compiler `lub1`, with its
+first M1 forms, exist ([bootstrap](../bootstrap/README.md),
+[M1 note](j6-m1.md)). The VM, the shell and everything after M1 do not.
+Lub started as the self-hosting language for
 [Eidolon](https://github.com/Earnest-Williams/eidolon). The language and its
 toolchain live here; Eidolon's integration contract (build authority, the
 sealed-artifact handoff, trial and promotion) stays in
