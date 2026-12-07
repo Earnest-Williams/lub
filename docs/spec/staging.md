@@ -38,6 +38,14 @@ runtime environments:
   their usual grammar. At quote depth zero the ordinary grammar is
   unchanged. An escape expression is evaluated at the immediately
   enclosing stage; another nested quote introduces its own depth.
+- Two lexical cases are still open and must be settled before the parser
+  is written. First, a statement splice on the line after a statement
+  that ends in an expression (`local y = x` then `[e]`) reads as indexing
+  `x[e]` under the rule above, the same ambiguity Lua has with a line
+  starting `(`; the draft needs either a required `;` or a diagnostic.
+  Second, an escape whose expression itself starts with `[` (for example
+  a nested escape, `[[e]]`) begins a Lua long bracket; the draft needs
+  a spacing rule or a different escape spelling.
 - A splice accepts a syntax value of the required kind. With an expression
   expected, a checked scalar value (`nil`, boolean, numeric scalar or byte
   string) may also become a literal. Quoting never reparses a string as
