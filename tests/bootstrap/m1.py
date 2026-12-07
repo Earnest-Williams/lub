@@ -198,12 +198,18 @@ def main():
             raise AssertionError("builds differ by host location or leaked a path")
         (first / "input.lub").write_bytes(source)
         expect_run(fixture, stdout=b"m1 ok\n")
-        host = first / "m1-abi"
-        success(command(
-            ["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-             "-o", host, HERE / "m1_abi.c"]
-        ))
-        print(success(command([host, fixture])).decode(), end="")
+        for cc in ("gcc", "clang"):
+            host = first / f"m1-abi-{cc}"
+            success(command(
+                [cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                 "-o", host, HERE / "m1_abi.c"]
+            ))
+            run = command([host, fixture])
+            if (run.returncode, run.stdout, run.stderr) != (
+                0, b"M1 ABI: independent C caller passed\n", b""
+            ):
+                raise AssertionError((cc, run))
+            print(f"M1 ABI: optimized {cc} caller passed")
         check_debug(args, fixture, source)
         check_cases(args, second / "case")
         check_refusals(args, second)

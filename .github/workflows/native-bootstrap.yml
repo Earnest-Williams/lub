@@ -11,3 +11,19 @@ jobs:
       - run: python3 tests/bootstrap/native.py
       - run: python3 tests/bootstrap/differential.py
       - run: python3 tests/bootstrap/differential.py 3000 1
+  fixed-point:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare raw stage 2 and 3 compiler binaries and run stage 3
+        run: python3 tests/bootstrap/fixed_point.py "$RUNNER_TEMP/lub-fixed-point"
+      - name: Record native build artifacts
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: lub-native-fixed-point
+          path: ${{ runner.temp }}/lub-fixed-point
+          if-no-files-found: error

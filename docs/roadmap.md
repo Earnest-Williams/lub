@@ -350,6 +350,15 @@ double-compiling separately: the two builds, compared artifact and the
 second seed's independence must be specified. A rebuild with the same
 seed establishes repeatability, not independent source correspondence.
 
+The Linux x86-64 bootstrap gate runs
+`python3 tests/bootstrap/fixed_point.py /path/to/new-output-directory`.
+It resolves the compiler manifest to the Linux platform unit, checks the
+raw stage 2 and 3 ELFs, then uses stage 3 to compile and run the M1 smoke
+program. Native bootstrap CI retains the seed and compiler binaries and a
+build record with ordered input hashes, tool versions, flags and binary
+SHA-256 digests. This does not check an independent seed or an Eidolon
+fixed point.
+
 ### P3: staging and the IR interpreter
 
 *Depends on:* P2 and the staging specification. Systems-tier evaluation
