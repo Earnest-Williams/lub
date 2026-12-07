@@ -157,6 +157,8 @@ systems function read_all_declarations()
                 token_value[at] = -1-declaration_func(at)
             end
         else
+            local vector: i32 = avx_token(cursor)
+            if function_count > 0 and vector > 0 and vector < 4 then avx_marked[function_count-1] = true end
             cursor = cursor+1
         end
     end

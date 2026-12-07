@@ -44,7 +44,7 @@ systems function compile_call(at: i64, is_statement: bool): i32
         local symbol: i32 = lookup_global(at)
         if symbol <= 0 then invalid() end
         callee = i64(symbol)-1
-        if m_mode then return m_compile_call(callee, is_statement) end
+        if m_mode then return m_compile_call(callee, is_statement, at) end
         argc = i64(function_arity[callee])
         result = function_result[callee]
     end
@@ -65,17 +65,17 @@ systems function compile_call(at: i64, is_statement: bool): i32
         words = words-1
         x_pop_argument(words)
     end
-    if callee >= 0 then x_invoke(callee)
-    elseif callee == -1 then x_call(read_stub)
-    elseif callee == -2 then x_call(write_stub)
-    else x_call(exit_stub)
+    if callee >= 0 then x_invoke_at(callee, at)
+    elseif callee == -1 then x_call_at(read_stub, at, false)
+    elseif callee == -2 then x_call_at(write_stub, at, false)
+    else x_call_at(exit_stub, at, true)
     end
     return result
 end
 
 systems function array_elem(bind: i64, sym: i32): i32
     if bind >= 0 then
-        if local_type[bind] < 6 then invalid() end
+        if local_type[bind] < 6 or local_type[bind] == 10 then invalid() end
         return 4
     end
     if sym >= 0 or static_len[-sym-1] == 0 then invalid() end
@@ -141,6 +141,8 @@ end
 systems function compile_primary(wanted: i32): i32
     local at: i64 = cursor
     local kind: i32 = peek()
+    local intrinsic: i32 = avx_token(at)
+    if intrinsic > 0 and intrinsic < 4 then return avx_intrinsic(at, intrinsic, false) end
     if eat(40) then
         local ty: i32 = compile_prec(1, wanted)
         need(41)
@@ -220,6 +222,11 @@ systems function compile_primary(wanted: i32): i32
     if eat(58) then return compile_method(bind, sym) end
     if bind >= 0 then
         local bound: i32 = local_type[bind]
+        if bound == 10 then
+            avx_value = i64(avx_local[bind])
+            avx_temp = false
+            return 10
+        end
         if m_is_aggregate(bound) then x_load_slot(bind, 1)
         else x_load_slot(bind, bound)
         end
@@ -358,7 +365,9 @@ systems function compile_prec(level: i32, expected: i32): i32
 end
 
 systems function compile_expr(wanted: i32): i32
-    local result: i32 = compile_prec(1, wanted)
+    local hint: i32 = wanted
+    if hint == 10 then hint = 0 end
+    local result: i32 = compile_prec(1, hint)
     if result == 8 then invalid() end
     return fit_type(result, wanted)
 end

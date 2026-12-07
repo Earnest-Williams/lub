@@ -29,6 +29,7 @@ systems function nested_block()
     if block_depth > 64 then day_limit() end
     compile_block()
     block_depth = block_depth-1
+    if avx_active then avx_close_locals(before_locals) end
     local_count = before_locals
 end
 
@@ -82,12 +83,14 @@ systems function compile_local()
     check_free(at)
     if local_count >= 128 then day_limit() end
     local ty: i32 = 0
-    if eat(58) then ty = read_type() end
+    if eat(58) then ty = avx_local_type() end
     need(61)
     local actual_ty: i32 = compile_expr(ty)
     if ty == 0 then ty = actual_ty end
     local slot: i64 = open_local(at, ty)
-    if m_is_aggregate(ty) then
+    if ty == 10 then
+        avx_bind_local(slot)
+    elseif m_is_aggregate(ty) then
         local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
         m_mem_copy(disp, m_width(ty))
         m_addr(disp)
@@ -133,6 +136,10 @@ systems function compile_assignment(at: i64)
             x_pop_low(1)
             x_store_mem(ty)
         end
+    elseif bind >= 0 and local_type[bind] == 10 then
+        need(61)
+        compile_expr(10)
+        avx_set_local(bind)
     elseif bind >= 0 then
         if bind < locals_params then invalid() end
         need(61)
@@ -151,6 +158,7 @@ systems function compile_assignment(at: i64)
 end
 
 systems function emit_return()
+    avx_return()
     d_epilogue()
     x_blob("\xc9\xc3")
 end
@@ -178,6 +186,8 @@ systems function compile_block(): bool
             compile_while()
         elseif eat(20) then
             compile_local()
+        elseif avx_token(at) == 3 then
+            avx_intrinsic(at, 3, true)
         elseif m_mode and eat(158) then
             if m_compile_try() ~= 0 then invalid() end
         else
@@ -197,6 +207,7 @@ end
 
 systems function compile_proc(fn: i64)
     active_function = fn
+    avx_begin(fn)
     local_count = 0
     local_peak = 0
     m_frame = 0
@@ -234,6 +245,7 @@ systems function compile_proc(fn: i64)
     if m_frame > 0 then x_patch32(frame, raw_align(m_frame, 16))
     else x_patch32(frame, 16*local_peak)
     end
+    avx_end()
     d_finish(fn)
 end
 

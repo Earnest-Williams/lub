@@ -42,3 +42,32 @@ segment layout and counts the exemptions. This is not an Eidolon
 platform build or a proof that the compiler itself fits a native Eidolon
 launch: the current stage uses large statically sized compiler scratch
 arenas.
+
+## J7: typed intrinsics
+
+On Linux, build the compiler for either `LUB1_HARDWARE_PROFILE=scalar`
+(the default) or `LUB1_HARDWARE_PROFILE=avx2`, using the same tool as above.
+The profile is a build input to the compiler, not a source directive or a
+CPU probe. The compiler itself does not need AVX2 to emit AVX2 machine
+code. Its AVX2 output must run on a machine with usable AVX2.
+
+In `--!lub` chunks the profile enables these operations:
+
+| Operation | Inputs | Result |
+| --- | --- | --- |
+| `x86_64.avx2.loadu` | Byte view, start index | `x86_64.avx2.v256` |
+| `x86_64.avx2.xor` | Two `v256` values | `v256` |
+| `x86_64.avx2.storeu` | Mutable byte view, start index, `v256` | None |
+
+The view check covers all 32 bytes before the load or store. Values are
+local or temporary only, with no scalar conversion, aggregate storage,
+pointer/view target, or vector arguments and returns. The bootstrap
+compiler uses eight YMM registers and refuses excess pressure rather
+than spilling. It checks register liveness across each call, including
+branches and loop back edges, and clears upper lanes before calls and
+returns in vector-using routines. These intrinsics do not change S3.
+
+`python3 tests/j7/check_avx2.py` builds and runs both XOR variants against
+independently generated reference cases, and checks the rejection paths
+and emitted instructions. This is the Linux portion of J7; it does not
+test Eidolon's YMM state handling or controller promotion.

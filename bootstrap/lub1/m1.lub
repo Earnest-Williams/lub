@@ -496,7 +496,7 @@ systems function m_atom_type(ty: i32)
     if m_is_aggregate(ty) and m_type_errors[ty] ~= 0 then invalid() end
 end
 
-systems function m_compile_call(fn: i64, is_statement: bool): i32
+systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
     local count: i64 = i64(function_arity[fn])
     local ret_ty: i32 = function_result[fn]
     if ret_ty == 0 and not is_statement then invalid() end
@@ -549,6 +549,7 @@ systems function m_compile_call(fn: i64, is_statement: bool): i32
         end
         arg = arg+1
     end
+    avx_call(site, false)
     x_byte(232)
     x_reloc(3, fn)
     if reserve ~= 0 then

@@ -1,0 +1,311 @@
+systems static avx_active: bool = false
+systems static avx_marked: [4096]bool = {..zero}
+systems static avx_regs: i64 = 0
+systems static avx_local: [128]i32 = {..zero}
+systems static avx_value: i64 = 0
+systems static avx_temp: bool = false
+systems static avx_nodes: i64 = 0
+systems static avx_edges: i64 = 0
+systems static avx_pc: [65536]i32 = {..zero}
+systems static avx_pc_end: i64 = 0
+systems static avx_op: [65536]u8 = {..zero}
+systems static avx_src: [65536]i32 = {..zero}
+systems static avx_uses: [65536]u8 = {..zero}
+systems static avx_defs: [65536]u8 = {..zero}
+systems static avx_next: [65536]i32 = {..zero}
+systems static avx_alt: [65536]i32 = {..zero}
+systems static avx_pred: [65536]i32 = {..zero}
+systems static avx_pred_node: [131072]i32 = {..zero}
+systems static avx_pred_next: [131072]i32 = {..zero}
+systems static avx_live: [65536]u8 = {..zero}
+systems static avx_pending: [65536]bool = {..zero}
+systems static avx_queue: [65537]i32 = {..zero}
+
+systems function avx_refuse(at: i64, message: []const u8)
+    send_all(2, "lub1: ")
+    send_all(2, message)
+    send_all(2, " at byte ")
+    send_all(2, decimal_bytes(i64(token_lo[at])))
+    send_all(2, "\n")
+    sys_exit(1)
+end
+
+systems function avx_token(at: i64): i32
+    if not m_mode or at+4 >= token_count then return 0 end
+    if token_kind[at] ~= 1 or token_kind[at+1] ~= 46 or token_kind[at+2] ~= 1 or
+       token_kind[at+3] ~= 46 or token_kind[at+4] ~= 1 then return 0 end
+    if not word_is(at, "x86_64") or not word_is(at+2, "avx2") then return 0 end
+    if word_is(at+4, "loadu") then return 1 end
+    if word_is(at+4, "xor") then return 2 end
+    if word_is(at+4, "storeu") then return 3 end
+    if word_is(at+4, "v256") then return 4 end
+    return 0
+end
+
+systems function avx_local_type(): i32
+    if avx_token(cursor) == 4 then
+        cursor = cursor+5
+        return 10
+    end
+    return read_type()
+end
+
+systems function avx_restrict_type()
+    local at: i64 = cursor
+    if token_kind[at] == 42 then at = at+1
+    elseif token_kind[at] == 91 then
+        at = at+1
+        if token_kind[at] == 2 then at = at+1 end
+        if token_kind[at] ~= 93 then return end
+        at = at+1
+    end
+    if token_kind[at] == 30 then at = at+1 end
+    if avx_token(at) == 4 then avx_refuse(at, "x86_64.avx2.v256 is local-only") end
+end
+
+systems function avx_begin(fn: i64)
+    avx_active = avx_marked[fn]
+    avx_nodes = 0
+    avx_regs = 0
+end
+
+systems function avx_add(op: u8, uses: i64, defs: i64, source: i64)
+    if not avx_active then return end
+    if avx_nodes >= i64(#avx_op) then day_limit() end
+    avx_pc[avx_nodes] = i32(text_size)
+    avx_op[avx_nodes] = op
+    avx_src[avx_nodes] = i32(source)
+    avx_uses[avx_nodes] = u8(uses)
+    avx_defs[avx_nodes] = u8(defs)
+    avx_nodes = avx_nodes+1
+end
+
+systems function avx_branch_node(pc: i64): i64
+    if pc < i64(avx_pc[0]) or pc >= avx_pc_end then
+        if pc < i64(avx_pc[0]) and pc >= i64(function_code[active_function]) then return 0 end
+        return avx_nodes
+    end
+    local left: i64 = 0
+    local right: i64 = avx_nodes
+    while left < right do
+        local mid: i64 = (left+right)//2
+        if i64(avx_pc[mid]) < pc then left = mid+1
+        else right = mid
+        end
+    end
+    return left
+end
+
+systems function avx_add_pred(from: i64, dest: i64)
+    if dest == avx_nodes then return end
+    avx_pred_node[avx_edges] = i32(from)
+    avx_pred_next[avx_edges] = avx_pred[dest]
+    avx_edges = avx_edges+1
+    avx_pred[dest] = i32(avx_edges)
+end
+
+systems function avx_end()
+    if not avx_active then return end
+    avx_active = false
+    avx_pc_end = text_size
+    avx_edges = 0
+    local head: i64 = 0
+    local tail: i64 = 0
+    local idx: i64 = 0
+    while idx < avx_nodes do
+        avx_pred[idx] = 0
+        avx_live[idx] = 0
+        avx_pending[idx] = false
+        idx = idx+1
+    end
+    while idx > 0 do
+        idx = idx-1
+        local op: u8 = avx_op[idx]
+        local edge: i64 = idx+1
+        local other: i64 = avx_nodes
+        if op == 1 or op == 2 then
+            local at: i64 = i64(avx_pc[idx])+i64(op)
+            local word: i64 = i64(text_bytes[at]) | (i64(text_bytes[at+1]) << 8) |
+                             (i64(text_bytes[at+2]) << 16) | (i64(text_bytes[at+3]) << 24)
+            if word >= 2147483648 then word = word-4294967296 end
+            other = avx_branch_node(at+4+word)
+            if op == 1 then edge = avx_nodes end
+        elseif op == 3 then
+            edge = avx_nodes
+        end
+        avx_next[idx] = i32(edge)
+        avx_alt[idx] = i32(other)
+        avx_add_pred(idx, edge)
+        avx_add_pred(idx, other)
+        if avx_uses[idx] ~= 0 then
+            avx_queue[tail] = i32(idx)
+            tail = tail+1
+            avx_pending[idx] = true
+        end
+    end
+    while head ~= tail do
+        idx = i64(avx_queue[head])
+        head = (head+1) % i64(#avx_queue)
+        avx_pending[idx] = false
+        local next_node: i64 = i64(avx_next[idx])
+        local alt: i64 = i64(avx_alt[idx])
+        local live: i64 = 0
+        if next_node < avx_nodes then live = i64(avx_live[next_node]) end
+        if alt < avx_nodes then live = live | i64(avx_live[alt]) end
+        if live ~= 0 and avx_op[idx] == 4 then
+            avx_refuse(i64(avx_src[idx]), "x86_64.avx2.v256 live across call")
+        end
+        live = i64(avx_uses[idx]) | (live & ~i64(avx_defs[idx]))
+        if live ~= i64(avx_live[idx]) then
+            avx_live[idx] = u8(live)
+            local pred: i64 = i64(avx_pred[idx])
+            while pred ~= 0 do
+                local node: i64 = i64(avx_pred_node[pred-1])
+                if not avx_pending[node] then
+                    avx_queue[tail] = i32(node)
+                    tail = (tail+1) % i64(#avx_queue)
+                    avx_pending[node] = true
+                end
+                pred = i64(avx_pred_next[pred-1])
+            end
+        end
+    end
+end
+
+systems function avx_call(site: i64, exits: bool)
+    if avx_active then
+        if exits then avx_add(3, 0, 0, 0) else avx_add(4, 0, 0, site) end
+        x_blob("\xc5\xf8\x77")
+    end
+end
+
+systems function avx_return()
+    if avx_active then
+        avx_add(3, 0, 0, 0)
+        x_blob("\xc5\xf8\x77")
+    end
+end
+
+systems function avx_alloc(): i64
+    local idx: i64 = 0
+    while idx < 8 do
+        local mask: i64 = 1 << idx
+        if avx_regs & mask == 0 then
+            avx_regs = avx_regs | mask
+            return idx
+        end
+        idx = idx+1
+    end
+    avx_refuse(cursor, "x86_64.avx2.v256 YMM register limit exceeded")
+    return 0
+end
+
+systems function avx_release(reg: i64)
+    avx_regs = avx_regs & ~(1 << reg)
+end
+
+systems function avx_close_locals(first: i64)
+    local idx: i64 = first
+    while idx < local_count do
+        if local_type[idx] == 10 then avx_release(i64(avx_local[idx])) end
+        idx = idx+1
+    end
+end
+
+systems function avx_move(to: i64, from: i64)
+    if to == from then return end
+    avx_add(0, 1 << from, 1 << to, 0)
+    x_blob("\xc5\xfe\x6f")
+    x_byte(192+8*to+from)
+end
+
+systems function avx_bind_local(slot: i64)
+    local reg: i64 = avx_value
+    if not avx_temp then
+        reg = avx_alloc()
+        avx_move(reg, avx_value)
+    end
+    avx_local[slot] = i32(reg)
+end
+
+systems function avx_set_local(slot: i64)
+    avx_move(i64(avx_local[slot]), avx_value)
+    if avx_temp then avx_release(avx_value) end
+end
+
+systems function avx_address(writable: bool, at: i64)
+    local view: i32 = compile_expr(0)
+    if writable and view ~= 6 then avx_refuse(at, "x86_64.avx2.storeu requires a mutable byte view") end
+    if not is_view_ty(view) then avx_refuse(at, "x86_64.avx2.loadu requires a byte view") end
+    need(44)
+    x_push_rax()
+    x_push_rdx()
+    if not integer_kind(compile_expr(0)) then invalid() end
+    x_pop_low(2)
+    x_pop_low(1)
+    x_blob("\x48\x39\xd0")
+    x_trap_if(7, "index out of bounds", "", i64(token_lo[at]))
+    x_blob("\x48\x29\xc2\x48\x83\xfa\x20")
+    x_trap_if(2, "index out of bounds", "", i64(token_lo[at]))
+    x_blob("\x48\x01\xc1")
+end
+
+systems function avx_intrinsic(at: i64, kind: i32, statement: bool): i32
+    if not hardware_avx2() then
+        if kind == 1 then avx_refuse(at, "x86_64.avx2.loadu requires AVX2")
+        elseif kind == 2 then avx_refuse(at, "x86_64.avx2.xor requires AVX2")
+        else avx_refuse(at, "x86_64.avx2.storeu requires AVX2")
+        end
+    end
+    cursor = at+5
+    need(40)
+    if kind == 1 then
+        if statement then invalid() end
+        avx_address(false, at)
+        need(41)
+        local dst: i64 = avx_alloc()
+        avx_add(0, 0, 1 << dst, 0)
+        x_blob("\xc5\xfe\x6f")
+        x_byte(8*dst+1)
+        avx_value = dst
+        avx_temp = true
+        return 10
+    end
+    if kind == 2 then
+        if statement then invalid() end
+        compile_expr(10)
+        local a: i64 = avx_value
+        local a_temp: bool = avx_temp
+        need(44)
+        compile_expr(10)
+        local b: i64 = avx_value
+        local b_temp: bool = avx_temp
+        need(41)
+        local dst: i64 = a
+        if not a_temp then
+            if b_temp then dst = b else dst = avx_alloc() end
+        end
+        avx_add(0, (1 << a) | (1 << b), 1 << dst, 0)
+        x_byte(197)
+        x_byte(133+((15-a) << 3))
+        x_byte(239)
+        x_byte(192+8*dst+b)
+        if b_temp and b ~= dst then avx_release(b) end
+        avx_value = dst
+        avx_temp = true
+        return 10
+    end
+    if not statement then invalid() end
+    avx_address(true, at)
+    need(44)
+    x_blob("\x48\x89\xc8")
+    x_push_rax()
+    compile_expr(10)
+    need(41)
+    x_pop_low(1)
+    avx_add(0, 1 << avx_value, 0, 0)
+    x_blob("\xc5\xfe\x7f")
+    x_byte(8*avx_value+1)
+    if avx_temp then avx_release(avx_value) end
+    return 0
+end

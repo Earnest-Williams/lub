@@ -246,6 +246,7 @@ systems function type_token(kind: i32): i32
 end
 
 systems function read_type(): i32
+    if m_mode then avx_restrict_type() end
     if m_mode and peek() == 164 then return m_read_union() end
     if m_mode and peek() == 1 then
         local found: i32 = m_name_type(name_token())
@@ -266,6 +267,9 @@ systems function read_type(): i32
 end
 
 systems function fit_type(actual: i32, wanted: i32): i32
+    if (actual == 10 and wanted ~= 0 and wanted ~= 10) or (wanted == 10 and actual ~= 10) then
+        avx_refuse(cursor, "x86_64.avx2.v256 type mismatch")
+    end
     if wanted ~= 0 and wanted ~= actual and not (actual == 6 and wanted == 7) then invalid() end
     return actual
 end

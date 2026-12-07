@@ -1,0 +1,7 @@
+systems function xor_block(a: []const u8, b: []const u8, dest: []u8)
+    local i: i64 = 0
+    while i < 64 do
+        dest[i] = u8(i64(a[i]) ~ i64(b[i]))
+        i = i+1
+    end
+end
