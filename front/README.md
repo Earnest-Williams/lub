@@ -3,18 +3,56 @@
 The P1 parser builds a lossless concrete syntax tree for Luau and Lua 5.1.
 It handles comments and trivia, interpolated strings, expressions, statements,
 Luau type annotations and packs, and recoverable syntax errors. Its default
-dialect is Luau; use `parse(source, {dialect = "lua51"})` for Lua 5.1 or
-`dialect_for(path, source)` to select the dialect from a suffix or directive.
+dialect is Luau; use `parse(source, {dialect = "lua51"})` for Lua 5.1,
+`"lub"` for the shared ordinary syntax in Lub mode, or
+`dialect_for(path, source)` to select a dialect from a suffix or directive.
 Pass a `Source` to `parse`; it returns the tree, diagnostics, and peak
 nesting. `syntax.print(tree, source)` reconstructs the original bytes, and
 `syntax.check(tree, source)` checks ownership, ordering, and spans.
 
+## Lexical resolution
+
+Pass `{resolve = true}` to `parse` (with `dialect` if needed). The
+fourth return value has ordered `scopes`, `functions`, `declarations`,
+and `references`, plus token-keyed `declarationByToken` and
+`referenceByToken`. You can also call `front/resolve.luau` with a
+parsed tree and its source to run only this pass. Neither entry point
+changes the tree or evaluates code.
+
+Every expression name is local, an upvalue, or a global. Local and
+upvalue references point to the exact declaration, including a synthetic
+`self` for method declarations. Initializers and loop operands resolve
+before their new locals; a local function is visible to its own body; and
+a repeat condition sees the locals of its body. Each function lists
+captured declarations, including those forwarded to a nested closure.
+
+Luau type and type-pack names use separate namespaces. Aliases and type
+functions are visible to type references throughout their containing
+block. Generics are local to their signature or alias; a default sees
+only earlier generics and the surrounding scope. Qualified type names
+remain external rather than looking up their member as a bare local.
+Field keys, attribute names, and other labels are not variable uses.
+An unresolved global is a classification, not an assertion that it exists
+at runtime or names a valid type.
+For example, a type function calling another visible type function
+by name has a global expression reference in the pinned Luau AST.
+Luau's type evaluator populates a separate global environment with
+visible type functions. This pass does not build or evaluate that
+environment.
+
+If a type function directly or indirectly references a local from
+outside its boundary, the resolver retains the exact binding and emits
+`type_function_outer_local` at the name, with a declaration span. A
+nested type function has its own boundary; ordinary helpers inside
+one can capture that type function's locals and parameters. Syntax-only
+callers preserve their old output; callers performing acceptance checks
+should enable resolution.
+
 ## Known limitations
 
-P1 is a parser prototype, not a compiler or type checker. Lub systems syntax,
-Lua 5.4 syntax, evaluation, and semantic name resolution are out of scope.
-In particular, P1 accepts references to outer locals in type functions;
-the pinned Luau parser rejects them. P1 does not perform that semantic check.
+P1 is a parser and lexical resolver prototype, not a compiler or type
+checker. Lub's systems-only syntax, Lua 5.4 input, type checking, imported
+type lookup, and evaluation are out of scope.
 P1 rejects Unicode escape values above U+10FFFF even if the pinned
 decoder wraps them. Following `luac5.1` file loading, Lua 5.1 treats any
 byte-zero `#` line as trivia. The pinned Luau file loader does so only
@@ -107,7 +145,7 @@ python3 tests/front/test_locations.py --interpreter .seed/build/luau
 python3 tests/front/differential.py .seed/build/luau 20261205 5000
 python3 tests/front/roundtrip.py --pinned-corpus .seed/build/luau
 lua5.4 tests/front/roundtrip.luau tests/front/corpus/chunk.luau
-python3 tests/front/compare.py --pinned-corpus --locations
+python3 tests/front/compare.py --pinned-corpus --locations --resolve
 python3 tests/front/robustness.py --interpreter .seed/build/luau
 mypy --strict tests/front/*.py
 black --check --line-length 88 tests/front/*.py

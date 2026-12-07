@@ -65,7 +65,8 @@ for _, bytes in ipairs(valid) do check(bytes) end
 check([[return "\256"]], "\\256", "malformed_escape")
 check("return function() return ... end", "...", "unexpected_token")
 for _, entry in ipairs({
-    {"a.lua", "", "lua51"}, {"a.luau", "", "luau"},
+    {"a.lua", "", "lua51"}, {"a.luau", "", "luau"}, {"a.lub", "", "lub"},
+    {"a.lua", "--!lub", "lub"},
     {"a.lub", "--!lua51\nreturn 1", "lua51"}, {"a.luau", "--!lua51\r\nreturn 1", "lua51"},
     {"a.luau", " \n--!lua51", "luau"}, {"a.luau", "--!lua51-extra", "luau"},
     {"a.luau", "--!lua51", "lua51"}, {"a.lua.bak", "", "luau"},
@@ -78,4 +79,4 @@ for _, bytes in ipairs({"return 0x1.2", "return 0x1.2p2", "return 0x1p-2"}) do
     assert(syntax.print(tree, source) == bytes and #syntax.check(tree, source) == 0, bytes)
     assert(#diagnostics > 0 and diagnostics[1].code ~= "dialect_unsupported", bytes)
 end
-print((#unsupported + #valid + 13) .. " Lua 5.1 dialect and span cases passed")
+print((#unsupported + #valid + 15) .. " Lua 5.1 dialect and span cases passed")

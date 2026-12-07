@@ -1,8 +1,10 @@
 local function dialect_for(path, source)
     local first = source.bytes:match("^[^\r\n]*")
-    if path:sub(-4) == ".lua" or first == "--!lua51" then
+    if first == "--!lua51" then
         return "lua51"
     end
+    if first == "--!lub" or path:sub(-4) == ".lub" then return "lub" end
+    if path:sub(-4) == ".lua" then return "lua51" end
     return "luau"
 end
 

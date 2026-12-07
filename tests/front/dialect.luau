@@ -40,7 +40,7 @@ check("type function f() end", "type_function")
 check("export type function f() end", "type_function")
 
 local source = Source.new("return 1")
-for _, accepted in ipairs({{}, {dialect = "luau"}, {dialect = "lua51"}}) do
+for _, accepted in ipairs({{}, {dialect = "luau"}, {dialect = "lua51"}, {dialect = "lub"}}) do
     local _, diagnostics = parse(source, accepted)
     assert(#diagnostics == 0)
 end

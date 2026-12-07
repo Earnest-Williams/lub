@@ -91,15 +91,15 @@ assert(exportedTypeFunction.kind == "TypeFunctionStat" and exportedTypeFunction.
 assert(#exportedTypeFunction.body.generics.parameters == 1)
 assert(exportedTypeFunction.body.returns.items[1].kind == "TypeReference")
 
--- The pin rejects outer-local captures, a semantic rule outside P1's scope.
--- This fixture documents that the P1 syntax tree keeps that name without a diagnostic.
 local capture = "local x = 1 type function f() return x end"
-local _, captureTree = check(capture)
-local capturedTypeFunction = captureTree.children[2]
-assert(capturedTypeFunction.kind == "TypeFunctionStat")
-local captured = capturedTypeFunction.body.body.children[1].values[1]
+local captureSource = Source.new(capture)
+local captureTree, captureDiagnostics, _, resolution = parse(captureSource, {resolve = true})
+local captured = captureTree.children[2].body.body.children[1].values[1]
 assert(captured.kind == "NameExpr")
-assert(Source.new(capture):slice(captured.first, captured.limit) == "x")
+assert(#captureDiagnostics == 1 and captureDiagnostics[1].code == "type_function_outer_local")
+assert(captureDiagnostics[1].first == captured.first and captureDiagnostics[1].limit == captured.limit)
+assert(resolution.referenceByToken[captured.token].declaration.token == captureTree.children[1].names[1].name)
+assert(syntax.print(captureTree, captureSource) == capture)
 
 local attributed = "local f = @native @checked function() return true end"
 local expression = check(attributed).values[1]

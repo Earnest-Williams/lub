@@ -2,15 +2,17 @@
 -- Precedence climbing. The tree is still lossless: every token appears
 -- in exactly one place in the children lists.
 
-local tokensMod, syntax, dialectRules
+local tokensMod, syntax, dialectRules, resolve
 if _VERSION == "Luau" then
     tokensMod = require("./tokens")
     syntax = require("./syntax")
     dialectRules = require("./dialect")
+    resolve = require("./resolve")
 else
     tokensMod = dofile("front/tokens.luau")
     syntax = dofile("front/syntax.luau")
     dialectRules = dofile("front/dialect.luau")
+    resolve = dofile("front/resolve.luau")
 end
 
 local function text(source, tok)
@@ -41,7 +43,7 @@ local function parse(source, options)
     options = options or {}
     local dialect = options.dialect
     if dialect == nil then dialect = "luau" end
-    if dialect ~= "luau" and dialect ~= "lua51" then
+    if dialect ~= "luau" and dialect ~= "lua51" and dialect ~= "lub" then
         error("unknown parser dialect: " .. tostring(dialect), 2)
     end
     local raw = tokensMod(source, dialect)
@@ -707,7 +709,7 @@ local function parse(source, options)
             end
             local attribute = add(children, node("Attribute", parts, {name = name}))
             items[#items + 1] = attribute
-            if dialect == "luau" and not name.missing then
+            if dialect ~= "lua51" and not name.missing then
                 local spelling = text(source, name)
                 if not attributeNames[spelling] then
                     diagnostic("unknown_attribute", attribute, spelling)
@@ -1149,7 +1151,13 @@ local function parse(source, options)
         reportLexical(raw[#raw])
     end
     statements[#statements + 1] = wrap(raw[#raw])
-    return syntax.node("Chunk", statements, dialect), diagnostics, peak
+    local tree = syntax.node("Chunk", statements, dialect)
+    local resolution
+    if options.resolve then
+        resolution = resolve(tree, source)
+        for _, item in ipairs(resolution.diagnostics) do diagnostics[#diagnostics + 1] = item end
+    end
+    return tree, diagnostics, peak, resolution
 end
 
 return parse

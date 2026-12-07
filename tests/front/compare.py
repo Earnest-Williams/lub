@@ -818,6 +818,7 @@ def dump_batch(
     locations: bool = False,
     dialect: str | None = None,
     evidence: bool = False,
+    resolve: bool = False,
 ) -> list[Ast]:
     lines = [
         "local dump",
@@ -830,8 +831,9 @@ def dump_batch(
     flag = "true" if locations else "false"
     mode = json.dumps(dialect) if dialect else "nil"
     detail = "true" if evidence else "false"
+    resolution = "true" if resolve else "false"
     lines.extend(
-        f"print(dump({literal(p.read_bytes())}, {flag}, {mode}, nil, {detail}))"
+        f"print(dump({literal(p.read_bytes())}, {flag}, {mode}, nil, {detail}, {resolution}))"
         for p in paths
     )
     with NamedTemporaryFile(
@@ -851,6 +853,89 @@ def dump_batch(
     if len(result) != len(paths):
         raise ValueError("the dump runner did not report one tree per input")
     return [cast(Ast, json.loads(line)) for line in result]
+
+
+def nodes_in(value: object) -> list[Ast]:
+    found = []
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            found.append(item)
+            if item.get("type") != "AstExprLocal":
+                pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return found
+
+
+Binding = tuple[str, str | None]
+
+
+def checked_lexical_references(dump: Ast) -> dict[str, Binding]:
+    refs: dict[tuple[str, str], Binding] = {}
+    for name, namespace, kind, point, declaration, forbidden in dump["references"]:
+        key = (namespace, point)
+        if (
+            kind not in {"global", "local", "upvalue"}
+            or (declaration is None) != (kind == "global")
+            or (namespace != "value" and kind == "upvalue")
+            or key in refs
+            or forbidden
+        ):
+            raise ValueError(f"invalid lexical receipt for {name!r} at {point}")
+        refs[key] = (name, declaration)
+
+    names: dict[tuple[str, str], str] = {}
+    for node in nodes_in(dump["tree"]):
+        kind = node.get("kind")
+        if kind == "NameExpr":
+            names_used = [("value", field(node, "token"))]
+        elif kind == "TypeReference":
+            names_used = [("type", field(node, "name"))]
+            if "prefix" in node["fields"]:
+                names_used.append(("type_module", field(node, "prefix")))
+        elif kind == "GenericTypePack":
+            names_used = [("pack", field(node, "name"))]
+        else:
+            continue
+        for namespace, token in names_used:
+            if token["kind"] == "identifier" and token["text"]:
+                names[namespace, token["first"]] = token["text"]
+
+    if names != {key: name for key, (name, _) in refs.items()}:
+        difference = names.keys() ^ refs.keys()
+        raise ValueError(f"lexical name coverage differs: {sorted(difference)[:8]}")
+    return {point: binding for (ns, point), binding in refs.items() if ns == "value"}
+
+
+def compare_lexical_references(dump: Ast, oracle: Ast, source: bytes) -> int:
+    actual = checked_lexical_references(dump)
+    convert = upstream_position_converter(source)
+    expected: dict[str, Binding] = {}
+    for node in nodes_in(oracle):
+        kind = node.get("type")
+        if kind != "AstExprLocal" and kind != "AstExprGlobal":
+            continue
+        at = convert(node["location"].split(" - ")[0])
+        if kind == "AstExprLocal":
+            binding = node["local"]
+            expected[at] = (
+                binding["name"],
+                convert(binding["location"].split(" - ")[0]),
+            )
+        else:
+            expected[at] = (node["global"], None)
+    if actual != expected:
+        at = min(
+            key
+            for key in actual.keys() | expected.keys()
+            if actual.get(key) != expected.get(key)
+        )
+        raise ValueError(
+            f"name {at}: resolver {actual.get(at)!r}, oracle {expected.get(at)!r}"
+        )
+    return len(actual)
 
 
 def reference(path: Path, binary: Path) -> Ast:
@@ -886,6 +971,7 @@ def main() -> None:
     group.add_argument("--pinned-corpus", action="store_true")
     parser.add_argument("--luau-source", type=Path, default=LUAU_SOURCE)
     parser.add_argument("--locations", action="store_true")
+    parser.add_argument("--resolve", action="store_true")
     parser.add_argument("--interpreter", default=str(ROOT / ".seed/build/luau"))
     parser.add_argument("--luau-ast", type=Path, default=LUAU_AST)
     args = parser.parse_args()
@@ -909,9 +995,12 @@ def main() -> None:
         if "/" in args.interpreter
         else args.interpreter
     )
+    if args.resolve and not args.locations:
+        parser.error("--resolve requires --locations")
     LOCATIONS.set(args.locations)
     failures = 0
     nodes = 0
+    references = 0
     compared = 0
     skipped = 0
     deep = 0
@@ -921,7 +1010,9 @@ def main() -> None:
             batch = paths[i : i + 48]
             eligible = []
             for path, ours in zip(
-                batch, dump_batch(batch, runtime, args.locations), strict=True
+                batch,
+                dump_batch(batch, runtime, args.locations, resolve=args.resolve),
+                strict=True,
             ):
                 if ours["nesting"] > LUAU_ORACLE_NESTING_LIMIT:
                     deep += 1
@@ -950,6 +1041,10 @@ def main() -> None:
                         raise ValueError(
                             f"diagnostics={ours['diagnostics']}, violations={ours['violations']}, lossless={ours['lossless']}"
                         )
+                    if args.resolve:
+                        references += compare_lexical_references(
+                            ours, theirs, p.read_bytes()
+                        )
                     actual = lub(ours["tree"])
                     expected = upstream(theirs)
                     if args.locations:
@@ -971,6 +1066,8 @@ def main() -> None:
     print(f"{compared - failures}/{compared} files agree {check} with pinned luau-ast")
     if args.locations:
         print(f"{nodes} expression, statement and attribute locations compared")
+    if args.resolve:
+        print(f"{references} value names compared against pinned lexical bindings")
     if args.untyped_corpus:
         print(f"{skipped} of 180 corpus files use syntax deferred to Step 5")
     print(
