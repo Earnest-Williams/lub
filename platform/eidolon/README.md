@@ -94,3 +94,45 @@ output-budget fault. This is Q35 emulation evidence, not physical
 hardware timing or the full J4 corpus run.
 
 [plan]: https://github.com/Earnest-Williams/eidolon/blob/130b108a36c06e97ae77e2b0f2cd74bb345a8b35/docs/lub-convergence.md
+
+## Native compiler build-job variant (J8)
+
+The native compiler variant emits its own output to the build handoff,
+not the console. It uses the [J5 manifest and calls][handoff-abi] as
+defined at Eidolon ABI pin `6f7091575fa6dc106eedeacb093b2652bdb664d3`.
+The pin update from M1 changes resident launch policy constants and
+page-table recycling; the handoff call numbers, mailbox, stack
+addresses, artifact limits and capability records are unchanged.
+Neither compiler variant depends on Eidolon's `main` at build time.
+
+Generate its host-side emitter and compiler source, then use the
+emitter to build the compiler:
+
+```sh
+python3 platform/eidolon/emit_handoff_source.py --platform-unit > build/handoff-platform.lub
+LUB1_PLATFORM_UNIT="$PWD/build/handoff-platform.lub" sh tools/build_lub1.sh build/host-handoff
+python3 platform/eidolon/emit_handoff_source.py > build/lub1-handoff.lub
+build/host-handoff < build/lub1-handoff.lub > build/lub1.elf
+elf-admit build/lub1.elf
+```
+
+The source generator uses GNU `as`, `objcopy` and `nm` to turn the
+checked-in entry assembly into the host emitter's platform slot. The
+compiler source itself keeps the ordinary target emitter; otherwise
+every candidate would receive a compiler-specific entry stub. The
+generated compiler checks for two ordered file-read grants and exactly
+one handoff grant. It compiles the first file, reads the second as a
+declared input for the manifest, and computes all three SHA-256 digests
+in Lub. It copies output through mailbox chunks, seals only after a
+successful compilation, and reports no binary output or diagnostics on
+the console. A refusal is a nonzero exit with no retained artifact.
+The ordinary Eidolon target unit still emits the same candidate shape;
+only the compiler executable is built with the build-job variant.
+
+CI verifies the SHA-256 implementation against independently known
+answers and host hashing across padding and chunk boundaries, reproduces
+the native compiler ELF twice and requires the pinned resident's
+admission. Eidolon's J8 gate actually runs the build job and compares the
+sealed bytes against the Linux-hosted compiler's output.
+
+[handoff-abi]: https://github.com/Earnest-Williams/eidolon/blob/6f7091575fa6dc106eedeacb093b2652bdb664d3/guest/build_handoff.h

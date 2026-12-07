@@ -4,8 +4,8 @@ permissions:
   contents: read
 
 env:
-  EIDOLON_ABI_PIN: 258628651d418edbbb91edad9b7619c7bf8f0e7e
-  EIDOLON_ADMISSION_TOOL_PIN: 258628651d418edbbb91edad9b7619c7bf8f0e7e
+  EIDOLON_ABI_PIN: 6f7091575fa6dc106eedeacb093b2652bdb664d3
+  EIDOLON_ADMISSION_TOOL_PIN: 6f7091575fa6dc106eedeacb093b2652bdb664d3
 
 jobs:
   elf-admit:
@@ -45,3 +45,5 @@ jobs:
           fi
           cat "$RUNNER_TEMP/admit-negative.log"
           grep -Fx 'refuse: invalid stored ELF' "$RUNNER_TEMP/admit-negative.log"
+      - name: Verify the native compiler build-job platform
+        run: python3 tests/bootstrap/check_eidolon_handoff.py "$RUNNER_TEMP/elf-admit"
