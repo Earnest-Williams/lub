@@ -116,9 +116,13 @@ first depends on it.
    cancellation (Ctrl-C, job control), instruction and time budgets,
    debugger breaks and JIT invalidation all need code to check in
    periodically. Use one protocol: a poll on loop back-edges and function
-   entry that reads a per-thread (or per-CPU) flag, emitted by every code
-   generator. What a poll may *do* depends on the context it is compiled
-   for, and the compiler enforces it:
+   entry, emitted by every code generator. The poll counts down a
+   per-thread (or per-CPU) allowance and asks the platform when it reaches
+   zero. It never reads a flag set from outside the thread, so a recorded
+   run can be replayed exactly
+   ([decision 0003](decisions/0003-polls-count-down.md)). What a poll may
+   *do* depends on the context it is compiled for, and the compiler
+   enforces it:
    - *Ordinary code:* any action (collect, deoptimize, raise a
      cancellation error, stop at a breakpoint).
    - *Systems code in a process:* only actions the function's attributes
@@ -870,3 +874,12 @@ Agreed on 6 December 2026:
    by the build's hardware profile. No vector ABI, inline assembly or
    portable vector types yet
    ([decision 0002](decisions/0002-target-intrinsics.md)).
+
+Decided on 7 December 2026, following from Earnest's acceptance of
+Eidolon's replay plan:
+
+8. **Polls count down:** a poll decrements a per-thread allowance and
+   asks the platform at zero, in every build. Nothing outside a thread
+   sets a flag for its polls to read, and an isolate's receive is
+   obtained at a point the platform can record
+   ([decision 0003](decisions/0003-polls-count-down.md)).
