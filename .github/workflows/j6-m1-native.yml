@@ -12,7 +12,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: command -v gdb || (sudo apt-get update && sudo apt-get install -y --no-install-recommends gdb)
+      - run: |
+          if ! command -v gdb || ! command -v gcc || ! command -v clang; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gdb gcc clang
+          fi
       - name: Build both target compilers with the frozen seed
         run: |
           sh tools/build_lub1.sh "$RUNNER_TEMP/lub1"
@@ -33,6 +37,7 @@ jobs:
           pin_checkout "$abi_pin" "$RUNNER_TEMP/eidolon-abi"
           pin_checkout "$tool_pin" "$RUNNER_TEMP/eidolon-tool"
           sh "$RUNNER_TEMP/eidolon-tool/tools/build_elf_admit.sh" "$RUNNER_TEMP/elf-admit" "$RUNNER_TEMP/eidolon-abi"
-      - name: Run generated programs and check both target layouts, C ABI and live GDB
+      - name: Check generated code, target layouts, optimized GCC and Clang ABI, and live GDB
         run: |
-          python3 tests/bootstrap/m1.py "$RUNNER_TEMP/lub1" "$RUNNER_TEMP/elf-admit"             --eidolon-compiler "$RUNNER_TEMP/lub1-eidolon" --gdb gdb
+          python3 tests/bootstrap/m1.py "$RUNNER_TEMP/lub1" "$RUNNER_TEMP/elf-admit" \
+            --eidolon-compiler "$RUNNER_TEMP/lub1-eidolon" --gdb gdb
