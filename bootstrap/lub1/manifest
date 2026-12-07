@@ -3,6 +3,8 @@ lex.lub
 decl.lub
 m1.lub
 x64.lub
+avx2.lub
+hardware.lub
 @platform
 elf.lub
 dwarf.lub

@@ -58,11 +58,13 @@ systems function x_bind(at: i64)
 end
 
 systems function x_go(dest: i64)
+    avx_add(1, 0, 0, 0)
     x_byte(233)
     x_word(dest-text_size-4)
 end
 
 systems function x_jmp(): i64
+    avx_add(1, 0, 0, 0)
     x_byte(233)
     local at: i64 = text_size
     x_word(0)
@@ -70,6 +72,7 @@ systems function x_jmp(): i64
 end
 
 systems function x_jump(cc: i64): i64
+    avx_add(2, 0, 0, 0)
     x_byte(15)
     x_byte(128+cc)
     local at: i64 = text_size
@@ -97,8 +100,9 @@ systems function x_pop_ext(reg: i64)
     x_pop_low(reg)
 end
 
-systems function x_enter_call(aligned: bool)
+systems function x_enter_call(aligned: bool, site: i64, exits: bool)
     if not aligned then x_blob("\x48\x83\xec\x08") end
+    avx_call(site, exits)
     x_byte(232)
 end
 
@@ -106,18 +110,26 @@ systems function x_finish_call(aligned: bool)
     if not aligned then x_blob("\x48\x83\xc4\x08") end
 end
 
-systems function x_call(dest: i64)
+systems function x_call_at(dest: i64, site: i64, exits: bool)
     local aligned: bool = stack_words % 2 == 0
-    x_enter_call(aligned)
+    x_enter_call(aligned, site, exits)
     x_word(dest-text_size-4)
     x_finish_call(aligned)
 end
 
-systems function x_invoke(fn: i64)
+systems function x_call(dest: i64)
+    x_call_at(dest, 0, false)
+end
+
+systems function x_invoke_at(fn: i64, site: i64)
     local aligned: bool = stack_words % 2 == 0
-    x_enter_call(aligned)
+    x_enter_call(aligned, site, false)
     x_reloc(3, fn)
     x_finish_call(aligned)
+end
+
+systems function x_invoke(fn: i64)
+    x_invoke_at(fn, 0)
 end
 
 systems function x_stack_slot(slot: i64): i64

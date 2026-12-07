@@ -5,6 +5,11 @@ if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     exit 2
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+profile=${LUB1_HARDWARE_PROFILE:-scalar}
+case "$profile" in
+    scalar|avx2) ;;
+    *) printf 'unknown Lub hardware profile: %s\n' "$profile" >&2; exit 2 ;;
+esac
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 seed=${2:-"$scratch/lub0"}
@@ -16,6 +21,8 @@ src="$root/bootstrap/lub1"
 while IFS= read -r unit; do
     if [ "$unit" = '@platform' ]; then
         cat -- "${LUB1_PLATFORM_UNIT:-"$src/linux.lub"}"
+    elif [ "$unit" = hardware.lub ] && [ "$profile" = avx2 ]; then
+        cat -- "$src/hardware-avx2.lub"
     else
         cat -- "$src/$unit"
     fi

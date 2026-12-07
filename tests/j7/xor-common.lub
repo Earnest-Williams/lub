@@ -1,0 +1,75 @@
+--!lub
+systems static operand_a: [112]u8 = {..zero}
+systems static operand_b: [112]u8 = {..zero}
+systems static destination: [112]u8 = {..zero}
+systems static input: [1417]u8 = {..zero}
+systems static output: [1056]u8 = {..zero}
+
+systems function main(): i32
+    local loaded: i64 = 0
+    while loaded < 1417 do
+        local count: i64 = sys_read(0, input:sub(loaded, 1417))
+        if count == 0 then break end
+        if count ~= -4 then
+            if count < 0 then return 1 end
+            loaded = loaded+count
+        end
+    end
+    if loaded ~= 1416 then return 2 end
+    local header: []const u8 = "EIDXOR01"
+    local h: i64 = 0
+    while h < 8 do
+        if input[h] ~= header[h] then return 3 end
+        h = h+1
+    end
+    local case_id: i64 = 0
+    while case_id < 11 do
+        local a0: i64 = 16
+        local b0: i64 = 16
+        local d0: i64 = 16
+        local backing: []u8 = destination:view()
+        if case_id <= 8 then
+            a0 = a0+case_id
+            b0 = b0+case_id
+            d0 = d0+case_id
+        elseif case_id == 9 then
+            a0 = a0+1
+            d0 = a0
+            backing = operand_a:view()
+        else
+            b0 = b0+5
+            d0 = b0
+            backing = operand_b:view()
+        end
+        local fill: i64 = 0
+        while fill < 112 do
+            operand_a[fill] = 165
+            operand_b[fill] = 165
+            destination[fill] = 165
+            fill = fill+1
+        end
+        local base: i64 = 8+128*case_id
+        local copy: i64 = 0
+        while copy < 64 do
+            operand_a[a0+copy] = input[base+copy]
+            operand_b[b0+copy] = input[base+64+copy]
+            copy = copy+1
+        end
+        xor_block(operand_a:sub(a0, a0+64), operand_b:sub(b0, b0+64), backing:sub(d0, d0+64))
+        copy = 0
+        while copy < 96 do
+            output[96*case_id+copy] = backing[d0-16+copy]
+            copy = copy+1
+        end
+        case_id = case_id+1
+    end
+    local sent: i64 = 0
+    while sent < 1056 do
+        local wrote: i64 = sys_write(1, output:sub(sent, 1056))
+        if wrote ~= -4 then
+            if wrote <= 0 then return 4 end
+            sent = sent+wrote
+        end
+    end
+    return 0
+end

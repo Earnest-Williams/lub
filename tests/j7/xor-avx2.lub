@@ -1,0 +1,9 @@
+systems function xor_block(a: []const u8, b: []const u8, dest: []u8)
+    local i: i64 = 0
+    while i < 64 do
+        local va: x86_64.avx2.v256 = x86_64.avx2.loadu(a, i)
+        local vb = x86_64.avx2.loadu(b, i)
+        x86_64.avx2.storeu(dest, i, x86_64.avx2.xor(va, vb))
+        i = i+32
+    end
+end
