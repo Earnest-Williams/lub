@@ -223,7 +223,8 @@ end
 
 systems function d_cfi_pad()
     local relative: i64 = constants_size-i64(d_section[5])
-    while relative % 4 ~= 0 do
+    -- DWARF 4 6.4.1: length word plus length is a multiple of the address size.
+    while relative % 8 ~= 0 do
         add_constant_byte(0)
         relative = relative+1
     end
