@@ -113,7 +113,32 @@ def check_refusals(args, directory):
     print(f"M1: {len(cases)} invalid layouts, initializers or error flows refused")
 
 
+def frame_entries(fixture):
+    """Return (offset, size) of each .debug_frame entry, size including its length word."""
+    data = fixture.read_bytes()
+    shoff, = struct.unpack_from("<Q", data, 40)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 58)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    names = sections[shstrndx][4]
+    for name, _, _, _, offset, size, *_ in sections:
+        if data[names + name:data.index(b"\0", names + name)] == b".debug_frame":
+            entries, at = [], 0
+            while at < size:
+                length, = struct.unpack_from("<I", data, offset + at)
+                entries.append((at, 4 + length))
+                at += 4 + length
+            if at != size:
+                raise AssertionError((at, size))
+            return entries
+    raise AssertionError("no .debug_frame section")
+
+
 def check_debug(args, fixture, source):
+    # DWARF 4 section 6.4.1: each CIE and FDE is a whole number of
+    # address-size (8-byte) units, including its length field.
+    for at, size in frame_entries(fixture):
+        if size % 8:
+            raise AssertionError(f".debug_frame entry at {at} is {size} bytes")
     dump = success(
         command(["readelf", "-W", "--debug-dump=info,decodedline,frames", fixture])
     )
