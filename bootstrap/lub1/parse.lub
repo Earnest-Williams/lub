@@ -37,11 +37,20 @@ systems function compile_arms()
     local jumps: i64 = 0
     local again: bool = true
     while again do
+        local narrowed: i64 = -1
+        if m_mode then narrowed = t_narrow_probe() end
         compile_expr(3)
         need(15)
         x_test_rax()
         local skip: i64 = x_jump(4)
-        nested_block()
+        if narrowed >= 0 then
+            local wide: i32 = local_type[narrowed]
+            local_type[narrowed] = t_nonnull(wide)
+            nested_block()
+            local_type[narrowed] = wide
+        else
+            nested_block()
+        end
         if peek() == 13 then
             x_bind(skip)
             again = false
@@ -194,7 +203,9 @@ systems function compile_block(): bool
             local kind: i32 = peek()
             if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
             cursor = cursor+1
-            if eat(40) then
+            if m_mode and kind == 1 and t_plain_statement(at) then
+                t_statement(at)
+            elseif eat(40) then
                 compile_call(at, true)
             else
                 if kind ~= 1 then invalid() end

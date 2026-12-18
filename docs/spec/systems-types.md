@@ -1,7 +1,10 @@
 # Systems-tier types
 
 **Status: draft for M1, 5 December 2026. The subset the
-[bootstrap seed](bootstrap-subset.md) accepts is implemented there.** This
+[bootstrap seed](bootstrap-subset.md) accepts is implemented there; since
+18 December 2026 `lub1` also implements the integer types, pointers,
+arrays, views and function values below ([What `lub1`
+implements](#what-lub1-implements)).** This
 specification covers the subset of the systems tier that milestone M1
 needs: scalars, pointers, views, arrays, structs and functions, with their
 layout and their checked operations. The semantics here are meant to be
@@ -140,8 +143,16 @@ values are finite. Fused multiply-add is available only as the explicit
   whole `T`. Indexing a pointer (`p[i]`) is not allowed; use a view. A
   `?*T` must be narrowed first: `if p ~= nil then` gives `*T` inside the
   branch, and `must(p)` traps on `nil`.
+- Narrowing applies to a local (or parameter) named alone on the left of
+  `~= nil`, as the whole condition of an `if` or `elseif` arm, and only
+  inside that arm. It does not apply to a local whose address is taken
+  anywhere in the function, since a write through that address could
+  store `nil` inside the arm. `?fn(...)` values narrow the same way.
 - `&x` takes the address of a local, a struct field or an array element.
-  Taking the address of a `@packed` field is a compile-time error.
+  Taking the address of a `@packed` field is a compile-time error. The
+  pointer is `*const T` when the place cannot be written: a parameter (a
+  parameter is an immutable binding), something reached through a
+  `*const T` or a `[]const T`, or part of a temporary.
 - **Only in `unsafe` blocks:** pointer arithmetic, conversion between
   pointer types, conversion between pointers and integers, and creating a
   pointer from anything other than `&`, an allocator or a view.
@@ -200,7 +211,9 @@ An array literal `{a, b, c}` takes its type from its context and must have
 exactly `N` elements; `{..zero}` is the all-zero array. An array that is
 addressable (a static or a local) has the methods of a view: `arr:view()`
 is the `[]T` view of all its elements, and
-`arr:sub(lo, hi)` is `arr:view():sub(lo, hi)`.
+`arr:sub(lo, hi)` is `arr:view():sub(lo, hi)`. `#arr` is `N`, a `usize`.
+The view of an array that cannot be written (a parameter, or one reached
+through a `*const T`) is a `[]const T`.
 
 ## Structs
 
@@ -289,7 +302,11 @@ end
   MEMORY the caller supplies a hidden pointer; this is still a single
   return value. Multiple distinct return values come later.
 - A function type is written `fn(u32, u32): u64`. A function value is a
-  code pointer and is never null; `?fn(...)` is the nullable form.
+  code pointer and is never null; `?fn(...)` is the nullable form. The
+  name of a function, not followed by a call, is its value. Two function
+  types are the same type when their parameter and result types are the
+  same; calling a value of function type is an indirect call with the
+  System V convention.
 - Systems functions have no closures: they cannot capture locals.
 - Recursion and forward references are allowed.
 - Control flow: `if`, `while`, `repeat ... until`, numeric `for` and
@@ -425,6 +442,133 @@ is rejected in a required constant context or reached as a run-time
 trap. To check the optimization boundary, the same failing expressions
 behind a branch not taken must not trap and must not reject the build.
 
+### Every integer width
+
+These rows extend the table above to the other integer types. Each was
+worked by hand from the rules in [Operators](#operators) and
+[Conversions](#conversions); none was produced by running a compiler.
+Every operand is written with its type, so the rows do not depend on
+literal context. In particular `~u64(0)` stands for the largest `u64`,
+because `u64(18446744073709551615)` is a compile-time error: the literal
+operand has the default type `i64`, which it does not fit. Unsigned
+`//` and `%` are the same as `quot` and `rem`. A shift is modular in
+the shifted type (`u8(3) << 7` is `128`), and only its count traps.
+
+| Source | Result type | Outcome |
+| --- | --- | --- |
+| `u8(255) + u8(1)` | `u8` | trap (overflow) |
+| `u8(255) +% u8(1)` | `u8` | `0` |
+| `u8(0) - u8(1)` | `u8` | trap (overflow) |
+| `u8(0) -% u8(1)` | `u8` | `255` |
+| `u8(16) * u8(16)` | `u8` | trap (overflow) |
+| `u8(16) *% u8(17)` | `u8` | `16` |
+| `-u8(1)` | `u8` | trap (overflow) |
+| `-u8(0)` | `u8` | `0` |
+| `~u8(0)` | `u8` | `255` |
+| `u8(200) // u8(7)` | `u8` | `28` |
+| `u8(200) % u8(7)` | `u8` | `4` |
+| `u8(129) >> 7` | `u8` | `1` |
+| `u8(3) << 7` | `u8` | `128` |
+| `u8(1) << 8` | `u8` | trap (shift count) |
+| `i8(127) + i8(1)` | `i8` | trap (overflow) |
+| `i8(127) +% i8(1)` | `i8` | `-128` |
+| `i8(-128) // i8(-1)` | `i8` | trap (overflow) |
+| `i8(-128) % i8(-1)` | `i8` | `0` |
+| `rem(i8(-128), i8(-1))` | `i8` | trap (overflow) |
+| `-i8(-128)` | `i8` | trap (overflow) |
+| `i8(-7) // i8(2)` | `i8` | `-4` |
+| `i8(-7) % i8(2)` | `i8` | `1` |
+| `quot(i8(-7), i8(2))` | `i8` | `-3` |
+| `rem(i8(-7), i8(2))` | `i8` | `-1` |
+| `i8(-128) >> 7` | `i8` | `-1` |
+| `i8(64) << 1` | `i8` | `-128` |
+| `i16(32767) + i16(1)` | `i16` | trap (overflow) |
+| `i16(-32768) - i16(1)` | `i16` | trap (overflow) |
+| `i16(-32768) -% i16(1)` | `i16` | `32767` |
+| `i16(181) * i16(181)` | `i16` | `32761` |
+| `i16(182) * i16(182)` | `i16` | trap (overflow) |
+| `i16(1) << 15` | `i16` | `-32768` |
+| `i16(1) << 16` | `i16` | trap (shift count) |
+| `i16(7) // i16(0)` | `i16` | trap (zero divisor) |
+| `u16(65535) + u16(1)` | `u16` | trap (overflow) |
+| `u16(65535) +% u16(1)` | `u16` | `0` |
+| `u16(1) - u16(2)` | `u16` | trap (overflow) |
+| `u16(256) *% u16(257)` | `u16` | `256` |
+| `u16(65535) // u16(256)` | `u16` | `255` |
+| `u16(65535) % u16(256)` | `u16` | `255` |
+| `u16(1) % u16(0)` | `u16` | trap (zero divisor) |
+| `u32(4294967295) + u32(1)` | `u32` | trap (overflow) |
+| `u32(4294967295) +% u32(1)` | `u32` | `0` |
+| `u32(0) -% u32(1)` | `u32` | `4294967295` |
+| `u32(65536) * u32(65536)` | `u32` | trap (overflow) |
+| `u32(65536) *% u32(65537)` | `u32` | `65536` |
+| `u32(4294967295) >> 31` | `u32` | `1` |
+| `-u32(5)` | `u32` | trap (overflow) |
+| `~u64(0) + u64(1)` | `u64` | trap (overflow) |
+| `~u64(0) +% u64(1)` | `u64` | `0` |
+| `u64(0) - u64(1)` | `u64` | trap (overflow) |
+| `u64(0) -% u64(1)` | `u64` | `18446744073709551615` |
+| `u64(4294967296) * u64(4294967296)` | `u64` | trap (overflow) |
+| `u64(4294967296) *% u64(4294967297)` | `u64` | `4294967296` |
+| `~u64(0) // u64(2)` | `u64` | `9223372036854775807` |
+| `~u64(0) % u64(10)` | `u64` | `5` |
+| `~u64(0) >> 63` | `u64` | `1` |
+| `u64(1) << 64` | `u64` | trap (shift count) |
+| `isize(9223372036854775807) + isize(1)` | `isize` | trap (overflow) |
+| `(-9223372036854775808 as isize) // isize(-1)` | `isize` | trap (overflow) |
+| `isize(-7) // isize(2)` | `isize` | `-4` |
+| `usize(0) - usize(1)` | `usize` | trap (overflow) |
+| `usize(7) // usize(2)` | `usize` | `3` |
+| `u16(70000)` | `u16` | trap (conversion range) |
+| `70000 as u16` | `u16` | `4464` |
+| `i16(-32769)` | `i16` | trap (conversion range) |
+| `-32769 as i16` | `i16` | `32767` |
+| `u32(-1)` | `u32` | trap (conversion range) |
+| `-1 as u32` | `u32` | `4294967295` |
+| `i32(u32(4294967295))` | `i32` | trap (conversion range) |
+| `u32(4294967295) as i32` | `i32` | `-1` |
+| `u8(i16(-1))` | `u8` | trap (conversion range) |
+| `i16(u8(200))` | `i16` | `200` |
+| `u64(-1)` | `u64` | trap (conversion range) |
+| `-1 as u64` | `u64` | `18446744073709551615` |
+| `i64(~u64(0))` | `i64` | trap (conversion range) |
+| `~u64(0) as i64` | `i64` | `-1` |
+| `i8(~u64(0) -% u64(127))` | `i8` | trap (conversion range) |
+| `i8(-1) as u16` | `u16` | `65535` |
+| `u8(255) as i8` | `i8` | `-1` |
+| `usize(i8(-1))` | `usize` | trap (conversion range) |
+| `isize(~u64(0) >> 1)` | `isize` | `9223372036854775807` |
+
+`tests/l8/check_systems.py` reads both tables from this file and checks
+every row against `lub1`'s output, in the reached and the untaken
+branch.
+
+## What `lub1` implements
+
+`lub1` compiles these forms in chunks that start with `--!lub` (L8,
+18 December 2026):
+
+- every integer type in [Scalar types](#scalar-types), with every
+  operator and conversion above and the outcomes in both reference
+  tables;
+- `*T`, `?*T`, `*const T` and `?*const T`, with `&`, `.*`, field access
+  through a pointer, `nil`, narrowing and `must`;
+- `[N]T` and `[]T`/`[]const T` of every scalar, pointer, function, record
+  and array type, with checked indexing, `sub`, `view`, `#`, array
+  literals and `{..zero}`, as locals, fields, parameters and results;
+  integer statics of every width and static arrays of them;
+- `fn(...)` and `?fn(...)` values: function names as values, values in
+  locals, fields, arrays and views, and indirect calls through them;
+- `zero(T)` for every type that has a zero value.
+
+Not yet: floating point (L9), `unsafe`, `bitcast`, `view_from`, `@align`
+above 16, struct equality, and the IR. `tests/l8/check_systems.py`
+checks the reference tables, a hash table of records keyed by `u64` built
+through pointers and called through a table of function values, the
+refusals, and an independent C caller built by GCC and Clang at `-O2`;
+`tests/l8/integer_oracle.py` checks generated cases against a model
+written from this document.
+
 ## Decisions to confirm
 
 1. **Overflow traps by default,** with `+%`, `-%` and `*%` for wrapping. *(resolved; see [reference outcomes](#reference-outcomes))*
@@ -450,4 +594,10 @@ behind a branch not taken must not trap and must not reject the build.
 9. **A minus sign applied directly to an integer literal** belongs to the
    literal for range checking. *(decided)*
 10. **`[]T` converts implicitly to `[]const T`,** and nothing else
-    converts implicitly. *(decided)*
+    converts implicitly. *(decided)* `lub1` applies the same rule to
+    pointers and function values (`*T` to `?*T` and `*const T`; `fn` to
+    `?fn`), which cost nothing at run time and cannot make a program
+    unsafe. To confirm.
+11. **Narrowing is limited** to the `if name ~= nil then` form, and to
+    locals whose address is not taken in the function. To confirm.
+12. **The address of a parameter is `*const T`.** To confirm.

@@ -28,17 +28,17 @@ systems static m_actual: [4096]i32 = {..zero}
 systems static m_actual_depth: i64 = 0
 
 systems function is_view_ty(ty: i32): bool
-    return ty == 6 or ty == 7
+    return ty == 6 or ty == 7 or t_is(ty, 2)
 end
 
 systems function m_is_aggregate(ty: i32): bool
-    return ty >= 128
+    return ty >= 128 and (t_kind[ty] == 0 or t_kind[ty] == 3)
 end
 
 systems function m_name_type(at: i64): i32
     local idx: i64 = 128
     while idx < m_type_count do
-        if m_type_errors[idx] == 0 and same_name(i64(m_type_name[idx]), at) then return i32(idx) end
+        if t_kind[idx] == 0 and m_type_errors[idx] == 0 and same_name(i64(m_type_name[idx]), at) then return i32(idx) end
         idx = idx+1
     end
     return 0
@@ -61,11 +61,17 @@ systems function m_fresh_type(): i32
 end
 
 systems function m_intrinsic_width(ty: i32): i64
-    if ty == 6 or ty == 7 then return 16 end
+    if is_view_ty(ty) then return 16 end
+    if ty >= 128 then return 8 end
     return scalar_width(ty)
 end
 
 systems function m_width(ty: i32): i64
+    if t_is(ty, 3) then
+        local whole: i64 = t_len[ty]*m_width(t_elem[ty])
+        if whole > 1073741824 then day_limit() end
+        return whole
+    end
     if not m_is_aggregate(ty) then return m_intrinsic_width(ty) end
     m_layout(ty)
     return i64(m_type_bytes[ty])
@@ -73,6 +79,8 @@ end
 
 systems function m_alignment(ty: i32): i64
     if is_view_ty(ty) then return 8 end
+    if t_is(ty, 3) then return m_alignment(t_elem[ty]) end
+    if ty >= 128 and not m_is_aggregate(ty) then return 8 end
     if not m_is_aggregate(ty) then return scalar_width(ty) end
     m_layout(ty)
     return i64(m_type_align[ty])
@@ -96,6 +104,7 @@ systems function m_field_lookup(ty: i32, at: i64): i64
 end
 
 systems function m_layout(ty: i32)
+    if t_kind[ty] ~= 0 then return end
     if m_type_state[ty] == 2 then return end
     if m_type_state[ty] == 1 then invalid() end
     m_type_state[ty] = 1
@@ -282,6 +291,15 @@ end
 
 systems function m_unaligned(ty: i32, at: i64): bool
     if at % m_alignment(ty) ~= 0 then return true end
+    if t_is(ty, 3) then
+        local item: i64 = 0
+        local step: i64 = m_width(t_elem[ty])
+        while item < t_len[ty] do
+            if m_unaligned(t_elem[ty], at+item*step) then return true end
+            item = item+1
+        end
+        return false
+    end
     if not m_is_aggregate(ty) then return false end
     if m_type_errors[ty] ~= 0 then
         local payload: i32 = m_type_payload[ty]
@@ -302,6 +320,16 @@ systems function m_memory(ty: i32): bool
 end
 
 systems function m_eightbytes(ty: i32, pos: i64): i64
+    if t_is(ty, 3) then
+        local item: i64 = 0
+        local step: i64 = m_width(t_elem[ty])
+        local covered: i64 = 0
+        while item < t_len[ty] do
+            covered = covered | m_eightbytes(t_elem[ty], pos+item*step)
+            item = item+1
+        end
+        return covered
+    end
     if not m_is_aggregate(ty) then
         local low: i64 = pos//8
         local high: i64 = (pos+m_width(ty)-1)//8
@@ -329,17 +357,17 @@ systems function m_abi_words(ty: i32): i64
     return 1
 end
 
-systems function m_param(fn: i64, arg: i64): i32
-    return function_pcm[fn*32+arg]
+systems function m_param(sig: i64, arg: i64): i32
+    return t_sig[i64(m_type_begin[sig])+arg]
 end
 
-systems function m_param_position(fn: i64, aim: i64): i64
+systems function m_param_position(sig: i64, aim: i64): i64
     local regs: i64 = 0
-    if m_memory(function_result[fn]) then regs = 1 end
+    if m_memory(t_elem[sig]) then regs = 1 end
     local arg: i64 = 0
     local stack_at: i64 = 0
     while arg <= aim do
-        local ty: i32 = m_param(fn, arg)
+        local ty: i32 = m_param(sig, arg)
         local words: i64 = m_abi_words(ty)
         if not m_memory(ty) and regs+words <= 6 then
             if arg == aim then return regs end
@@ -356,12 +384,12 @@ systems function m_param_position(fn: i64, aim: i64): i64
     return 0
 end
 
-systems function m_call_stack(fn: i64): i64
+systems function m_call_stack(sig: i64): i64
     local idx: i64 = 0
     local reserve: i64 = 0
-    while idx < i64(function_arity[fn]) do
-        local loc: i64 = m_param_position(fn, idx)
-        if loc < 0 then reserve = -1-loc+m_width_words(m_param(fn, idx))*8 end
+    while idx < i64(m_type_fields[sig]) do
+        local loc: i64 = m_param_position(sig, idx)
+        if loc < 0 then reserve = -1-loc+m_width_words(m_param(sig, idx))*8 end
         idx = idx+1
     end
     return raw_align(reserve+stack_words*8, 16)-stack_words*8
@@ -443,6 +471,7 @@ systems function m_return_abi(ty: i32)
 end
 
 systems function m_incoming(fn: i64)
+    local sig: i64 = i64(function_sig[fn])
     local arg: i64 = 0
     while arg < 6 do
         x_import_slot(arg+128, arg, 1)
@@ -453,9 +482,9 @@ systems function m_incoming(fn: i64)
     while arg < locals_params do
         local at: i64 = i64(function_param[fn*32+arg])
         check_free(at)
-        local ty: i32 = m_param(fn, arg)
+        local ty: i32 = m_param(sig, arg)
         local bind: i64 = open_local(at, ty)
-        local loc: i64 = m_param_position(fn, arg)
+        local loc: i64 = m_param_position(sig, arg)
         if m_is_aggregate(ty) then
             local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
             if loc >= 0 then
@@ -482,10 +511,7 @@ systems function m_incoming(fn: i64)
                 m_reg_mem(139, 0, 15-loc)
                 if is_view_ty(ty) then m_reg_mem(139, 2, 23-loc) end
             end
-            if ty == 1 then x_clamp32()
-            elseif ty == 3 or ty == 4 then x_blob("\x0f\xb6\xc0")
-            elseif ty == 9 then x_blob("\x48\x0f\xbe\xc0")
-            end
+            t_normalize(ty)
             x_store_slot(bind, ty)
         end
         arg = arg+1
@@ -497,8 +523,12 @@ systems function m_atom_type(ty: i32)
 end
 
 systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
-    local count: i64 = i64(function_arity[fn])
-    local ret_ty: i32 = function_result[fn]
+    return t_call(i64(function_sig[fn]), fn, 0, is_statement, site)
+end
+
+systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site: i64): i32
+    local count: i64 = i64(m_type_fields[sig])
+    local ret_ty: i32 = t_elem[sig]
     if ret_ty == 0 and not is_statement then invalid() end
     if is_statement then m_atom_type(ret_ty) end
     local layer: i64 = m_actual_depth
@@ -507,7 +537,7 @@ systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
     local arg: i64 = 0
     while arg < count do
         if arg ~= 0 then need(44) end
-        local ty: i32 = m_param(fn, arg)
+        local ty: i32 = m_param(sig, arg)
         local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
         if m_is_aggregate(ty) then m_mem_zero(disp, 8*m_width_words(ty)) end
         compile_expr(ty)
@@ -518,20 +548,20 @@ systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
     need(41)
     local ret_disp: i64 = 0
     if m_is_aggregate(ret_ty) then ret_disp = m_alloc(m_width(ret_ty), m_alignment(ret_ty)) end
-    local reserve: i64 = m_call_stack(fn)
+    local reserve: i64 = m_call_stack(sig)
     if reserve ~= 0 then
         x_blob("\x48\x81\xec")
         x_word(reserve)
     end
     arg = 0
     while arg < count do
-        local loc: i64 = m_param_position(fn, arg)
+        local loc: i64 = m_param_position(sig, arg)
         if loc < 0 then
             m_reg_mem(141, 6, i64(m_actual[layer+arg]))
             x_blob("\x48\x8d\xbc\x24")
             x_word(-1-loc)
             x_byte(185)
-            x_word(m_width_words(m_param(fn, arg))*8)
+            x_word(m_width_words(m_param(sig, arg))*8)
             x_blob("\xf3\xa4")
         end
         arg = arg+1
@@ -539,19 +569,24 @@ systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
     if m_memory(ret_ty) then m_reg_mem(141, 7, ret_disp) end
     arg = 0
     while arg < count do
-        local loc: i64 = m_param_position(fn, arg)
+        local loc: i64 = m_param_position(sig, arg)
         if loc >= 0 then
             local disp: i64 = i64(m_actual[layer+arg])
             m_reg_mem(139, m_register(loc), disp)
-            if m_abi_words(m_param(fn, arg)) == 2 then
+            if m_abi_words(m_param(sig, arg)) == 2 then
                 m_reg_mem(139, m_register(loc+1), disp+8)
             end
         end
         arg = arg+1
     end
     avx_call(site, false)
-    x_byte(232)
-    x_reloc(3, fn)
+    if fn >= 0 then
+        x_byte(232)
+        x_reloc(3, fn)
+    else
+        m_reg_mem(139, 11, callee)
+        x_blob("\x41\xff\xd3")
+    end
     if reserve ~= 0 then
         x_blob("\x48\x81\xc4")
         x_word(reserve)
@@ -568,6 +603,7 @@ systems function m_compile_call(fn: i64, is_statement: bool, site: i64): i32
         end
         m_addr(ret_disp)
     end
+    if fn < 0 and not m_is_aggregate(ret_ty) then t_normalize(ret_ty) end
     m_actual_depth = layer
     return ret_ty
 end
@@ -618,20 +654,21 @@ systems function m_construct(ty: i32): i32
         need(44)
     end
     if not has_zero and written ~= count then invalid() end
+    if has_zero then
+        local rest: i64 = first
+        while rest < first+count do
+            if m_literals[tracking+rest-first] ~= stamp and not t_zeroable(m_field_type[rest]) then invalid() end
+            rest = rest+1
+        end
+    end
     m_actual_depth = tracking
     m_addr(disp)
     return ty
 end
 
 systems function m_field_value(ty: i32): i32
-    local result: i32 = ty
-    while eat(46) do
-        local field: i64 = m_field_lookup(result, name_token())
-        m_plus_offset(i64(m_field_off[field]))
-        result = m_field_type[field]
-        m_load_value(result)
-    end
-    return result
+    t_set_value()
+    return t_rvalue(t_post(ty))
 end
 
 systems function m_error_ret(ty: i32)
