@@ -36,14 +36,21 @@ refusal nor after `main`.
 
 The stub sets the common stack-limit register `r15` to `0x10020d000`,
 16 KiB above the bottom of the mapped stack. Only the platform code
-uses the two words at the bottom of that reserved area to hold the
-first file-read handle and its current offset, so it needs no new
+uses the three words at the bottom of that reserved area to hold the
+first file-read handle, its current offset and the first file-write
+handle, so it needs no new
 reserved register or ELF segment. Programs without file grants get
 `-1` from `sys_read`, including for empty views. With a grant, an empty
 view returns 0 without a native call. Each nonempty read may short-read
 at 4,096 bytes and advances the offset by the exact size received;
 end-of-file success leaves the offset unchanged.
 
+When the launch grants a file for writing, `sys_write` on 1 stages its
+bytes as that file's whole proposed contents (`GU_CAP_WRITE`, replace,
+offset 0) in one call: a write over 4,096 bytes is refused, and a later
+write replaces the staged edit. The entry stub keeps the first
+file-write handle in the third word of the reserved area. This is how a
+build-handoff trial receives its result (Eidolon J7). Otherwise
 `sys_write` on 1 and 2 uses the same console and splits writes at 4,096
 bytes. Even an empty write checks the grant. Zero means success for
 `GU_OUTPUT`; a returned refusal becomes `-1`. Budget exhaustion is
