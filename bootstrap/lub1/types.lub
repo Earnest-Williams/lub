@@ -1,0 +1,802 @@
+systems static t_kind: [4096]i32 = {..zero}
+systems static t_elem: [4096]i32 = {..zero}
+systems static t_len: [4096]i64 = {..zero}
+systems static t_flag: [4096]i32 = {..zero}
+systems static t_sig: [16384]i32 = {..zero}
+systems static t_sig_count: i64 = 0
+systems static t_scratch: [4096]i32 = {..zero}
+systems static t_scratch_top: i64 = 0
+systems static function_sig: [4096]i32 = {..zero}
+systems static t_placed: bool = false
+systems static t_writable: bool = false
+systems static t_addressable: bool = false
+systems static t_packed: bool = false
+systems static t_called: bool = false
+systems static t_statement_mode: bool = false
+
+systems function t_is(ty: i32, kind: i32): bool
+    return ty >= 128 and t_kind[ty] == kind
+end
+
+systems function t_scalar_integer(ty: i32): bool
+    return ty == 5 or ty == 9 or (ty >= 11 and ty <= 15)
+end
+
+systems function t_pointer_like(ty: i32): bool
+    return t_is(ty, 1) or t_is(ty, 4)
+end
+
+systems function t_nullable(ty: i32): bool
+    return t_pointer_like(ty) and t_flag[ty] & 1 ~= 0
+end
+
+systems function t_const(ty: i32): bool
+    if ty == 7 then return true end
+    return ty >= 128 and t_flag[ty] & 2 ~= 0
+end
+
+systems function t_derive(kind: i32, elem: i32, len: i64, flag: i32): i32
+    local idx: i64 = 128
+    while idx < m_type_count do
+        if t_kind[idx] == kind and t_elem[idx] == elem and t_len[idx] == len and t_flag[idx] == flag then return i32(idx) end
+        idx = idx+1
+    end
+    local ty: i32 = m_fresh_type()
+    t_kind[ty] = kind
+    t_elem[ty] = elem
+    t_len[ty] = len
+    t_flag[ty] = flag
+    m_type_state[ty] = 2
+    return ty
+end
+
+systems function t_view(elem: i32, frozen: bool): i32
+    if elem == 4 then
+        if frozen then return 7 end
+        return 6
+    end
+    local flag: i32 = 0
+    if frozen then flag = 2 end
+    return t_derive(2, elem, 0, flag)
+end
+
+systems function t_pointer(elem: i32, nullable: bool, frozen: bool): i32
+    local flag: i32 = 0
+    if nullable then flag = 1 end
+    if frozen then flag = flag+2 end
+    return t_derive(1, elem, 0, flag)
+end
+
+systems function t_array(elem: i32, count: i64): i32
+    if count < 0 or count > 2147483647 then invalid() end
+    return t_derive(3, elem, count, 0)
+end
+
+systems function t_view_elem(ty: i32): i32
+    if ty == 6 or ty == 7 then return 4 end
+    return t_elem[ty]
+end
+
+systems function t_index_elem(ty: i32): i32
+    if t_is(ty, 3) then return t_elem[ty] end
+    return t_view_elem(ty)
+end
+
+systems function t_same_params(a: i64, b: i64, count: i64): bool
+    local n: i64 = 0
+    while n < count do
+        if t_sig[a+n] ~= t_sig[b+n] then return false end
+        n = n+1
+    end
+    return true
+end
+
+systems function t_fn(first: i64, arity: i64, result: i32, flag: i32): i32
+    local idx: i64 = 128
+    while idx < m_type_count do
+        if t_kind[idx] == 4 and t_elem[idx] == result and t_flag[idx] == flag and i64(m_type_fields[idx]) == arity and t_same_params(i64(m_type_begin[idx]), first, arity) then
+            t_sig_count = first
+            return i32(idx)
+        end
+        idx = idx+1
+    end
+    local ty: i32 = m_fresh_type()
+    t_kind[ty] = 4
+    t_elem[ty] = result
+    t_flag[ty] = flag
+    m_type_begin[ty] = i32(first)
+    m_type_fields[ty] = i32(arity)
+    m_type_state[ty] = 2
+    return ty
+end
+
+systems function t_reserve_sig(arity: i64): i64
+    local first: i64 = t_sig_count
+    if first+arity > i64(#t_sig) then day_limit() end
+    t_sig_count = first+arity
+    return first
+end
+
+systems function t_function_sig(idx: i64, arity: i64, result: i32): i32
+    local first: i64 = t_reserve_sig(arity)
+    local n: i64 = 0
+    while n < arity do
+        t_sig[first+n] = function_pcm[idx*32+n]
+        n = n+1
+    end
+    return t_fn(first, arity, result, 0)
+end
+
+systems function t_nonnull(ty: i32): i32
+    if not t_nullable(ty) then return ty end
+    if t_is(ty, 1) then return t_pointer(t_elem[ty], false, t_const(ty)) end
+    local arity: i64 = i64(m_type_fields[ty])
+    local from: i64 = i64(m_type_begin[ty])
+    local first: i64 = t_reserve_sig(arity)
+    local n: i64 = 0
+    while n < arity do
+        t_sig[first+n] = t_sig[from+n]
+        n = n+1
+    end
+    return t_fn(first, arity, t_elem[ty], 0)
+end
+
+systems function t_target(): i32
+    local ty: i32 = read_type()
+    if ty == 10 then invalid() end
+    return ty
+end
+
+systems function t_read_fn(flag: i32): i32
+    need(40)
+    local mark: i64 = t_scratch_top
+    if not eat(41) then
+        while true do
+            local ty: i32 = t_target()
+            if t_scratch_top >= i64(#t_scratch) or t_scratch_top-mark >= 32 then day_limit() end
+            t_scratch[t_scratch_top] = ty
+            t_scratch_top = t_scratch_top+1
+            if eat(41) then break end
+            need(44)
+        end
+    end
+    local result: i32 = 0
+    if eat(58) then result = t_target() end
+    local arity: i64 = t_scratch_top-mark
+    local first: i64 = t_reserve_sig(arity)
+    local n: i64 = 0
+    while n < arity do
+        t_sig[first+n] = t_scratch[mark+n]
+        n = n+1
+    end
+    t_scratch_top = mark
+    return t_fn(first, arity, result, flag)
+end
+
+systems function t_read_type(): i32
+    if eat(42) then
+        local frozen: bool = eat(30)
+        return t_pointer(t_target(), false, frozen)
+    end
+    if eat(63) then
+        if eat(169) then return t_read_fn(1) end
+        need(42)
+        local frozen: bool = eat(30)
+        return t_pointer(t_target(), true, frozen)
+    end
+    if eat(169) then return t_read_fn(0) end
+    if eat(91) then
+        if eat(93) then
+            local frozen: bool = eat(30)
+            return t_view(t_target(), frozen)
+        end
+        local num: i64 = cursor
+        need(2)
+        local count: i64 = token_value[num]
+        need(93)
+        return t_array(t_target(), count)
+    end
+    return 0
+end
+
+systems function t_coerces(actual: i32, wanted: i32): bool
+    if actual < 128 or wanted < 128 then return false end
+    if t_kind[actual] ~= t_kind[wanted] then return false end
+    local kind: i32 = t_kind[actual]
+    if kind == 1 or kind == 2 then
+        return t_elem[actual] == t_elem[wanted] and t_flag[actual] & ~t_flag[wanted] == 0
+    end
+    if kind == 4 then
+        return t_flag[wanted] == 1 and t_flag[actual] == 0 and t_nonnull(wanted) == actual
+    end
+    return false
+end
+
+systems function t_same_target(a: i32, b: i32): bool
+    if t_is(a, 1) and t_is(b, 1) then return t_elem[a] == t_elem[b] end
+    if t_is(a, 4) and t_is(b, 4) then return t_nonnull(a) == t_nonnull(b) end
+    return false
+end
+
+systems function t_zeroable(ty: i32): bool
+    if ty == 0 or ty == 10 then return false end
+    if ty < 128 then return true end
+    local kind: i32 = t_kind[ty]
+    if kind == 1 or kind == 4 then return t_flag[ty] & 1 ~= 0 end
+    if kind == 2 then return true end
+    if kind == 3 then return t_zeroable(t_elem[ty]) end
+    if m_type_errors[ty] ~= 0 then return false end
+    local idx: i64 = i64(m_type_begin[ty])
+    local edge: i64 = idx+i64(m_type_fields[ty])
+    while idx < edge do
+        if not t_zeroable(m_field_type[idx]) then return false end
+        idx = idx+1
+    end
+    return true
+end
+
+systems function t_name_text(ty: i32): []const u8
+    if ty == 1 then return "i32" end
+    if ty == 2 then return "i64" end
+    if ty == 4 then return "u8" end
+    if ty == 5 then return "usize" end
+    if ty == 9 then return "i8" end
+    if ty == 11 then return "i16" end
+    if ty == 12 then return "u16" end
+    if ty == 13 then return "u32" end
+    if ty == 14 then return "u64" end
+    return "isize"
+end
+
+systems function t_overflow_text(ty: i32): []const u8
+    if ty == 1 then return "i32 overflow" end
+    if ty == 2 then return "i64 overflow" end
+    if ty == 4 then return "u8 overflow" end
+    if ty == 5 then return "usize overflow" end
+    if ty == 9 then return "i8 overflow" end
+    if ty == 11 then return "i16 overflow" end
+    if ty == 12 then return "u16 overflow" end
+    if ty == 13 then return "u32 overflow" end
+    if ty == 14 then return "u64 overflow" end
+    return "isize overflow"
+end
+
+systems function t_min(ty: i32): i64
+    if ty == 9 then return -128 end
+    if ty == 11 then return -32768 end
+    if ty == 1 then return -2147483648 end
+    return -9223372036854775808
+end
+
+systems function t_normalize(ty: i32)
+    if ty == 1 then x_clamp32()
+    elseif ty == 3 or ty == 4 then x_blob("\x0f\xb6\xc0")
+    else m_modular_cast(ty)
+    end
+end
+
+systems function t_fits_trap(ty: i32, label: []const u8, op: []const u8, at: i64)
+    x_blob("\x48\x89\xc1")
+    if ty == 9 then x_blob("\x48\x0f\xbe\xc9")
+    elseif ty == 11 then x_blob("\x48\x0f\xbf\xc9")
+    elseif ty == 1 then x_blob("\x48\x63\xc9")
+    elseif ty == 4 then x_blob("\x0f\xb6\xc9")
+    elseif ty == 12 then x_blob("\x0f\xb7\xc9")
+    else x_blob("\x89\xc9")
+    end
+    x_blob("\x48\x39\xc1")
+    x_trap_if(5, label, op, at)
+end
+
+systems function t_divide(op: i32, ty: i32, at: i64)
+    x_blob("\x48\x89\xc6\x48\x85\xf6")
+    x_trap_if(4, "zero divisor", op_text(op), at)
+    if unsigned_kind(ty) then
+        x_blob("\x48\x89\xc8\x31\xd2\x48\xf7\xf6")
+        if op == 37 or op == 154 then x_blob("\x48\x89\xd0") end
+        return
+    end
+    x_blob("\x48\x83\xfe\xff")
+    local not_minus: i64 = x_jump(5)
+    x_imm(t_min(ty))
+    x_blob("\x48\x39\xc1")
+    local skip: i64 = 0
+    if op == 37 then
+        local not_min: i64 = x_jump(5)
+        x_blob("\x31\xc0")
+        skip = x_jmp()
+        x_bind(not_min)
+    else
+        x_trap_if(4, t_overflow_text(ty), op_text(op), at)
+    end
+    x_bind(not_minus)
+    x_blob("\x48\x89\xc8\x48\x99\x48\xf7\xfe")
+    if op == 37 or op == 139 then
+        x_blob("\x48\x85\xd2")
+        local zero_rem: i64 = x_jump(4)
+        x_blob("\x48\x89\xd1\x48\x31\xf1")
+        local same_sign: i64 = x_jump(9)
+        x_blob("\x48\x01\xf2\x48\xff\xc8")
+        x_bind(same_sign)
+        x_bind(zero_rem)
+    end
+    if op == 37 or op == 154 then x_blob("\x48\x89\xd0") end
+    if skip ~= 0 then x_bind(skip) end
+end
+
+systems function t_math(op: i32, ty: i32, at: i64)
+    if op == 37 or op == 139 or op == 153 or op == 154 then
+        t_divide(op, ty, at)
+        return
+    end
+    local wide: bool = scalar_width(ty) == 8
+    local unsigned: bool = unsigned_kind(ty)
+    if op == 134 or op == 135 then
+        x_blob("\x48\x83\xf8")
+        x_byte(scalar_width(ty)*8)
+        x_trap_if(3, "shift count", op_text(op), at)
+        x_blob("\x48\x91")
+        if op == 134 then
+            x_blob("\x48\xd3\xe0")
+            m_modular_cast(ty)
+        elseif unsigned then
+            x_blob("\x48\xd3\xe8")
+        else
+            x_blob("\x48\xd3\xf8")
+        end
+        return
+    end
+    if op == 43 or op == 136 then x_blob("\x48\x01\xc8")
+    elseif op == 45 or op == 137 then x_blob("\x48\x29\xc1\x48\x89\xc8")
+    elseif op == 42 and wide and unsigned then x_blob("\x48\xf7\xe1")
+    elseif op == 42 or op == 138 then x_blob("\x48\x0f\xaf\xc1")
+    elseif op == 38 then x_blob("\x48\x21\xc8")
+    elseif op == 124 then x_blob("\x48\x09\xc8")
+    elseif op == 126 then x_blob("\x48\x31\xc8")
+    else invalid()
+    end
+    if op == 43 or op == 45 or op == 42 then
+        if not wide then t_fits_trap(ty, t_overflow_text(ty), op_text(op), at)
+        elseif unsigned and op ~= 42 then x_trap_if(2, t_overflow_text(ty), op_text(op), at)
+        else x_trap_if(0, t_overflow_text(ty), op_text(op), at)
+        end
+    elseif op == 136 or op == 137 or op == 138 then
+        m_modular_cast(ty)
+    end
+end
+
+systems function t_negate(ty: i32, at: i64)
+    if unsigned_kind(ty) then
+        x_test_rax()
+        x_trap_if(5, t_overflow_text(ty), "-", at)
+        return
+    end
+    x_blob("\x48\xf7\xd8")
+    if scalar_width(ty) == 8 then x_trap_if(0, t_overflow_text(ty), "-", at)
+    else t_fits_trap(ty, t_overflow_text(ty), "-", at)
+    end
+end
+
+systems function t_convert(to: i32, from: i32, at: i64)
+    if to == from then return end
+    local wide_from: bool = scalar_width(from) == 8
+    if scalar_width(to) == 8 then
+        if unsigned_kind(to) ~= unsigned_kind(from) and (not unsigned_kind(from) or wide_from) then
+            x_test_rax()
+            x_trap_if(8, "conversion range", t_name_text(to), at)
+        end
+        return
+    end
+    if unsigned_kind(from) and wide_from and not unsigned_kind(to) then
+        x_test_rax()
+        x_trap_if(8, "conversion range", t_name_text(to), at)
+    end
+    t_fits_trap(to, "conversion range", t_name_text(to), at)
+end
+
+systems function t_set_value()
+    t_placed = false
+    t_writable = false
+    t_addressable = false
+    t_packed = false
+    t_called = false
+end
+
+systems function t_rvalue(ty: i32): i32
+    if t_placed and ty ~= 0 then m_load_value(ty) end
+    t_placed = false
+    return ty
+end
+
+systems function t_root(bind: i64, sym: i32): i32
+    t_called = false
+    t_packed = false
+    t_placed = true
+    t_addressable = true
+    if bind >= 0 then
+        local ty: i32 = local_type[bind]
+        if ty == 10 then invalid() end
+        t_writable = bind >= locals_params
+        if m_is_aggregate(ty) then x_load_slot(bind, 1)
+        else m_reg_mem(141, 0, x_stack_slot(bind))
+        end
+        return ty
+    end
+    if sym >= 0 then invalid() end
+    local idx: i64 = -i64(sym)-1
+    t_writable = true
+    x_data_rax(i64(static_data[idx]))
+    if static_len[idx] ~= 0 then return t_array(static_type[idx], i64(static_len[idx])) end
+    return static_type[idx]
+end
+
+systems function t_follow(ty: i32)
+    if not t_is(ty, 1) or t_nullable(ty) then invalid() end
+    if t_placed then x_blob("\x48\x8b\x00") end
+    t_placed = true
+    t_addressable = true
+    t_writable = not t_const(ty)
+    t_packed = false
+end
+
+systems function t_temporary()
+    if not t_placed then
+        t_placed = true
+        t_addressable = false
+        t_writable = false
+    end
+end
+
+systems function t_scale(bytes: i64)
+    if bytes == 1 then x_blob("\x48\x01\xc8")
+    elseif bytes == 2 then x_blob("\x48\x8d\x04\x48")
+    elseif bytes == 4 then x_blob("\x48\x8d\x04\x88")
+    elseif bytes == 8 then x_blob("\x48\x8d\x04\xc8")
+    elseif bytes ~= 0 then
+        x_blob("\x48\x69\xc9")
+        x_word(bytes)
+        x_blob("\x48\x01\xc8")
+    end
+end
+
+systems function t_state(): i64
+    local bits: i64 = 0
+    if t_placed then bits = bits | 1 end
+    if t_writable then bits = bits | 2 end
+    if t_addressable then bits = bits | 4 end
+    if t_packed then bits = bits | 8 end
+    return bits
+end
+
+systems function t_restore(bits: i64)
+    t_placed = bits & 1 ~= 0
+    t_writable = bits & 2 ~= 0
+    t_addressable = bits & 4 ~= 0
+    t_packed = bits & 8 ~= 0
+    t_called = false
+end
+
+systems function t_index_value()
+    local saved: i64 = t_state()
+    if not integer_kind(compile_expr(0)) then invalid() end
+    need(93)
+    x_blob("\x48\x89\xc1")
+    t_restore(saved)
+end
+
+systems function t_method(start: i32): i32
+    cursor = cursor+1
+    local at: i64 = name_token()
+    need(40)
+    local elem: i32 = 0
+    local frozen: bool = false
+    if t_is(start, 3) then
+        elem = t_elem[start]
+        frozen = not t_placed or not t_writable
+        x_byte(186)
+        x_word(t_len[start])
+    else
+        elem = t_view_elem(start)
+        frozen = t_const(start)
+        if t_placed then m_load_value(start) end
+    end
+    local result: i32 = t_view(elem, frozen)
+    if word_is(at, "view") then
+        if not t_is(start, 3) then invalid() end
+        need(41)
+    elseif word_is(at, "sub") then
+        x_push_rax()
+        x_push_rdx()
+        if not integer_kind(compile_expr(0)) then invalid() end
+        need(44)
+        x_push_rax()
+        if not integer_kind(compile_expr(0)) then invalid() end
+        need(41)
+        x_blob("\x49\x89\xc0")
+        x_pop_low(1)
+        x_pop_low(2)
+        x_pop_low(0)
+        x_blob("\x49\x39\xc8")
+        x_trap_if(2, "index out of bounds", "", i64(token_lo[at]))
+        x_blob("\x49\x39\xd0")
+        x_trap_if(7, "index out of bounds", "", i64(token_lo[at]))
+        x_blob("\x49\x29\xc8")
+        t_scale(m_width(elem))
+        x_blob("\x4c\x89\xc2")
+    else
+        invalid()
+    end
+    t_set_value()
+    return result
+end
+
+systems function t_post(start: i32): i32
+    local statement: bool = t_statement_mode
+    t_statement_mode = false
+    local ty: i32 = start
+    while true do
+        local kind: i32 = peek()
+        if kind == 46 and token_kind[cursor+1] == 42 then
+            cursor = cursor+2
+            t_follow(ty)
+            ty = t_elem[ty]
+            t_called = false
+        elseif kind == 46 then
+            cursor = cursor+1
+            if t_is(ty, 1) then
+                t_follow(ty)
+                ty = t_elem[ty]
+            end
+            if not m_is_aggregate(ty) or t_is(ty, 3) then invalid() end
+            local field: i64 = m_field_lookup(ty, name_token())
+            t_temporary()
+            if m_type_packed[ty] then t_packed = true end
+            m_plus_offset(i64(m_field_off[field]))
+            ty = m_field_type[field]
+            t_called = false
+        elseif kind == 91 then
+            local bracket: i64 = i64(token_lo[cursor])
+            cursor = cursor+1
+            if t_is(ty, 3) then
+                t_temporary()
+                x_push_rax()
+                t_index_value()
+                x_pop_low(0)
+                x_blob("\x48\x81\xf9")
+                x_word(t_len[ty])
+            elseif is_view_ty(ty) then
+                if t_placed then m_load_value(ty) end
+                t_writable = not t_const(ty)
+                t_placed = true
+                t_addressable = true
+                t_packed = false
+                x_push_rax()
+                x_push_rdx()
+                t_index_value()
+                x_pop_low(2)
+                x_pop_low(0)
+                x_blob("\x48\x39\xd1")
+            else
+                invalid()
+            end
+            x_trap_if(3, "index out of bounds", "", bracket)
+            ty = t_index_elem(ty)
+            t_scale(m_width(ty))
+            t_called = false
+        elseif kind == 58 and (t_is(ty, 3) or is_view_ty(ty)) then
+            ty = t_method(ty)
+        elseif kind == 40 and t_is(ty, 4) then
+            if t_nullable(ty) then invalid() end
+            local site: i64 = cursor
+            cursor = cursor+1
+            if t_placed then x_blob("\x48\x8b\x00") end
+            local callee: i64 = m_alloc(8, 8)
+            m_reg_mem(137, 0, callee)
+            ty = t_call(i64(ty), -1, callee, statement, site)
+            t_set_value()
+            t_called = true
+            if ty == 0 then return 0 end
+        else
+            return ty
+        end
+    end
+    return ty
+end
+
+systems function t_function_value(fn: i64)
+    x_blob("\x48\x8d\x05")
+    x_reloc(3, fn)
+end
+
+systems function t_name(at: i64): i32
+    cursor = at+1
+    local bind: i64 = lookup_local(at)
+    local sym: i32 = lookup_global(at)
+    if eat(123) then
+        local record: i32 = m_name_type(at)
+        if record == 0 then invalid() end
+        return m_field_value(m_construct(record))
+    end
+    if bind >= 0 and local_type[bind] == 10 then
+        avx_value = i64(avx_local[bind])
+        avx_temp = false
+        return 10
+    end
+    if bind < 0 and sym > 0 then
+        local fn: i64 = i64(sym)-1
+        if eat(40) then return m_field_value(m_compile_call(fn, false, at)) end
+        t_function_value(fn)
+        return m_field_value(function_sig[fn])
+    end
+    if bind >= 0 and not m_is_aggregate(local_type[bind]) and not t_postfix_next(local_type[bind]) then
+        t_load_slot(bind, local_type[bind])
+        t_set_value()
+        return local_type[bind]
+    end
+    return t_rvalue(t_post(t_root(bind, sym)))
+end
+
+systems function t_postfix_next(ty: i32): bool
+    local kind: i32 = peek()
+    return kind == 46 or kind == 91 or (kind == 58 and (t_is(ty, 3) or is_view_ty(ty))) or (kind == 40 and t_is(ty, 4))
+end
+
+systems function t_load_slot(bind: i64, ty: i32)
+    local disp: i64 = x_stack_slot(bind)
+    if ty == 1 then x_blob("\x48\x63\x85")
+    elseif ty == 13 then x_blob("\x8b\x85")
+    elseif ty == 11 then x_blob("\x48\x0f\xbf\x85")
+    elseif ty == 12 then x_blob("\x0f\xb7\x85")
+    elseif ty == 9 then x_blob("\x48\x0f\xbe\x85")
+    elseif ty == 3 or ty == 4 then x_blob("\x0f\xb6\x85")
+    else
+        x_load_slot(bind, ty)
+        return
+    end
+    x_word(disp)
+end
+
+systems function t_plain_statement(at: i64): bool
+    local bind: i64 = lookup_local(at)
+    return not (bind >= 0 and local_type[bind] == 10)
+end
+
+systems function t_store(ty: i32)
+    if is_view_ty(ty) then
+        x_pop_low(1)
+        x_blob("\x48\x89\x01\x48\x89\x51\x08")
+    elseif m_is_aggregate(ty) then
+        x_pop_low(7)
+        x_blob("\x48\x89\xc6\xb9")
+        x_word(m_width(ty))
+        x_blob("\xf3\xa4")
+    else
+        x_pop_low(1)
+        x_store_mem(ty)
+    end
+end
+
+systems function t_statement(at: i64)
+    local bind: i64 = lookup_local(at)
+    local sym: i32 = lookup_global(at)
+    if bind < 0 and sym > 0 and peek() == 40 then
+        cursor = cursor+1
+        m_compile_call(i64(sym)-1, true, at)
+        return
+    end
+    if bind >= 0 and not m_is_aggregate(local_type[bind]) and peek() == 61 then
+        cursor = cursor+1
+        if bind < locals_params then invalid() end
+        compile_expr(local_type[bind])
+        x_store_slot(bind, local_type[bind])
+        return
+    end
+    local ty: i32 = 0
+    if bind < 0 and sym > 0 then
+        t_function_value(i64(sym)-1)
+        t_set_value()
+        ty = function_sig[i64(sym)-1]
+    else
+        ty = t_root(bind, sym)
+    end
+    t_statement_mode = true
+    ty = t_post(ty)
+    if t_called then return end
+    need(61)
+    if not t_placed or not t_writable then invalid() end
+    x_push_rax()
+    compile_expr(ty)
+    t_store(ty)
+end
+
+systems function t_address_of(): i32
+    local at: i64 = cursor
+    if peek() ~= 1 then invalid() end
+    cursor = cursor+1
+    local bind: i64 = lookup_local(at)
+    local sym: i32 = lookup_global(at)
+    if bind < 0 and sym > 0 then invalid() end
+    local ty: i32 = t_post(t_root(bind, sym))
+    if not t_placed or not t_addressable or t_packed or t_called then invalid() end
+    local result: i32 = t_pointer(ty, false, not t_writable)
+    t_set_value()
+    return result
+end
+
+systems function t_length(ty: i32): i32
+    if t_is(ty, 3) then
+        x_imm(t_len[ty])
+        return 5
+    end
+    if not is_view_ty(ty) then invalid() end
+    x_blob("\x48\x89\xd0")
+    return 5
+end
+
+systems function t_must(at: i64): i32
+    cursor = at+1
+    need(40)
+    local ty: i32 = compile_expr(0)
+    need(41)
+    if not t_nullable(ty) then invalid() end
+    x_test_rax()
+    x_trap_if(4, "nil", "must", i64(token_lo[at]))
+    t_set_value()
+    return t_rvalue(t_post(t_nonnull(ty)))
+end
+
+systems function t_array_literal(wanted: i32): i32
+    if not t_is(wanted, 3) then invalid() end
+    cursor = cursor+1
+    local elem: i32 = t_elem[wanted]
+    local count: i64 = t_len[wanted]
+    local step: i64 = m_width(elem)
+    local disp: i64 = m_alloc(m_width(wanted), m_alignment(wanted))
+    m_mem_zero(disp, m_width_words(wanted)*8)
+    if eat(140) then
+        need(31)
+        need(125)
+        if not t_zeroable(elem) then invalid() end
+    elseif eat(125) then
+        if count ~= 0 then invalid() end
+    else
+        local item: i64 = 0
+        while true do
+            if item >= count then invalid() end
+            compile_expr(elem)
+            m_store_field(disp+item*step, elem)
+            item = item+1
+            if eat(125) then break end
+            need(44)
+        end
+        if item ~= count then invalid() end
+    end
+    m_addr(disp)
+    return m_field_value(wanted)
+end
+
+systems function t_narrow_probe(): i64
+    local at: i64 = cursor
+    if at+3 >= token_count then return -1 end
+    if token_kind[at] ~= 1 or token_kind[at+1] ~= 131 or token_kind[at+2] ~= 167 or token_kind[at+3] ~= 15 then return -1 end
+    local bind: i64 = lookup_local(at)
+    if bind < 0 then return -1 end
+    if not t_nullable(local_type[bind]) or t_address_taken(at) then return -1 end
+    return bind
+end
+
+systems function t_address_taken(at: i64): bool
+    local idx: i64 = i64(function_body[active_function])
+    local depth: i64 = 0
+    while idx < token_count do
+        local kind: i32 = token_kind[idx]
+        if kind == 14 or kind == 18 then depth = depth+1 end
+        if kind == 13 then
+            if depth == 0 then return false end
+            depth = depth-1
+        end
+        if kind == 38 and token_kind[idx+1] == 1 and same_name(idx+1, at) then return true end
+        idx = idx+1
+    end
+    return false
+end

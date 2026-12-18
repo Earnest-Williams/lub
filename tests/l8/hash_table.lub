@@ -1,0 +1,139 @@
+--!lub
+
+struct Entry
+  key: u64
+  value: i64
+  op: u8
+  used: bool
+end
+
+struct Table
+  slots: [64]Entry
+  count: u32
+  probes: u64
+end
+
+static_assert(size(Entry) == 24, "key, value, op and used")
+static_assert(size(Table) == 1552, "64 entries, a count and a probe counter")
+static_assert(size(*Entry) == 8, "a pointer is one word")
+
+systems function mix(key: u64): u64
+  local x: u64 = key ~ (key >> 33)
+  x = x *% 0xff51afd7ed558ccd
+  x = x ~ (x >> 33)
+  return x
+end
+
+systems function slot_for(t: *const Table, key: u64): ?*const Entry
+  local at: u64 = mix(key) & 63
+  local seen: u64 = 0
+  while seen < 64 do
+    local e: *const Entry = &t.slots[at]
+    if not e.used or e.key == key then return e end
+    at = (at + 1) & 63
+    seen = seen + 1
+  end
+  return nil
+end
+
+systems function find(t: *const Table, key: u64): ?*const Entry
+  local e: ?*const Entry = slot_for(t, key)
+  if e ~= nil then
+    if e.used then return e end
+  end
+  return nil
+end
+
+systems function insert(t: *Table, key: u64, value: i64, op: u8): bool
+  local at: u64 = mix(key) & 63
+  local seen: u64 = 0
+  while seen < 64 do
+    local e: *Entry = &t.slots[at]
+    t.probes = t.probes + 1
+    if not e.used then
+      e.* = Entry{key = key, value = value, op = op, used = true}
+      t.count = t.count + 1
+      return true
+    end
+    if e.key == key then
+      e.value = value
+      e.op = op
+      return true
+    end
+    at = (at + 1) & 63
+    seen = seen + 1
+  end
+  return false
+end
+
+systems function add(a: i64, b: i64): i64 return a + b end
+systems function sub(a: i64, b: i64): i64 return a - b end
+systems function mul(a: i64, b: i64): i64 return a * b end
+systems function pick(a: i64, b: i64): i64
+  if a > b then return a end
+  return b
+end
+
+systems function fold(t: *const Table, keys: []const u64, ops: []const fn(i64, i64): i64): i64
+  local total: i64 = 0
+  local i: usize = 0
+  while i < #keys do
+    local e: *const Entry = must(find(t, keys[i]))
+    local f: fn(i64, i64): i64 = ops[e.op]
+    total = f(total, e.value)
+    i = i + 1
+  end
+  return total
+end
+
+systems function count_used(slots: []const Entry): u32
+  local n: u32 = 0
+  local i: usize = 0
+  while i < #slots do
+    if slots[i].used then n = n + 1 end
+    i = i + 1
+  end
+  return n
+end
+
+systems function bump(p: *i64, by: i64)
+  p.* = p.* + by
+end
+
+systems function main(): i32
+  local t: Table = zero(Table)
+  local ops: [4]fn(i64, i64): i64 = {add, sub, mul, pick}
+  local keys: [6]u64 = {0, 1, 64, 0xffffffffffffffff, 0x8000000000000000, 12345678901234567890}
+  local values: [6]i16 = {3, -4, 5, 1000, -32768, 32767}
+  local i: usize = 0
+  while i < #keys do
+    if not insert(&t, keys[i], i64(values[i]), u8(i % 4)) then return 1 end
+    i = i + 1
+  end
+  if t.count ~= 6 or count_used(t.slots:view()) ~= 6 then return 2 end
+  if find(&t, 2) ~= nil then return 3 end
+  local hit: ?*const Entry = find(&t, 0xffffffffffffffff)
+  if hit == nil then return 4 end
+  if hit ~= nil then
+    if hit.value ~= 1000 or hit.op ~= 3 then return 5 end
+  end
+  local total: i64 = fold(&t, keys:view(), ops:view())
+  -- 0 + 3 = 3; 3 - (-4) = 7; 7 * 5 = 35; max(35, 1000) = 1000;
+  -- 1000 + (-32768) = -31768; -31768 - 32767 = -64535
+  if total ~= -64535 then return 6 end
+  if not insert(&t, 64, 9, 2) or t.count ~= 6 then return 7 end
+  local again: i64 = fold(&t, keys:sub(1, 3), ops:sub(0, 4))
+  -- 0 - (-4) = 4; 4 * 9 = 36
+  if again ~= 36 then return 8 end
+  local counter: i64 = 40
+  local alias: *i64 = &counter
+  bump(alias, 2)
+  bump(&counter, -1)
+  if counter ~= 41 or alias.* ~= 41 then return 9 end
+  local chosen: ?fn(i64, i64): i64 = nil
+  if chosen ~= nil then return 10 end
+  chosen = ops[3]
+  if chosen == nil or must(chosen)(4, 9) ~= 9 then return 11 end
+  sys_write(1, "hash table ok\n")
+  return 0
+end

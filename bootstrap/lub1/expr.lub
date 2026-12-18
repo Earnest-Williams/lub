@@ -1,5 +1,17 @@
 systems function integer_kind(ty: i32): bool
-    return ty == 1 or ty == 2 or ty == 4 or ty == 5 or (m_mode and ty == 9)
+    return ty == 1 or ty == 2 or ty == 4 or ty == 5 or (m_mode and (ty == 9 or (ty >= 11 and ty <= 15)))
+end
+
+systems function arithmetic_kind(ty: i32): bool
+    return signed_kind(ty) or (m_mode and integer_kind(ty))
+end
+
+systems function unsigned_kind(ty: i32): bool
+    return ty == 4 or ty == 5 or (m_mode and ty >= 12 and ty <= 14)
+end
+
+systems function x_arith(op: i32, ty: i32, at: i64)
+    if m_mode and ty ~= 1 and ty ~= 2 then t_math(op, ty, at) else x_math(op, ty, at) end
 end
 
 systems function signed_kind(ty: i32): bool
@@ -165,7 +177,12 @@ systems function compile_primary(wanted: i32): i32
         need(40)
         local record: i32 = read_type()
         need(41)
-        if not m_is_aggregate(record) or m_type_errors[record] ~= 0 then invalid() end
+        if not t_zeroable(record) then invalid() end
+        if not m_is_aggregate(record) then
+            x_blob("\x31\xc0")
+            if is_view_ty(record) then x_blob("\x31\xd2") end
+            return m_field_value(record)
+        end
         local disp: i64 = m_alloc(m_width(record), m_alignment(record))
         m_mem_zero(disp, m_width_words(record)*8)
         m_addr(disp)
@@ -175,28 +192,41 @@ systems function compile_primary(wanted: i32): i32
         x_imm(m_query())
         return 5
     end
-    if kind == 25 or kind == 26 or kind == 28 or kind == 29 or (m_mode and kind == 166) then
+    if kind == 25 or kind == 26 or kind == 28 or kind == 29 or (m_mode and (kind == 166 or (kind >= 170 and kind <= 174))) then
         cursor = cursor+1
         need(40)
         local arg_ty: i32 = compile_expr(0)
         if not integer_kind(arg_ty) then invalid() end
         need(41)
         local to_type: i32 = type_token(kind)
-        x_convert(to_type, arg_ty, i64(token_lo[at]))
+        if m_mode then t_convert(to_type, arg_ty, i64(token_lo[at]))
+        else x_convert(to_type, arg_ty, i64(token_lo[at]))
+        end
         return to_type
     end
     if kind == 153 or kind == 154 then
         cursor = cursor+1
         need(40)
         local lhs: i32 = compile_prec(1, wanted)
-        if not signed_kind(lhs) then invalid() end
+        if not arithmetic_kind(lhs) then invalid() end
         need(44)
         x_push_rax()
         compile_expr(lhs)
         need(41)
         x_pop_low(1)
-        x_math(kind, lhs, i64(token_lo[at]))
+        x_arith(kind, lhs, i64(token_lo[at]))
         return lhs
+    end
+    if m_mode then
+        if kind == 167 then
+            cursor = cursor+1
+            if not t_nullable(wanted) then invalid() end
+            x_blob("\x31\xc0")
+            return wanted
+        end
+        if kind == 168 then return t_must(at) end
+        if kind == 123 then return t_array_literal(wanted) end
+        if kind == 1 then return t_name(at) end
     end
     if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
     cursor = cursor+1
@@ -257,18 +287,28 @@ systems function compile_prefix(wanted: i32): i32
             end
         else
             ty = compile_prefix(wanted)
-            if not signed_kind(ty) then invalid() end
-            if ty == 2 then x_byte(72) end
-            x_blob("\xf7\xd8")
-            x_overflow(kind, ty, i64(token_lo[at]))
-            if ty == 1 then x_clamp32() end
+            if not arithmetic_kind(ty) then invalid() end
+            if m_mode and ty ~= 1 and ty ~= 2 then
+                t_negate(ty, i64(token_lo[at]))
+            else
+                if ty == 2 then x_byte(72) end
+                x_blob("\xf7\xd8")
+                x_overflow(kind, ty, i64(token_lo[at]))
+                if ty == 1 then x_clamp32() end
+            end
         end
     elseif eat(126) then
         ty = compile_prefix(wanted)
-        if not signed_kind(ty) then invalid() end
-        if ty == 2 then x_byte(72) end
+        if not arithmetic_kind(ty) then invalid() end
+        if ty ~= 1 then x_byte(72) end
         x_blob("\xf7\xd0")
         if ty == 1 then x_clamp32() end
+        if m_mode then m_modular_cast(ty) end
+    elseif m_mode and eat(38) then
+        ty = t_address_of()
+    elseif m_mode and peek() == 35 then
+        cursor = cursor+1
+        ty = t_length(compile_prefix(0))
     elseif eat(35) then
         local collection: i32 = compile_prefix(0)
         if collection < 6 or collection > 8 then invalid() end
@@ -311,13 +351,13 @@ systems function comparison(op: i32, ty: i32)
     if op == 130 then x_compare(4)
     elseif op == 131 then x_compare(5)
     elseif op == 60 then
-        if ty == 4 or ty == 5 then x_compare(2) else x_compare(12) end
+        if unsigned_kind(ty) then x_compare(2) else x_compare(12) end
     elseif op == 132 then
-        if ty == 4 or ty == 5 then x_compare(6) else x_compare(14) end
+        if unsigned_kind(ty) then x_compare(6) else x_compare(14) end
     elseif op == 62 then
-        if ty == 4 or ty == 5 then x_compare(7) else x_compare(15) end
+        if unsigned_kind(ty) then x_compare(7) else x_compare(15) end
     elseif op == 133 then
-        if ty == 4 or ty == 5 then x_compare(3) else x_compare(13) end
+        if unsigned_kind(ty) then x_compare(3) else x_compare(13) end
     end
 end
 
@@ -339,8 +379,8 @@ systems function compile_prec(level: i32, expected: i32): i32
             x_bind(skip)
         else
             if level == 3 then
-                if not integer_kind(lhs) and (lhs ~= 3 or (op ~= 130 and op ~= 131)) then invalid() end
-            elseif not signed_kind(lhs) then
+                if not integer_kind(lhs) and ((lhs ~= 3 and not (m_mode and t_pointer_like(lhs))) or (op ~= 130 and op ~= 131)) then invalid() end
+            elseif not arithmetic_kind(lhs) then
                 invalid()
             end
             local rhs_hint: i32 = lhs
@@ -349,7 +389,7 @@ systems function compile_prec(level: i32, expected: i32): i32
             local rhs: i32 = compile_prec(level+1, rhs_hint)
             if level == 7 then
                 if not integer_kind(rhs) then invalid() end
-            elseif lhs ~= rhs then
+            elseif lhs ~= rhs and not (m_mode and level == 3 and t_same_target(lhs, rhs)) then
                 invalid()
             end
             x_pop_low(1)
@@ -357,7 +397,7 @@ systems function compile_prec(level: i32, expected: i32): i32
                 comparison(op, lhs)
                 lhs = 3
             else
-                x_math(op, lhs, at)
+                x_arith(op, lhs, at)
             end
         end
     end

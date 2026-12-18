@@ -70,7 +70,7 @@ systems function declaration_static(): i64
         need(93)
     end
     local ty: i32 = read_type()
-    if ty == 5 or ty >= 6 then invalid() end
+    if (ty == 5 or ty >= 6) and not (m_mode and t_scalar_integer(ty)) then invalid() end
     need(61)
     local initial: i64 = 0
     if count ~= 0 then
@@ -132,6 +132,7 @@ systems function declaration_func(start_at: i64): i64
     function_body[idx] = i32(cursor)
     function_arity[idx] = i32(arity)
     function_result[idx] = result
+    if m_mode then function_sig[idx] = t_function_sig(idx, arity, result) end
     function_count = function_count+1
     symbols[bucket] = i32(idx+1)
     if same_text(i64(token_lo[at]), i64(token_hi[at]), "main") then

@@ -1,0 +1,128 @@
+--!lub
+
+struct Cell
+  key: u64
+  tag: i16
+  wide: u32
+  next: ?*const Cell
+end
+
+struct Small
+  lanes: [3]u16
+  flag: bool
+end
+
+struct Hold
+  slot: *i64
+  combine: fn(i64, i64): i64
+end
+
+static_assert(size(Cell) == 24, "u64, i16, u32 and a pointer")
+static_assert(offset(Cell, "wide") == 12, "u32 after the padded i16")
+static_assert(offset(Cell, "next") == 16, "pointer at the third eightbyte")
+static_assert(size(Small) == 8, "three u16 lanes and a bool")
+static_assert(align(Small) == 2, "u16 alignment")
+static_assert(size(Hold) == 16, "pointer and code pointer")
+
+systems function narrow(a: i8, b: i16, c: u16, d: u32, e: u8): i64
+  return i64(a) + i64(b) + i64(c) + i64(d) + i64(e)
+end
+
+systems function widen16(a: i16): u16
+  return a as u16
+end
+
+systems function neg16(a: u16): i16
+  return a as i16
+end
+
+systems function big(a: u64, b: u64): u64
+  return a *% b +% 1
+end
+
+systems function upper(a: u32): u32
+  return a | 0x80000000
+end
+
+systems function swap_in(p: *i64, v: i64): i64
+  local old: i64 = p.*
+  p.* = v
+  return old
+end
+
+systems function walk(head: ?*const Cell): u64
+  local at: ?*const Cell = head
+  local total: u64 = 0
+  while at ~= nil do
+    local c: *const Cell = must(at)
+    total = total +% c.key +% u64(c.wide) +% (c.tag as u64)
+    at = c.next
+  end
+  return total
+end
+
+systems function tags(v: []const Cell): i64
+  local sum: i64 = 0
+  local i: usize = 0
+  while i < #v do
+    sum = sum + i64(v[i].tag)
+    i = i + 1
+  end
+  return sum
+end
+
+systems function fill(v: []u32, start: u32)
+  local i: usize = 0
+  while i < #v do
+    v[i] = start + u32(i)
+    i = i + 1
+  end
+end
+
+systems function make_small(a: u16): Small
+  return Small{lanes = {a, a + 1, a + 2}, flag = true}
+end
+
+systems function sum_small(s: Small): u32
+  if not s.flag then return 0 end
+  return u32(s.lanes[0]) + u32(s.lanes[1]) + u32(s.lanes[2])
+end
+
+systems function apply(f: fn(i64, i64): i64, a: i64, b: i64): i64
+  return f(a, b)
+end
+
+systems function apply16(f: fn(u16): u16, x: u16): u32
+  return u32(f(x)) + 1
+end
+
+systems function maybe(f: ?fn(i64, i64): i64, a: i64): i64
+  if f ~= nil then return f(a, a) end
+  return -1
+end
+
+systems function lub_add(a: i64, b: i64): i64 return a + b end
+systems function lub_mul(a: i64, b: i64): i64 return a * b end
+
+systems function choose(n: i32): fn(i64, i64): i64
+  if n == 0 then return lub_add end
+  return lub_mul
+end
+
+systems function make_hold(p: *i64): Hold
+  return Hold{slot = p, combine = lub_mul}
+end
+
+systems function use_hold(h: Hold, x: i64): i64
+  return h.combine(h.slot.*, x)
+end
+
+systems function retag(cell: *Cell, by: i16): i16
+  cell.tag = cell.tag + by
+  cell.wide = cell.wide *% 2
+  return cell.tag
+end
+
+systems function main(): i32
+  return 0
+end

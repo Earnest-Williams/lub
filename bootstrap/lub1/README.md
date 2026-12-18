@@ -71,3 +71,19 @@ returns in vector-using routines. These intrinsics do not change S3.
 independently generated reference cases, and checks the rejection paths
 and emitted instructions. This is the Linux portion of J7; it does not
 test Eidolon's YMM state handling or controller promotion.
+
+## L8: systems types
+
+In `--!lub` chunks the compiler also accepts every integer width
+(`i8` to `u64`, `isize`, `usize`), pointers (`*T`, `?*T`, `*const T`),
+arrays (`[N]T`) and views (`[]T`) of any element type, and function
+values (`fn(...)`, `?fn(...)`) with indirect calls. `types.lub` holds the
+derived types, a place-based postfix compiler for `.field`, `.*`, `[i]`,
+`:view()`, `:sub()` and calls, and the width-generic integer operations.
+S3 chunks compile exactly as before, and the compiler's own sources stay
+inside S3. See [What `lub1` implements](../../docs/spec/systems-types.md#what-lub1-implements).
+
+```sh
+python3 tests/l8/check_systems.py /tmp/lub1 /path/to/elf-admit --eidolon-compiler /tmp/lub1-eidolon
+python3 tests/l8/integer_oracle.py /tmp/lub1 --seed 1
+```

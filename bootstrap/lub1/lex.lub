@@ -46,6 +46,14 @@ systems function word_kind(at: i64, edge: i64): i32
         if same_text(at, edge, "static_assert") then return 162 end
         if same_text(at, edge, "as") then return 165 end
         if same_text(at, edge, "i8") then return 166 end
+        if same_text(at, edge, "nil") then return 167 end
+        if same_text(at, edge, "must") then return 168 end
+        if same_text(at, edge, "fn") then return 169 end
+        if same_text(at, edge, "i16") then return 170 end
+        if same_text(at, edge, "u16") then return 171 end
+        if same_text(at, edge, "u32") then return 172 end
+        if same_text(at, edge, "u64") then return 173 end
+        if same_text(at, edge, "isize") then return 174 end
     end
     if same_text(at, edge, "systems") then return 10 end
     if same_text(at, edge, "function") then return 11 end
@@ -207,7 +215,7 @@ systems function lex_all()
                 elseif ch == 47 and nx == 47 then kind = 139
                 elseif ch == 46 and nx == 46 then kind = 140
                 elseif m_mode and ch == 33 then kind = 164
-                elseif m_mode and (ch == 46 or ch == 64) then kind = i32(ch)
+                elseif m_mode and (ch == 46 or ch == 64 or ch == 63) then kind = i32(ch)
                 elseif ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125 or ch == 44 or ch == 58 or ch == 61 or ch == 35 or ch == 43 or ch == 45 or ch == 42 or ch == 37 or ch == 38 or ch == 124 or ch == 126 or ch == 60 or ch == 62 then
                     kind = i32(ch)
                 else
@@ -242,12 +250,17 @@ end
 systems function type_token(kind: i32): i32
     if kind >= 25 and kind <= 29 then return kind-24 end
     if m_mode and kind == 166 then return 9 end
+    if m_mode and kind >= 170 and kind <= 174 then return kind-159 end
     return 0
 end
 
 systems function read_type(): i32
     if m_mode then avx_restrict_type() end
     if m_mode and peek() == 164 then return m_read_union() end
+    if m_mode then
+        local derived: i32 = t_read_type()
+        if derived ~= 0 then return derived end
+    end
     if m_mode and peek() == 1 then
         local found: i32 = m_name_type(name_token())
         if found == 0 then invalid() end
@@ -270,13 +283,13 @@ systems function fit_type(actual: i32, wanted: i32): i32
     if (actual == 10 and wanted ~= 0 and wanted ~= 10) or (wanted == 10 and actual ~= 10) then
         avx_refuse(cursor, "x86_64.avx2.v256 type mismatch")
     end
-    if wanted ~= 0 and wanted ~= actual and not (actual == 6 and wanted == 7) then invalid() end
+    if wanted ~= 0 and wanted ~= actual and not (actual == 6 and wanted == 7) and not (m_mode and t_coerces(actual, wanted)) then invalid() end
     return actual
 end
 
 systems function lift_integer(at: i64, negated: bool, wanted: i32): i64
     local val: i64 = token_value[at]
-    if wanted == 0 or wanted == 2 then
+    if wanted == 0 or wanted == 2 or (m_mode and wanted == 15) then
         if val < 0 and not (negated and val == -9223372036854775808) then invalid() end
     elseif wanted == 1 then
         local max32: i64 = 2147483647
@@ -288,7 +301,15 @@ systems function lift_integer(at: i64, negated: bool, wanted: i32): i64
         if val < 0 or val > max8 then invalid() end
     elseif wanted == 4 then
         if val < 0 or val > 255 or (negated and val ~= 0) then invalid() end
-    elseif wanted ~= 5 or (negated and val ~= 0) then
+    elseif m_mode and wanted == 11 then
+        local max16: i64 = 32767
+        if negated then max16 = 32768 end
+        if val < 0 or val > max16 then invalid() end
+    elseif m_mode and (wanted == 12 or wanted == 13) then
+        local umax: i64 = 65535
+        if wanted == 13 then umax = 4294967295 end
+        if val < 0 or val > umax or (negated and val ~= 0) then invalid() end
+    elseif (wanted ~= 5 and not (m_mode and wanted == 14)) or (negated and val ~= 0) then
         invalid()
     end
     if negated then return 0 -% val end
