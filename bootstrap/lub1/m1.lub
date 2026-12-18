@@ -351,10 +351,69 @@ systems function m_eightbytes(ty: i32, pos: i64): i64
     return bits
 end
 
+systems function m_kind_bits(ty: i32, pos: i64, floats: bool): i64
+    if t_is(ty, 3) then
+        local item: i64 = 0
+        local step: i64 = m_width(t_elem[ty])
+        local covered: i64 = 0
+        while item < t_len[ty] do
+            covered = covered | m_kind_bits(t_elem[ty], pos+item*step, floats)
+            item = item+1
+        end
+        return covered
+    end
+    if not m_is_aggregate(ty) then
+        if float_kind(ty) ~= floats then return 0 end
+        return m_eightbytes(ty, pos)
+    end
+    if m_type_errors[ty] ~= 0 then
+        local bits: i64 = 0
+        if not floats then bits = 1 << (pos//8) end
+        local payload: i32 = m_type_payload[ty]
+        if payload ~= 0 then bits = bits | m_kind_bits(payload, pos+i64(m_type_value_off[ty]), floats) end
+        return bits
+    end
+    local idx: i64 = i64(m_type_begin[ty])
+    local edge: i64 = idx+i64(m_type_fields[ty])
+    local bits: i64 = 0
+    while idx < edge do
+        bits = bits | m_kind_bits(m_field_type[idx], pos+i64(m_field_off[idx]), floats)
+        idx = idx+1
+    end
+    return bits
+end
+
+systems function m_part_class(ty: i32, part: i64): i64
+    if m_kind_bits(ty, 0, false) & (1 << part) ~= 0 then return 1 end
+    if m_kind_bits(ty, 0, true) & (1 << part) ~= 0 then return 2 end
+    return 0
+end
+
+systems function m_class_count(ty: i32, class: i64): i64
+    local n: i64 = 0
+    if m_part_class(ty, 0) == class then n = n+1 end
+    if m_part_class(ty, 1) == class then n = n+1 end
+    return n
+end
+
 systems function m_abi_words(ty: i32): i64
     if m_memory(ty) then return m_width_words(ty) end
     if m_eightbytes(ty, 0) & 2 ~= 0 then return 2 end
     return 1
+end
+
+systems function m_takes_vectors(sig: i64): bool
+    local arg: i64 = 0
+    while arg < i64(m_type_fields[sig]) do
+        if not m_memory(m_param(sig, arg)) and m_class_count(m_param(sig, arg), 2) ~= 0 then return true end
+        arg = arg+1
+    end
+    return false
+end
+
+systems function m_slot_of(loc: i64): i64
+    if loc >= 16 then return 118+loc end
+    return 128+loc
 end
 
 systems function m_param(sig: i64, arg: i64): i32
@@ -362,16 +421,34 @@ systems function m_param(sig: i64, arg: i64): i32
 end
 
 systems function m_param_position(sig: i64, aim: i64): i64
+    return m_part_loc(sig, aim, 0)
+end
+
+systems function m_part_loc(sig: i64, aim: i64, part: i64): i64
     local regs: i64 = 0
+    local vectors: i64 = 0
     if m_memory(t_elem[sig]) then regs = 1 end
     local arg: i64 = 0
     local stack_at: i64 = 0
     while arg <= aim do
         local ty: i32 = m_param(sig, arg)
         local words: i64 = m_abi_words(ty)
-        if not m_memory(ty) and regs+words <= 6 then
-            if arg == aim then return regs end
-            regs = regs+words
+        local ints: i64 = m_class_count(ty, 1)
+        local floats: i64 = m_class_count(ty, 2)
+        if not m_memory(ty) and regs+ints <= 6 and vectors+floats <= 8 then
+            if arg == aim then
+                if part == 1 then
+                    local first: i64 = m_part_class(ty, 0)
+                    if first == 1 then regs = regs+1 end
+                    if first == 2 then vectors = vectors+1 end
+                end
+                local class: i64 = m_part_class(ty, part)
+                if class == 1 then return regs end
+                if class == 2 then return 16+vectors end
+                return 64
+            end
+            regs = regs+ints
+            vectors = vectors+floats
         else
             local boundary: i64 = m_alignment(ty)
             if boundary < 8 then boundary = 8 end
@@ -396,7 +473,7 @@ systems function m_call_stack(sig: i64): i64
 end
 
 systems function m_alloc(bytes: i64, boundary: i64): i64
-    if m_frame == 0 then m_frame = 2144 end
+    if m_frame == 0 then m_frame = 2272 end
     m_frame = raw_align(m_frame+raw_align(bytes, 8), boundary)
     if m_frame > 2097152 then day_limit() end
     return -m_frame
@@ -463,11 +540,27 @@ systems function m_return_abi(ty: i32)
             x_blob("\xf3\xa4")
             m_reg_mem(139, 0, x_stack_slot(128))
         else
-            if m_abi_words(ty) == 2 then x_blob("\x48\x8b\x50\x08") end
-            x_blob("\x48\x8b\x00")
+            m_return_parts(ty)
         end
+    elseif ty == 17 then
+        x_blob("\x66\x48\x0f\x6e\xc0")
+    elseif ty == 16 then
+        x_blob("\x66\x0f\x6e\xc0")
     end
     emit_return()
+end
+
+systems function m_return_parts(ty: i32)
+    local first: i64 = m_part_class(ty, 0)
+    local second: i64 = m_part_class(ty, 1)
+    if first == 2 then x_blob("\xf3\x0f\x7e\x00") end
+    if second == 2 then
+        if first == 2 then x_blob("\xf3\x0f\x7e\x48\x08") else x_blob("\xf3\x0f\x7e\x40\x08") end
+    end
+    if second == 1 then
+        if first == 1 then x_blob("\x48\x8b\x50\x08") else x_blob("\x48\x8b\x40\x08") end
+    end
+    if first == 1 then x_blob("\x48\x8b\x00") end
 end
 
 systems function m_incoming(fn: i64)
@@ -477,7 +570,14 @@ systems function m_incoming(fn: i64)
         x_import_slot(arg+128, arg, 1)
         arg = arg+1
     end
-    m_frame = 2144
+    if not m_takes_vectors(sig) then arg = 14 end
+    while arg < 14 do
+        x_blob("\x66\x48\x0f\x7e")
+        x_byte(133+8*(arg-6))
+        x_word(x_stack_slot(arg+128))
+        arg = arg+1
+    end
+    m_frame = 2272
     arg = 0
     while arg < locals_params do
         local at: i64 = i64(function_param[fn*32+arg])
@@ -488,14 +588,14 @@ systems function m_incoming(fn: i64)
         if m_is_aggregate(ty) then
             local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
             if loc >= 0 then
-                m_reg_mem(139, 0, x_stack_slot(128+loc))
-                m_reg_mem(137, 0, disp)
-                if m_abi_words(ty) == 2 then
-                    m_reg_mem(139, 0, x_stack_slot(129+loc))
-                    m_reg_mem(137, 0, disp+8)
-                elseif m_width_words(ty) == 2 then
-                    x_imm(0)
-                    m_reg_mem(137, 0, disp+8)
+                local part: i64 = 0
+                while part < m_width_words(ty) do
+                    local where: i64 = m_part_loc(sig, arg, part)
+                    if where == 64 then x_imm(0)
+                    else m_reg_mem(139, 0, x_stack_slot(m_slot_of(where)))
+                    end
+                    m_reg_mem(137, 0, disp+8*part)
+                    part = part+1
                 end
             else
                 m_addr(15-loc)
@@ -505,8 +605,8 @@ systems function m_incoming(fn: i64)
             x_store_slot(bind, 1)
         else
             if loc >= 0 then
-                m_reg_mem(139, 0, x_stack_slot(128+loc))
-                if is_view_ty(ty) then m_reg_mem(139, 2, x_stack_slot(129+loc)) end
+                m_reg_mem(139, 0, x_stack_slot(m_slot_of(loc)))
+                if is_view_ty(ty) then m_reg_mem(139, 2, x_stack_slot(m_slot_of(m_part_loc(sig, arg, 1)))) end
             else
                 m_reg_mem(139, 0, 15-loc)
                 if is_view_ty(ty) then m_reg_mem(139, 2, 23-loc) end
@@ -572,9 +672,18 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
         local loc: i64 = m_param_position(sig, arg)
         if loc >= 0 then
             local disp: i64 = i64(m_actual[layer+arg])
-            m_reg_mem(139, m_register(loc), disp)
-            if m_abi_words(m_param(sig, arg)) == 2 then
-                m_reg_mem(139, m_register(loc+1), disp+8)
+            local part: i64 = 0
+            while part < 2 do
+                local where: i64 = m_part_loc(sig, arg, part)
+                if where < 16 then
+                    m_reg_mem(139, m_register(where), disp+8*part)
+                elseif where < 64 then
+                    x_blob("\xf3\x0f\x7e")
+                    x_byte(133+8*(where-16))
+                    x_word(disp+8*part)
+                end
+                if m_abi_words(m_param(sig, arg)) < 2 then part = 2 end
+                part = part+1
             end
         end
         arg = arg+1
@@ -592,20 +701,38 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
         x_word(reserve)
     end
     if ret_disp ~= 0 then
-        if not m_memory(ret_ty) then
-            m_reg_mem(137, 0, ret_disp)
-            if m_abi_words(ret_ty) == 2 then
-                m_reg_mem(137, 2, ret_disp+8)
-            elseif m_width_words(ret_ty) == 2 then
-                x_imm(0)
-                m_reg_mem(137, 0, ret_disp+8)
-            end
-        end
+        if not m_memory(ret_ty) then m_save_parts(ret_ty, ret_disp) end
         m_addr(ret_disp)
+    elseif ret_ty == 17 then
+        x_blob("\x66\x48\x0f\x7e\xc0")
+    elseif ret_ty == 16 then
+        x_blob("\x66\x0f\x7e\xc0")
     end
     if fn < 0 and not m_is_aggregate(ret_ty) then t_normalize(ret_ty) end
     m_actual_depth = layer
     return ret_ty
+end
+
+systems function m_save_parts(ty: i32, disp: i64)
+    local ints: i64 = 0
+    local floats: i64 = 0
+    local part: i64 = 0
+    while part < m_width_words(ty) do
+        local class: i64 = m_part_class(ty, part)
+        if class == 1 then
+            if ints == 0 then m_reg_mem(137, 0, disp+8*part) else m_reg_mem(137, 2, disp+8*part) end
+            ints = ints+1
+        elseif class == 2 then
+            x_blob("\x66\x0f\xd6")
+            x_byte(133+8*floats)
+            x_word(disp+8*part)
+            floats = floats+1
+        else
+            x_imm(0)
+            m_reg_mem(137, 0, disp+8*part)
+        end
+        part = part+1
+    end
 end
 
 systems function m_plus_offset(value_off: i64)

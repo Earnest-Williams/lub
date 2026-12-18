@@ -1,0 +1,137 @@
+--!lub
+
+struct Mix
+  a: i32
+  b: f32
+end
+
+struct Flat2
+  x: f32
+  y: f32
+end
+
+struct Trio
+  x: f32
+  y: f32
+  z: f32
+end
+
+struct DI
+  d: f64
+  n: i64
+end
+
+struct ID
+  n: i64
+  d: f64
+end
+
+struct DD
+  a: f64
+  b: f64
+end
+
+struct FI
+  f: f32
+  i: i32
+  d: f64
+end
+
+struct Big3
+  a: f64
+  b: f64
+  c: f64
+end
+
+struct Lanes
+  v: [2]f64
+end
+
+struct Tagged
+  tag: u8
+  v: [3]f32
+end
+
+static_assert(size(Mix) == 8, "i32 and f32 share an eightbyte")
+static_assert(size(Trio) == 12, "three f32")
+static_assert(size(FI) == 16, "f32, i32, f64")
+static_assert(size(Tagged) == 16, "u8 then three f32 at offset 4")
+static_assert(offset(Tagged, "v") == 4, "f32 alignment")
+
+systems function add_mixed(a: f64, b: i32, c: f32, d: i64, e: f64): f64
+  return a + f64(b) + f64(c) + f64(d) + e
+end
+
+systems function many(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64, j: i64): f64
+  return a + 2.0 * b + 3.0 * c + 4.0 * d + 5.0 * e + 6.0 * f + 7.0 * g + 8.0 * h + 9.0 * i + f64(j)
+end
+
+systems function half(x: f32): f32
+  return x / 2.0
+end
+
+systems function mix(m: Mix): Mix
+  return Mix{a = m.a + 1, b = m.b * 2.0}
+end
+
+systems function flat(v: Flat2, k: f32): Flat2
+  return Flat2{x = v.y * k, y = v.x * k}
+end
+
+systems function scale_trio(t: Trio, k: f32): Trio
+  return Trio{x = t.x * k, y = t.y * k, z = t.z * k}
+end
+
+systems function swap_di(v: DI): ID
+  return ID{n = v.n + 1, d = v.d + 0.5}
+end
+
+systems function swap_id(v: ID): DI
+  return DI{d = v.d * 4.0, n = v.n - 1}
+end
+
+systems function sum_dd(v: DD): f64
+  return v.a - v.b
+end
+
+systems function make_dd(a: f64, b: f64): DD
+  return DD{a = b, b = a}
+end
+
+systems function mix_fi(v: FI): FI
+  return FI{f = v.f + 1.0, i = v.i * 3, d = v.d / 4.0}
+end
+
+systems function big3(v: Big3, k: f64): Big3
+  return Big3{a = v.c * k, b = v.b * k, c = v.a * k}
+end
+
+systems function lanes(v: Lanes): Lanes
+  return Lanes{v = {v.v[1], v.v[0] + 1.0}}
+end
+
+systems function tagged(v: Tagged): Tagged
+  return Tagged{tag = v.tag + 1, v = {v.v[2], v.v[1], v.v[0] - 1.0}}
+end
+
+systems function rollback(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, v: DD, z: f64): f64
+  return a + b + c + d + e + f + g + 100.0 * v.a + 1000.0 * v.b + 10000.0 * z
+end
+
+systems function apply_f(fun: fn(f64, f32): f64, a: f64, b: f32): f64
+  return fun(a, b) + 1.0
+end
+
+systems function apply_dd(fun: fn(DD, f64): DD, v: DD): DD
+  local r: DD = fun(v, 2.0)
+  return DD{a = r.a + 1.0, b = r.b + 1.0}
+end
+
+systems function apply_trio(fun: fn(Trio): Trio, v: Trio): f32
+  local r: Trio = fun(v)
+  return r.x + r.y + r.z
+end
+
+systems function main(): i32
+  return 0
+end

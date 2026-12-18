@@ -96,7 +96,7 @@ systems function day_limit()
 end
 
 systems function scalar_width(ty: i32): i64
-    if ty == 1 or ty == 13 then return 4 end
+    if ty == 1 or ty == 13 or ty == 16 then return 4 end
     if ty == 2 or ty == 5 or ty >= 14 then return 8 end
     if ty == 11 or ty == 12 then return 2 end
     return 1

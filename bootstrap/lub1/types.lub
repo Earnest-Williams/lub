@@ -271,6 +271,7 @@ end
 systems function t_normalize(ty: i32)
     if ty == 1 then x_clamp32()
     elseif ty == 3 or ty == 4 then x_blob("\x0f\xb6\xc0")
+    elseif ty == 16 then x_blob("\x89\xc0")
     else m_modular_cast(ty)
     end
 end
@@ -644,7 +645,7 @@ end
 systems function t_load_slot(bind: i64, ty: i32)
     local disp: i64 = x_stack_slot(bind)
     if ty == 1 then x_blob("\x48\x63\x85")
-    elseif ty == 13 then x_blob("\x8b\x85")
+    elseif ty == 13 or ty == 16 then x_blob("\x8b\x85")
     elseif ty == 11 then x_blob("\x48\x0f\xbf\x85")
     elseif ty == 12 then x_blob("\x0f\xb7\x85")
     elseif ty == 9 then x_blob("\x48\x0f\xbe\x85")

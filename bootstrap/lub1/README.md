@@ -87,3 +87,17 @@ inside S3. See [What `lub1` implements](../../docs/spec/systems-types.md#what-lu
 python3 tests/l8/check_systems.py /tmp/lub1 /path/to/elf-admit --eidolon-compiler /tmp/lub1-eidolon
 python3 tests/l8/integer_oracle.py /tmp/lub1 --seed 1
 ```
+
+## L9: floating point
+
+`float.lub` adds `f32` and `f64`. Values travel in `%rax` as bit
+patterns and are operated on in `%xmm14` and `%xmm15`, which the AVX2
+profile never allocates. Literals are converted with exact integer
+arithmetic, so the compiler itself stays inside S3. `m1.lub` classifies
+each eightbyte as INTEGER, SSE or padding for arguments, results and the
+incoming register save area.
+
+```sh
+python3 tests/l9/check_float.py /tmp/lub1 /path/to/elf-admit --eidolon-compiler /tmp/lub1-eidolon
+python3 tests/l9/float_oracle.py /tmp/lub1 --seed 1
+```

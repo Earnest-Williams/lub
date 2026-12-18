@@ -52,7 +52,8 @@ def refused(compiler, source):
 
 def outcome_rows():
     text = SPEC.read_text()
-    section = text[text.index("## Reference outcomes"):text.index("## Decisions to confirm")]
+    start = text.index("## Reference outcomes")
+    section = text[start:text.index("### Floating-point outcomes", start)]
     rows = []
     for line in section.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]

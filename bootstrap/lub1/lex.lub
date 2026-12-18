@@ -54,6 +54,9 @@ systems function word_kind(at: i64, edge: i64): i32
         if same_text(at, edge, "u32") then return 172 end
         if same_text(at, edge, "u64") then return 173 end
         if same_text(at, edge, "isize") then return 174 end
+        if same_text(at, edge, "f32") then return 175 end
+        if same_text(at, edge, "f64") then return 176 end
+        if same_text(at, edge, "bitcast") then return 177 end
     end
     if same_text(at, edge, "systems") then return 10 end
     if same_text(at, edge, "function") then return 11 end
@@ -195,6 +198,9 @@ systems function lex_all()
                 scan = scan+1
                 while alpha_at(byte_at(scan)) or numeric_at(byte_at(scan)) do scan = scan+1 end
                 kind = word_kind(at, scan)
+            elseif m_mode and numeric_at(ch) and f_literal_starts(at) then
+                f_lex(at)
+                kind = 179
             elseif numeric_at(ch) then
                 lexer_number(at)
                 kind = 2
@@ -215,6 +221,7 @@ systems function lex_all()
                 elseif ch == 47 and nx == 47 then kind = 139
                 elseif ch == 46 and nx == 46 then kind = 140
                 elseif m_mode and ch == 33 then kind = 164
+                elseif m_mode and ch == 47 then kind = 47
                 elseif m_mode and (ch == 46 or ch == 64 or ch == 63) then kind = i32(ch)
                 elseif ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125 or ch == 44 or ch == 58 or ch == 61 or ch == 35 or ch == 43 or ch == 45 or ch == 42 or ch == 37 or ch == 38 or ch == 124 or ch == 126 or ch == 60 or ch == 62 then
                     kind = i32(ch)
@@ -250,7 +257,7 @@ end
 systems function type_token(kind: i32): i32
     if kind >= 25 and kind <= 29 then return kind-24 end
     if m_mode and kind == 166 then return 9 end
-    if m_mode and kind >= 170 and kind <= 174 then return kind-159 end
+    if m_mode and kind >= 170 and kind <= 176 then return kind-159 end
     return 0
 end
 
