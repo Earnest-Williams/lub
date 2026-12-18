@@ -11,7 +11,11 @@ systems function unsigned_kind(ty: i32): bool
 end
 
 systems function x_arith(op: i32, ty: i32, at: i64)
-    if m_mode and ty ~= 1 and ty ~= 2 then t_math(op, ty, at) else x_math(op, ty, at) end
+    if float_kind(ty) then f_math(op, ty)
+    elseif op == 47 then invalid()
+    elseif m_mode and ty ~= 1 and ty ~= 2 then t_math(op, ty, at)
+    else x_math(op, ty, at)
+    end
 end
 
 systems function signed_kind(ty: i32): bool
@@ -23,6 +27,7 @@ systems function word_is(at: i64, target: []const u8): bool
 end
 
 systems function compile_literal(at: i64, negated: bool, wanted: i32): i32
+    if float_kind(wanted) then return f_integer_literal(at, negated, wanted) end
     x_imm(lift_integer(at, negated, wanted))
     if wanted == 0 then return 2 end
     return wanted
@@ -192,14 +197,16 @@ systems function compile_primary(wanted: i32): i32
         x_imm(m_query())
         return 5
     end
-    if kind == 25 or kind == 26 or kind == 28 or kind == 29 or (m_mode and (kind == 166 or (kind >= 170 and kind <= 174))) then
+    if kind == 25 or kind == 26 or kind == 28 or kind == 29 or (m_mode and (kind == 166 or (kind >= 170 and kind <= 176))) then
         cursor = cursor+1
         need(40)
         local arg_ty: i32 = compile_expr(0)
-        if not integer_kind(arg_ty) then invalid() end
+        if not integer_kind(arg_ty) and not float_kind(arg_ty) then invalid() end
         need(41)
         local to_type: i32 = type_token(kind)
-        if m_mode then t_convert(to_type, arg_ty, i64(token_lo[at]))
+        if float_kind(to_type) then f_convert(to_type, arg_ty)
+        elseif float_kind(arg_ty) then f_to_integer(to_type, arg_ty, i64(token_lo[at]))
+        elseif m_mode then t_convert(to_type, arg_ty, i64(token_lo[at]))
         else x_convert(to_type, arg_ty, i64(token_lo[at]))
         end
         return to_type
@@ -225,6 +232,11 @@ systems function compile_primary(wanted: i32): i32
             return wanted
         end
         if kind == 168 then return t_must(at) end
+        if kind == 177 then return f_bitcast(at) end
+        if kind == 179 then
+            cursor = cursor+1
+            return f_literal(at, false, wanted)
+        end
         if kind == 123 then return t_array_literal(wanted) end
         if kind == 1 then return t_name(at) end
     end
@@ -281,14 +293,18 @@ systems function compile_prefix(wanted: i32): i32
     local kind: i32 = peek()
     local ty: i32 = 0
     if eat(45) then
-        if eat(2) then
+        if m_mode and eat(179) then
+            ty = f_literal(at+1, true, wanted)
+        elseif eat(2) then
             if m_mode and peek() == 165 then ty = compile_literal(at+1, true, 0)
             else ty = compile_literal(at+1, true, wanted)
             end
         else
             ty = compile_prefix(wanted)
-            if not arithmetic_kind(ty) then invalid() end
-            if m_mode and ty ~= 1 and ty ~= 2 then
+            if not arithmetic_kind(ty) and not float_kind(ty) then invalid() end
+            if float_kind(ty) then
+                f_negate(ty)
+            elseif m_mode and ty ~= 1 and ty ~= 2 then
                 t_negate(ty, i64(token_lo[at]))
             else
                 if ty == 2 then x_byte(72) end
@@ -343,12 +359,13 @@ systems function precedence(kind: i32): i32
     if kind == 38 then return 6 end
     if kind == 134 or kind == 135 then return 7 end
     if kind == 43 or kind == 45 or kind == 136 or kind == 137 then return 8 end
-    if kind == 42 or kind == 138 or kind == 139 or kind == 37 then return 9 end
+    if kind == 42 or kind == 138 or kind == 139 or kind == 37 or kind == 47 then return 9 end
     return 0
 end
 
 systems function comparison(op: i32, ty: i32)
-    if op == 130 then x_compare(4)
+    if float_kind(ty) then f_comparison(op, ty)
+    elseif op == 130 then x_compare(4)
     elseif op == 131 then x_compare(5)
     elseif op == 60 then
         if unsigned_kind(ty) then x_compare(2) else x_compare(12) end
@@ -379,8 +396,8 @@ systems function compile_prec(level: i32, expected: i32): i32
             x_bind(skip)
         else
             if level == 3 then
-                if not integer_kind(lhs) and ((lhs ~= 3 and not (m_mode and t_pointer_like(lhs))) or (op ~= 130 and op ~= 131)) then invalid() end
-            elseif not arithmetic_kind(lhs) then
+                if not integer_kind(lhs) and not float_kind(lhs) and ((lhs ~= 3 and not (m_mode and t_pointer_like(lhs))) or (op ~= 130 and op ~= 131)) then invalid() end
+            elseif not arithmetic_kind(lhs) and not (float_kind(lhs) and level >= 8 and op ~= 136 and op ~= 137 and op ~= 138) then
                 invalid()
             end
             local rhs_hint: i32 = lhs

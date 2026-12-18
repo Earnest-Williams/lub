@@ -1,0 +1,73 @@
+--!lub
+
+struct Body
+  pos: [3]f64
+  vel: [3]f64
+  mass: f32
+end
+
+struct Stats
+  mean: f64
+  count: i64
+end
+
+systems function step(b: *Body, dt: f64)
+  local i: i32 = 0
+  while i < 3 do
+    b.pos[i] = b.pos[i] + b.vel[i] * dt
+    i = i + 1
+  end
+end
+
+systems function energy(b: *const Body): f64
+  local s: f64 = 0.0
+  local i: i32 = 0
+  while i < 3 do
+    s = s + b.vel[i] * b.vel[i]
+    i = i + 1
+  end
+  return 0.5 * f64(b.mass) * s
+end
+
+systems function stats(v: []const f64): Stats
+  local total: f64 = 0.0
+  local i: usize = 0
+  while i < #v do
+    total = total + v[i]
+    i = i + 1
+  end
+  return Stats{mean = total / f64(#v), count = i64(#v)}
+end
+
+systems function poly(x: f32): f32 return x * x - 2.0 * x + 1.0 end
+systems function twice(f: fn(f32): f32, x: f32): f32 return f(f(x)) end
+
+systems function nine(a: f64, b: f32, c: f64, d: f32, e: f64, f: f32, g: f64, h: f32, i: f64, j: f32): f64
+  return a + f64(b) * 2.0 + c * 3.0 + f64(d) * 4.0 + e * 5.0 + f64(f) * 6.0 + g * 7.0 + f64(h) * 8.0 + i * 9.0 + f64(j) * 10.0
+end
+
+systems function main(): i32
+  local b: Body = Body{pos = {0.0, 1.0, -1.0}, vel = {1.0, 0.5, 0.25}, mass = 2.0}
+  step(&b, 2.0)
+  if b.pos[0] ~= 2.0 or b.pos[1] ~= 2.0 or b.pos[2] ~= -0.5 then return 1 end
+  if energy(&b) ~= 1.3125 then return 2 end
+  local samples: [4]f64 = {1.5, 2.5, -1.0, 5.0}
+  local st: Stats = stats(samples:view())
+  if st.mean ~= 2.0 or st.count ~= 4 then return 3 end
+  if twice(poly, 3.0) ~= 9.0 then return 4 end
+  local p: *f32 = &b.mass
+  p.* = p.* * 1.5
+  if b.mass ~= 3.0 then return 5 end
+  if nine(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5) ~= 50.0 then return 6 end
+  local f: fn(f64, f32, f64, f32, f64, f32, f64, f32, f64, f32): f64 = nine
+  if f(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0) ~= 19.0 then return 7 end
+  local acc: f64 = 0.0
+  local k: i32 = 0
+  while k < 10 do
+    acc = acc + 0.1
+    k = k + 1
+  end
+  if acc == 1.0 or bitcast(u64, acc) ~= 0x3fefffffffffffff then return 8 end
+  if i64(acc * 10.0) ~= 9 then return 9 end
+  return 0
+end

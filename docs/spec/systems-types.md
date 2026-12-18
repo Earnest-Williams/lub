@@ -543,6 +543,113 @@ the shifted type (`u8(3) << 7` is `128`), and only its count traps.
 every row against `lub1`'s output, in the reached and the untaken
 branch.
 
+### Floating-point outcomes
+
+These rows were worked by hand from IEEE 754 binary32 and binary64 with
+round to nearest, ties to even, and from the Lua definitions of `//`
+(the floor of the quotient) and `%` (`fmod`, then adding the divisor when
+the remainder is nonzero and its sign differs from the divisor's). Each
+was then compared with Python's `float`, `math.fmod` and `struct`, an
+implementation that shares nothing with `lub1`. "bits" gives the
+result's bit pattern. "NaN" means any NaN: the sign and payload of a NaN
+are not specified. A literal is rounded once, directly to its type, so
+`16777217.0` as an `f32` is `16777216`; `f32(16777217.0)` rounds an `f64`
+that already holds `16777217` exactly, with the same result.
+
+| Source | Result type | Outcome |
+| --- | --- | --- |
+| `0.1 + 0.2` | `f64` | bits `0x3fd3333333333334` |
+| `0.1 + 0.2 == 0.3` | `bool` | `false` |
+| `f32(0.1) + f32(0.2) == f32(0.3)` | `bool` | `true` |
+| `f64(1) / f64(0)` | `f64` | bits `0x7ff0000000000000` |
+| `-f64(1) / f64(0)` | `f64` | bits `0xfff0000000000000` |
+| `f64(0) / f64(0)` | `f64` | NaN |
+| `(0.0 / 0.0) == (0.0 / 0.0)` | `bool` | `false` |
+| `(0.0 / 0.0) ~= (0.0 / 0.0)` | `bool` | `true` |
+| `(0.0 / 0.0) < 1.0` | `bool` | `false` |
+| `(0.0 / 0.0) <= 1.0` | `bool` | `false` |
+| `(0.0 / 0.0) > 1.0` | `bool` | `false` |
+| `(0.0 / 0.0) >= 1.0` | `bool` | `false` |
+| `1.0 < (0.0 / 0.0)` | `bool` | `false` |
+| `1.0 >= (0.0 / 0.0)` | `bool` | `false` |
+| `(1.0 / 0.0) > 1.7976931348623157e308` | `bool` | `true` |
+| `-0.0 == 0.0` | `bool` | `true` |
+| `-0.0 < 0.0` | `bool` | `false` |
+| `bitcast(u64, -0.0)` | `u64` | `9223372036854775808` |
+| `0.0 * -1.0` | `f64` | bits `0x8000000000000000` |
+| `-0.0 + 0.0` | `f64` | bits `0x0000000000000000` |
+| `-0.0 - 0.0` | `f64` | bits `0x8000000000000000` |
+| `1.0 / -0.0` | `f64` | bits `0xfff0000000000000` |
+| `-(0.0)` | `f64` | bits `0x8000000000000000` |
+| `-f32(0)` | `f32` | bits `0x80000000` |
+| `7.5 // 2.0` | `f64` | bits `0x4008000000000000` |
+| `-7.5 // 2.0` | `f64` | bits `0xc010000000000000` |
+| `-0.5 // 1.0` | `f64` | bits `0xbff0000000000000` |
+| `0.5 // 1.0` | `f64` | bits `0x0000000000000000` |
+| `-0.0 // 1.0` | `f64` | bits `0x8000000000000000` |
+| `7.5 % 2.0` | `f64` | bits `0x3ff8000000000000` |
+| `-7.5 % 2.0` | `f64` | bits `0x3fe0000000000000` |
+| `7.5 % -2.0` | `f64` | bits `0xbfe0000000000000` |
+| `-7.5 % -2.0` | `f64` | bits `0xbff8000000000000` |
+| `-1.0 % (1.0 / 0.0)` | `f64` | bits `0x7ff0000000000000` |
+| `1.0 % (1.0 / 0.0)` | `f64` | bits `0x3ff0000000000000` |
+| `-0.0 % 1.0` | `f64` | bits `0x8000000000000000` |
+| `5.0 % 0.0` | `f64` | NaN |
+| `(1.0 / 0.0) % 2.0` | `f64` | NaN |
+| `5.5 % 1.0e-300` | `f64` | bits `0x01a3ecbcf1c8cbcd` |
+| `f32(1) / f32(3)` | `f32` | bits `0x3eaaaaab` |
+| `f32(16777216) + f32(1)` | `f32` | bits `0x4b800000` |
+| `-7.5 % f32(2)` | `f32` | bits `0x3f000000` |
+| `4.9e-324` | `f64` | bits `0x0000000000000001` |
+| `2.4703282292062327e-324` | `f64` | bits `0x0000000000000000` |
+| `2.4703282292062328e-324` | `f64` | bits `0x0000000000000001` |
+| `1.7976931348623157e308` | `f64` | bits `0x7fefffffffffffff` |
+| `1.7976931348623159e308` | `f64` | bits `0x7ff0000000000000` |
+| `1e23` | `f64` | bits `0x44b52d02c7e14af6` |
+| `0.1` | `f32` | bits `0x3dcccccd` |
+| `16777217.0` | `f32` | bits `0x4b800000` |
+| `3.4028235e38` | `f32` | bits `0x7f7fffff` |
+| `3.4028236e38` | `f32` | bits `0x7f800000` |
+| `1.0e-45` | `f32` | bits `0x00000001` |
+| `7.0e-46` | `f32` | bits `0x00000000` |
+| `7.1e-46` | `f32` | bits `0x00000001` |
+| `f32(16777217.0)` | `f32` | bits `0x4b800000` |
+| `f32(f64(16777219))` | `f32` | bits `0x4b800002` |
+| `f32(1.0e39)` | `f32` | bits `0x7f800000` |
+| `f64(f32(0.1))` | `f64` | bits `0x3fb99999a0000000` |
+| `f64(~u64(0))` | `f64` | bits `0x43f0000000000000` |
+| `f64(i64(-9007199254740993))` | `f64` | bits `0xc340000000000000` |
+| `f32(u32(4294967295))` | `f32` | bits `0x4f800000` |
+| `f32(~u64(0))` | `f32` | bits `0x5f800000` |
+| `i32(2147483647.9)` | `i32` | `2147483647` |
+| `i32(2147483648.0)` | `i32` | trap (conversion range) |
+| `i32(-2147483648.9)` | `i32` | `-2147483648` |
+| `i32(-2147483649.0)` | `i32` | trap (conversion range) |
+| `u8(-0.9)` | `u8` | `0` |
+| `u8(-1.0)` | `u8` | trap (conversion range) |
+| `u8(255.9)` | `u8` | `255` |
+| `u8(256.0)` | `u8` | trap (conversion range) |
+| `i16(-32768.75)` | `i16` | `-32768` |
+| `i16(32768.0)` | `i16` | trap (conversion range) |
+| `u32(4294967295.5)` | `u32` | `4294967295` |
+| `u32(4294967296.0)` | `u32` | trap (conversion range) |
+| `i64(f64(9223372036854775807))` | `i64` | trap (conversion range) |
+| `i64(-f64(4611686018427387904) * 2.0)` | `i64` | `-9223372036854775808` |
+| `u64(f64(~u64(0) -% u64(2047)))` | `u64` | `18446744073709549568` |
+| `u64(f64(~u64(0)))` | `u64` | trap (conversion range) |
+| `usize(1.0e19)` | `usize` | `10000000000000000000` |
+| `u64(-0.0)` | `u64` | `0` |
+| `i8(0.0 / 0.0)` | `i8` | trap (conversion range) |
+| `i64(1.0 / 0.0)` | `i64` | trap (conversion range) |
+| `i32(f32(2147483648.0))` | `i32` | trap (conversion range) |
+| `bitcast(u32, f32(1))` | `u32` | `1065353216` |
+| `bitcast(i32, f32(-2))` | `i32` | `-1073741824` |
+| `bitcast(f64, u64(4607182418800017408)) == 1.0` | `bool` | `true` |
+| `bitcast(i64, -0.0)` | `i64` | `-9223372036854775808` |
+| `bitcast(f32, u32(2143289344)) ~= bitcast(f32, u32(2143289344))` | `bool` | `true` |
+
+`tests/l9/check_float.py` reads this table and checks every row.
+
 ## What `lub1` implements
 
 `lub1` compiles these forms in chunks that start with `--!lub` (L8,
@@ -561,13 +668,23 @@ branch.
   locals, fields, arrays and views, and indirect calls through them;
 - `zero(T)` for every type that has a zero value.
 
-Not yet: floating point (L9), `unsafe`, `bitcast`, `view_from`, `@align`
-above 16, struct equality, and the IR. `tests/l8/check_systems.py`
+Since L9 it also compiles `f32` and `f64`: decimal literals rounded once
+to their type (at most 18 significant digits; more is a reported
+bootstrap limit), integer literals that convert exactly, `+ - * / // %`,
+the six comparisons, checked conversions to and from every integer
+width, `f32`/`f64` conversions and `bitcast`, in locals, fields, arrays,
+views, parameters and results, with the System V SSE classification.
+`//` and `%` use no instruction beyond SSE2 and x87, and x87 `fprem`
+gives the exact `fmod` that `%` needs.
+
+Not yet: `fma`, float statics and float hexadecimal literals, `unsafe`,
+`view_from`, `@align` above 16, struct equality, and the IR. `tests/l8/check_systems.py`
 checks the reference tables, a hash table of records keyed by `u64` built
 through pointers and called through a table of function values, the
 refusals, and an independent C caller built by GCC and Clang at `-O2`;
 `tests/l8/integer_oracle.py` checks generated cases against a model
-written from this document.
+written from this document. `tests/l9/check_float.py` and
+`tests/l9/float_oracle.py` do the same for floating point.
 
 ## Decisions to confirm
 

@@ -1,0 +1,508 @@
+systems static f_big: [216]i64 = {..zero}
+systems static f_inexact: bool = false
+systems static f_lex_d: i64 = 0
+systems static f_lex_e: i64 = 0
+
+systems function float_kind(ty: i32): bool
+    return m_mode and (ty == 16 or ty == 17)
+end
+
+systems function f_clear(base: i64)
+    local i: i64 = 0
+    while i < 72 do
+        f_big[base+i] = 0
+        i = i+1
+    end
+end
+
+systems function f_mul_small(base: i64, factor: i64)
+    local carry: i64 = 0
+    local i: i64 = 0
+    while i < 72 do
+        local x: i64 = f_big[base+i]*factor+carry
+        f_big[base+i] = x & 4294967295
+        carry = x >> 32
+        i = i+1
+    end
+    if carry ~= 0 then day_limit() end
+end
+
+systems function f_bitlen(base: i64): i64
+    local i: i64 = 71
+    while i >= 0 do
+        local limb: i64 = f_big[base+i]
+        if limb ~= 0 then
+            local n: i64 = 0
+            while limb ~= 0 do
+                limb = limb >> 1
+                n = n+1
+            end
+            return 32*i+n
+        end
+        i = i-1
+    end
+    return 0
+end
+
+systems function f_shift_into(dst: i64, src: i64, bits: i64)
+    local limbs: i64 = bits // 32
+    local part: i64 = bits % 32
+    local i: i64 = 71
+    while i >= 0 do
+        local hi: i64 = 0
+        local lo: i64 = 0
+        if i-limbs >= 0 then hi = f_big[src+i-limbs] end
+        if i-limbs-1 >= 0 then lo = f_big[src+i-limbs-1] end
+        f_big[dst+i] = ((hi << part) | (lo >> (32-part))) & 4294967295
+        i = i-1
+    end
+    if f_bitlen(src)+bits > 2300 then day_limit() end
+end
+
+systems function f_compare(a: i64, b: i64): i64
+    local i: i64 = 71
+    while i >= 0 do
+        if f_big[a+i] > f_big[b+i] then return 1 end
+        if f_big[a+i] < f_big[b+i] then return -1 end
+        i = i-1
+    end
+    return 0
+end
+
+systems function f_subtract(a: i64, b: i64)
+    local borrow: i64 = 0
+    local i: i64 = 0
+    while i < 72 do
+        local x: i64 = f_big[a+i]-f_big[b+i]-borrow
+        borrow = 0
+        if x < 0 then
+            x = x+4294967296
+            borrow = 1
+        end
+        f_big[a+i] = x
+        i = i+1
+    end
+end
+
+systems function f_is_zero(base: i64): bool
+    local i: i64 = 0
+    while i < 72 do
+        if f_big[base+i] ~= 0 then return false end
+        i = i+1
+    end
+    return true
+end
+
+systems function f_precision(ty: i32): i64
+    if ty == 16 then return 24 end
+    return 53
+end
+
+systems function f_emax(ty: i32): i64
+    if ty == 16 then return 127 end
+    return 1023
+end
+
+systems function f_infinity(ty: i32): i64
+    if ty == 16 then return 0x7f800000 end
+    return 0x7ff0000000000000
+end
+
+systems function f_sign(ty: i32): i64
+    if ty == 16 then return 0x80000000 end
+    return -9223372036854775808
+end
+
+systems function f_bit_length(value: i64): i64
+    local n: i64 = 0
+    local rest: i64 = value
+    while rest ~= 0 do
+        rest = rest >> 1
+        n = n+1
+    end
+    return n
+end
+
+systems function f_round(raw: i64, sticky: bool, exponent: i64, ty: i32): i64
+    local p: i64 = f_precision(ty)
+    local emax: i64 = f_emax(ty)
+    local emin: i64 = 1-emax
+    f_inexact = true
+    if exponent > emax then return f_infinity(ty) end
+    local extra: i64 = 0
+    if exponent < emin then extra = emin-exponent end
+    local drop: i64 = f_bit_length(raw)-p+extra
+    if drop > 62 then return 0 end
+    local q: i64 = raw
+    if drop > 0 then
+        local low: i64 = q & ((1 << drop)-1)
+        local half: i64 = 1 << (drop-1)
+        q = q >> drop
+        f_inexact = low ~= 0 or sticky
+        if low > half or (low == half and (sticky or q & 1 == 1)) then q = q+1 end
+    else
+        f_inexact = sticky
+        q = q << (0-drop)
+    end
+    if extra > 0 then return q end
+    local bits: i64 = ((exponent+emax-1) << (p-1))+q
+    if bits >= f_infinity(ty) then return f_infinity(ty) end
+    return bits
+end
+
+systems function f_decimal_bits(digits: i64, power: i64, ty: i32): i64
+    f_inexact = false
+    if digits == 0 then return 0 end
+    if power > 330 then
+        f_inexact = true
+        return f_infinity(ty)
+    end
+    if power < -360 then
+        f_inexact = true
+        return 0
+    end
+    f_clear(0)
+    f_clear(72)
+    f_big[0] = digits & 4294967295
+    f_big[1] = digits >> 32
+    f_big[72] = 1
+    local n: i64 = 0
+    while n < power do
+        f_mul_small(0, 10)
+        n = n+1
+    end
+    while n > power do
+        f_mul_small(72, 10)
+        n = n-1
+    end
+    local shift: i64 = f_precision(ty)+3-(f_bitlen(0)-f_bitlen(72))
+    if shift >= 0 then
+        f_shift_into(144, 0, shift)
+        f_shift_into(0, 144, 0)
+    else
+        f_shift_into(144, 72, 0-shift)
+        f_shift_into(72, 144, 0)
+    end
+    local q: i64 = 0
+    local bit: i64 = 62
+    while bit >= 0 do
+        f_shift_into(144, 72, bit)
+        if f_compare(0, 144) >= 0 then
+            f_subtract(0, 144)
+            q = q | (1 << bit)
+        end
+        bit = bit-1
+    end
+    return f_round(q, not f_is_zero(0), f_bit_length(q)-1-shift, ty)
+end
+
+systems function f_literal_starts(at: i64): bool
+    local probe: i64 = at
+    while numeric_at(byte_at(probe)) do probe = probe+1 end
+    local next_byte: i64 = byte_at(probe)
+    if next_byte == 46 then return numeric_at(byte_at(probe+1)) end
+    return next_byte == 101 or next_byte == 69
+end
+
+systems function f_lex_digit(digit: i64, fraction: bool, at: i64)
+    if f_lex_d >= 100000000000000000 then
+        if digit ~= 0 then reject_at(at, true) end
+        if not fraction then f_lex_e = f_lex_e+1 end
+        return
+    end
+    f_lex_d = f_lex_d*10+digit
+    if fraction then f_lex_e = f_lex_e-1 end
+end
+
+systems function f_lex(at: i64)
+    f_lex_d = 0
+    f_lex_e = 0
+    while numeric_at(byte_at(scan)) do
+        f_lex_digit(byte_at(scan)-48, false, at)
+        scan = scan+1
+    end
+    if byte_at(scan) == 46 then
+        scan = scan+1
+        while numeric_at(byte_at(scan)) do
+            f_lex_digit(byte_at(scan)-48, true, at)
+            scan = scan+1
+        end
+    end
+    if byte_at(scan) == 101 or byte_at(scan) == 69 then
+        scan = scan+1
+        local negative: bool = false
+        if byte_at(scan) == 45 then
+            negative = true
+            scan = scan+1
+        elseif byte_at(scan) == 43 then
+            scan = scan+1
+        end
+        if not numeric_at(byte_at(scan)) then reject_at(at, false) end
+        local power: i64 = 0
+        while numeric_at(byte_at(scan)) do
+            if power < 100000 then power = power*10+byte_at(scan)-48 end
+            scan = scan+1
+        end
+        if negative then power = 0-power end
+        f_lex_e = f_lex_e+power
+    end
+    if alpha_at(byte_at(scan)) or byte_at(scan) == 46 then reject_at(at, false) end
+    if f_lex_e > 1000000 then f_lex_e = 1000000 end
+    if f_lex_e < -1000000 then f_lex_e = -1000000 end
+    token_value[token_count] = f_lex_d
+    token_aux[token_count] = i32(f_lex_e)
+end
+
+systems function f_target(wanted: i32): i32
+    if wanted == 0 or wanted == 17 then return 17 end
+    if wanted == 16 then return 16 end
+    invalid()
+    return 0
+end
+
+systems function f_literal(at: i64, negated: bool, wanted: i32): i32
+    local ty: i32 = f_target(wanted)
+    local bits: i64 = f_decimal_bits(token_value[at], i64(token_aux[at]), ty)
+    if negated then bits = bits | f_sign(ty) end
+    x_imm(bits)
+    return ty
+end
+
+systems function f_integer_literal(at: i64, negated: bool, wanted: i32): i32
+    local value: i64 = token_value[at]
+    if value < 0 then invalid() end
+    local bits: i64 = f_decimal_bits(value, 0, wanted)
+    if f_inexact then invalid() end
+    if negated then bits = bits | f_sign(wanted) end
+    x_imm(bits)
+    return wanted
+end
+
+systems function f_load_pair(ty: i32)
+    x_blob("\x66\x4c\x0f\x6e\xf1\x66\x4c\x0f\x6e\xf8")
+end
+
+systems function f_result(ty: i32)
+    if ty == 16 then x_blob("\x66\x44\x0f\x7e\xf0")
+    else x_blob("\x66\x4c\x0f\x7e\xf0")
+    end
+end
+
+systems function f_prefix(ty: i32)
+    if ty == 16 then x_byte(243) else x_byte(242) end
+end
+
+systems function f_op(ty: i32, opcode: i64)
+    f_prefix(ty)
+    x_blob("\x45\x0f")
+    x_byte(opcode)
+    x_byte(247)
+end
+
+systems function f_floor(ty: i32)
+    local mantissa: i64 = 52
+    if ty == 16 then mantissa = 23 end
+    if ty == 16 then
+        x_blob("\x89\xc1\xc1\xe9\x17\x81\xe1\xff\x00\x00\x00\x83\xe9\x7f")
+    else
+        x_blob("\x48\x89\xc1\x48\xc1\xe9\x34\x81\xe1\xff\x07\x00\x00\x81\xe9\xff\x03\x00\x00")
+    end
+    x_blob("\x83\xf9")
+    x_byte(mantissa)
+    local integral: i64 = x_jump(13)
+    x_blob("\x85\xc9")
+    local fraction: i64 = x_jump(9)
+    if ty == 16 then x_blob("\x89\xc2\xd1\xe2") else x_blob("\x48\x89\xc2\x48\xd1\xe2") end
+    local signed_zero: i64 = x_jump(4)
+    if ty == 16 then x_blob("\x85\xc0") else x_blob("\x48\x85\xc0") end
+    local negative: i64 = x_jump(8)
+    x_blob("\x31\xc0")
+    local small_done: i64 = x_jmp()
+    x_bind(negative)
+    if ty == 16 then x_imm(0xbf800000) else x_imm(0x3ff0000000000000 | f_sign(17)) end
+    local minus_done: i64 = x_jmp()
+    x_bind(fraction)
+    x_blob("\xf7\xd9\x83\xc1")
+    x_byte(mantissa)
+    x_blob("\xbe\x01\x00\x00\x00\x48\xd3\xe6\x48\xff\xce\x48\x85\xf0")
+    local exact: i64 = x_jump(4)
+    if ty == 16 then x_blob("\x85\xc0") else x_blob("\x48\x85\xc0") end
+    local positive: i64 = x_jump(9)
+    x_blob("\x48\x09\xf0\x48\xff\xc0")
+    local up_done: i64 = x_jmp()
+    x_bind(positive)
+    x_blob("\x48\xf7\xd6\x48\x21\xf0")
+    x_bind(integral)
+    x_bind(signed_zero)
+    x_bind(small_done)
+    x_bind(minus_done)
+    x_bind(exact)
+    x_bind(up_done)
+end
+
+systems function f_widen()
+    x_blob("\x66\x4c\x0f\x6e\xf0\xf3\x45\x0f\x5a\xf6\x66\x4c\x0f\x7e\xf0")
+end
+
+systems function f_modulo(ty: i32)
+    if ty == 16 then
+        x_push_rax()
+        x_blob("\x48\x89\xc8")
+        f_widen()
+        x_blob("\x48\x89\xc1")
+        x_pop_low(0)
+        f_widen()
+    end
+    x_push_rax()
+    x_blob("\x51")
+    stack_words = stack_words+1
+    x_blob("\xdd\x44\x24\x08\xdd\x04\x24")
+    local again: i64 = text_size
+    x_blob("\xd9\xf8\xdf\xe0\xf6\xc4\x04")
+    local repeat_at: i64 = x_jump(5)
+    x_patch32(repeat_at, again-repeat_at-4)
+    x_blob("\xdd\xd9\xdd\x1c\x24")
+    x_pop_low(0)
+    x_pop_low(1)
+    x_blob("\x66\x4c\x0f\x6e\xf0\x66\x4c\x0f\x6e\xf9\x66\x45\x0f\xef\xed")
+    x_blob("\x66\x45\x0f\x2e\xf5")
+    local positive: i64 = x_jump(7)
+    x_blob("\x66\x45\x0f\x2e\xee")
+    local done_a: i64 = x_jump(6)
+    x_blob("\x66\x45\x0f\x2e\xfd")
+    local done_b: i64 = x_jump(6)
+    local add: i64 = x_jmp()
+    x_bind(positive)
+    x_blob("\x66\x45\x0f\x2e\xef")
+    local done_c: i64 = x_jump(6)
+    x_bind(add)
+    x_blob("\xf2\x45\x0f\x58\xf7\x66\x4c\x0f\x7e\xf0")
+    x_bind(done_a)
+    x_bind(done_b)
+    x_bind(done_c)
+    if ty == 16 then
+        x_blob("\x66\x4c\x0f\x6e\xf0\xf2\x45\x0f\x5a\xf6\x66\x44\x0f\x7e\xf0")
+    end
+end
+
+systems function f_math(op: i32, ty: i32)
+    if op == 37 then
+        f_modulo(ty)
+        return
+    end
+    f_load_pair(ty)
+    if op == 43 then f_op(ty, 88)
+    elseif op == 45 then f_op(ty, 92)
+    elseif op == 42 then f_op(ty, 89)
+    elseif op == 47 or op == 139 then f_op(ty, 94)
+    else invalid()
+    end
+    f_result(ty)
+    if op == 139 then f_floor(ty) end
+end
+
+systems function f_comparison(op: i32, ty: i32)
+    f_load_pair(ty)
+    if ty == 17 then x_byte(102) end
+    if op == 60 or op == 132 then x_blob("\x45\x0f\x2e\xfe")
+    else x_blob("\x45\x0f\x2e\xf7")
+    end
+    if op == 130 then x_blob("\x0f\x94\xc0\x0f\x9b\xc1\x20\xc8")
+    elseif op == 131 then x_blob("\x0f\x95\xc0\x0f\x9a\xc1\x08\xc8")
+    elseif op == 62 or op == 60 then x_blob("\x0f\x97\xc0")
+    else x_blob("\x0f\x93\xc0")
+    end
+    x_blob("\x0f\xb6\xc0")
+end
+
+systems function f_negate(ty: i32)
+    if ty == 16 then x_blob("\x0f\xba\xf8\x1f")
+    else x_blob("\x48\x0f\xba\xf8\x3f")
+    end
+end
+
+systems function f_convert(to: i32, from: i32)
+    if to == from then return end
+    if float_kind(from) then
+        x_blob("\x66\x4c\x0f\x6e\xf0")
+        if to == 16 then x_blob("\xf2\x45\x0f\x5a\xf6")
+        else x_blob("\xf3\x45\x0f\x5a\xf6")
+        end
+        f_result(to)
+        return
+    end
+    local large: i64 = 0
+    local done: i64 = 0
+    if unsigned_kind(from) and scalar_width(from) == 8 then
+        x_test_rax()
+        large = x_jump(8)
+    end
+    f_prefix(to)
+    x_blob("\x4c\x0f\x2a\xf0")
+    if large ~= 0 then
+        done = x_jmp()
+        x_bind(large)
+        x_blob("\x48\x89\xc1\x48\xd1\xe9\x83\xe0\x01\x48\x09\xc1")
+        f_prefix(to)
+        x_blob("\x4c\x0f\x2a\xf1")
+        f_prefix(to)
+        x_blob("\x45\x0f\x58\xf6")
+        x_bind(done)
+    end
+    f_result(to)
+end
+
+systems function f_bound(bits: i64)
+    x_imm(bits)
+    x_blob("\x66\x4c\x0f\x6e\xf8")
+end
+
+systems function f_to_integer(to: i32, from: i32, at: i64)
+    if from == 16 then f_widen() end
+    x_blob("\x66\x4c\x0f\x6e\xf0")
+    local width: i64 = scalar_width(to)*8
+    local text: []const u8 = t_name_text(to)
+    if unsigned_kind(to) then
+        f_bound(0x3ff0000000000000 | f_sign(17))
+        x_blob("\x66\x45\x0f\x2e\xf7")
+        x_trap_if(6, "conversion range", text, at)
+    elseif width == 64 then
+        f_bound(0x43e0000000000000 | f_sign(17))
+        x_blob("\x66\x45\x0f\x2e\xf7")
+        x_trap_if(2, "conversion range", text, at)
+    else
+        f_bound(f_decimal_bits((1 << (width-1))+1, 0, 17) | f_sign(17))
+        x_blob("\x66\x45\x0f\x2e\xf7")
+        x_trap_if(6, "conversion range", text, at)
+    end
+    if unsigned_kind(to) then f_bound((1023+width) << 52)
+    else f_bound((1023+width-1) << 52)
+    end
+    x_blob("\x66\x45\x0f\x2e\xfe")
+    x_trap_if(6, "conversion range", text, at)
+    if width == 64 and unsigned_kind(to) then
+        f_bound(0x43e0000000000000)
+        x_blob("\x66\x45\x0f\x2e\xf7")
+        local small: i64 = x_jump(2)
+        x_blob("\xf2\x45\x0f\x5c\xf7\xf2\x49\x0f\x2c\xc6\x48\x0f\xba\xf8\x3f")
+        local done: i64 = x_jmp()
+        x_bind(small)
+        x_blob("\xf2\x49\x0f\x2c\xc6")
+        x_bind(done)
+    else
+        x_blob("\xf2\x49\x0f\x2c\xc6")
+    end
+end
+
+systems function f_bitcast(at: i64): i32
+    cursor = at+1
+    need(40)
+    local to: i32 = read_type()
+    need(44)
+    local from: i32 = compile_expr(0)
+    need(41)
+    if not (integer_kind(to) or float_kind(to)) or not (integer_kind(from) or float_kind(from)) then invalid() end
+    if scalar_width(to) ~= scalar_width(from) then invalid() end
+    if to == 16 then x_blob("\x89\xc0") else t_normalize(to) end
+    return to
+end

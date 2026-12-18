@@ -3,6 +3,7 @@ lex.lub
 decl.lub
 m1.lub
 types.lub
+float.lub
 x64.lub
 avx2.lub
 hardware.lub

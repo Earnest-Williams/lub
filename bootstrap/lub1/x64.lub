@@ -196,6 +196,7 @@ end
 
 systems function x_load_mem(ty: i32)
     if ty == 1 then x_blob("\x48\x63\x00")
+    elseif ty == 16 then x_blob("\x8b\x00")
     elseif ty == 2 or ty == 5 or ty >= 14 then x_blob("\x48\x8b\x00")
     elseif ty == 9 then x_blob("\x48\x0f\xbe\x00")
     elseif ty == 11 then x_blob("\x48\x0f\xbf\x00")
@@ -206,7 +207,7 @@ systems function x_load_mem(ty: i32)
 end
 
 systems function x_store_mem(ty: i32)
-    if ty == 1 or ty == 13 then x_blob("\x89\x01")
+    if ty == 1 or ty == 13 or ty == 16 then x_blob("\x89\x01")
     elseif ty == 2 or ty == 5 or ty >= 14 then x_blob("\x48\x89\x01")
     elseif ty == 11 or ty == 12 then x_blob("\x66\x89\x01")
     else x_blob("\x88\x01")
