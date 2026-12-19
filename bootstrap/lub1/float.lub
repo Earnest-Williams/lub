@@ -1,4 +1,8 @@
 systems static f_big: [216]i64 = {..zero}
+systems static f_slot: i64 = 0
+systems static f_used: bool = false
+systems static f_sites: [65536]i64 = {..zero}
+systems static f_site_count: i64 = 0
 systems static f_inexact: bool = false
 systems static f_lex_d: i64 = 0
 systems static f_lex_e: i64 = 0
@@ -356,12 +360,14 @@ systems function f_modulo(ty: i32)
     x_push_rax()
     x_blob("\x51")
     stack_words = stack_words+1
+    f_x87_begin()
     x_blob("\xdd\x44\x24\x08\xdd\x04\x24")
     local again: i64 = text_size
     x_blob("\xd9\xf8\xdf\xe0\xf6\xc4\x04")
     local repeat_at: i64 = x_jump(5)
     x_patch32(repeat_at, again-repeat_at-4)
     x_blob("\xdd\xd9\xdd\x1c\x24")
+    f_x87_end()
     x_pop_low(0)
     x_pop_low(1)
     x_blob("\x66\x4c\x0f\x6e\xf0\x66\x4c\x0f\x6e\xf9\x66\x45\x0f\xef\xed")
@@ -386,6 +392,7 @@ systems function f_modulo(ty: i32)
 end
 
 systems function f_math(op: i32, ty: i32)
+    f_used = true
     if op == 37 then
         f_modulo(ty)
         return
@@ -402,6 +409,7 @@ systems function f_math(op: i32, ty: i32)
 end
 
 systems function f_comparison(op: i32, ty: i32)
+    f_used = true
     f_load_pair(ty)
     if ty == 17 then x_byte(102) end
     if op == 60 or op == 132 then x_blob("\x45\x0f\x2e\xfe")
@@ -423,6 +431,7 @@ end
 
 systems function f_convert(to: i32, from: i32)
     if to == from then return end
+    f_used = true
     if float_kind(from) then
         x_blob("\x66\x4c\x0f\x6e\xf0")
         if to == 16 then x_blob("\xf2\x45\x0f\x5a\xf6")
@@ -458,6 +467,7 @@ systems function f_bound(bits: i64)
 end
 
 systems function f_to_integer(to: i32, from: i32, at: i64)
+    f_used = true
     if from == 16 then f_widen() end
     x_blob("\x66\x4c\x0f\x6e\xf0")
     local width: i64 = scalar_width(to)*8
@@ -505,4 +515,70 @@ systems function f_bitcast(at: i64): i32
     if scalar_width(to) ~= scalar_width(from) then invalid() end
     if to == 16 then x_blob("\x89\xc0") else t_normalize(to) end
     return to
+end
+
+systems function f_site_open(): i64
+    if f_site_count >= i64(#f_sites) then day_limit() end
+    local at: i64 = text_size
+    f_sites[f_site_count] = at
+    f_site_count = f_site_count+1
+    x_blob("\xeb\x00")
+    return at
+end
+
+systems function f_site_close(at: i64)
+    text_bytes[at+1] = u8(text_size-at-2)
+end
+
+systems function f_function_begin()
+    f_used = false
+    f_site_count = 0
+    f_slot = m_alloc(16, 8)
+    local at: i64 = f_site_open()
+    x_blob("\x0f\xae\x9d")
+    x_word(f_slot)
+    x_blob("\xc7\x85")
+    x_word(f_slot+4)
+    x_word(0x1f80)
+    x_blob("\x8b\x85")
+    x_word(f_slot)
+    x_blob("\x83\xe0\xc0\x3d\x80\x1f\x00\x00\x0f\x95\x85")
+    x_word(f_slot+8)
+    x_blob("\x74\x07\x0f\xae\x95")
+    x_word(f_slot+4)
+    f_site_close(at)
+end
+
+systems function f_switch_site(control: i64)
+    local at: i64 = f_site_open()
+    x_blob("\x80\xbd")
+    x_word(f_slot+8)
+    x_blob("\x00\x74\x07\x0f\xae\x95")
+    x_word(f_slot+control)
+    f_site_close(at)
+end
+
+systems function f_function_end()
+    if not f_used then return end
+    local n: i64 = 0
+    while n < f_site_count do
+        local at: i64 = f_sites[n]
+        text_bytes[at] = 102
+        text_bytes[at+1] = 144
+        n = n+1
+    end
+end
+
+systems function f_x87_begin()
+    x_blob("\xd9\xbd")
+    x_word(f_slot+10)
+    x_blob("\xdb\xe2\x66\xc7\x85")
+    x_word(f_slot+12)
+    x_blob("\x7f\x03\xd9\xad")
+    x_word(f_slot+12)
+end
+
+systems function f_x87_end()
+    x_blob("\xdb\xe2\xd9\xad")
+    x_word(f_slot+10)
 end

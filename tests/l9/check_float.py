@@ -146,6 +146,20 @@ def check_abi(compiler, admission, work):
         print(f"L9 ABI: optimized {cc} caller passed")
 
 
+def check_fenv(compiler, admission, work):
+    image = work / "fenv"
+    build(compiler, (HERE / "fenv.lub").read_bytes(), image, admission)
+    for cc in ("gcc", "clang"):
+        host = work / f"fenv-{cc}"
+        made = command([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-o", host, HERE / "fenv.c"])
+        if made.returncode:
+            raise AssertionError((cc, made))
+        run = command([host, image])
+        if run.returncode or run.stderr:
+            raise AssertionError((cc, run))
+        print(f"L9 floating-point environment: {cc}: {run.stdout.decode().splitlines()[-1]}")
+
+
 def check_program(compiler, admission, work):
     image = work / "program"
     build(compiler, (HERE / "program.lub").read_bytes(), image, admission)
@@ -173,6 +187,7 @@ def main():
     with tempfile.TemporaryDirectory() as raw:
         work = Path(raw)
         check_abi(compiler, admission, work)
+        check_fenv(compiler, admission, work)
         check_program(compiler, admission, work)
         if args.eidolon_compiler:
             check_eidolon(args.eidolon_compiler.resolve(strict=True), admission, work)

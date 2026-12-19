@@ -688,6 +688,7 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
         end
         arg = arg+1
     end
+    f_switch_site(0)
     avx_call(site, false)
     if fn >= 0 then
         x_byte(232)
@@ -696,6 +697,7 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
         m_reg_mem(139, 11, callee)
         x_blob("\x41\xff\xd3")
     end
+    f_switch_site(4)
     if reserve ~= 0 then
         x_blob("\x48\x81\xc4")
         x_word(reserve)

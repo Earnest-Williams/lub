@@ -167,6 +167,7 @@ systems function compile_assignment(at: i64)
 end
 
 systems function emit_return()
+    if m_mode then f_switch_site(0) end
     avx_return()
     d_epilogue()
     x_blob("\xc9\xc3")
@@ -234,7 +235,9 @@ systems function compile_proc(fn: i64)
     if m_mode then m_compare_guard() else x_blob("\x4c\x39\xfc") end
     x_trap_if(2, "stack exhausted", "", i64(token_lo[function_pos[fn]]))
     locals_params = i64(function_arity[fn])
-    if m_mode then m_incoming(fn)
+    if m_mode then
+        m_incoming(fn)
+        f_function_begin()
     else
     local param_count: i64 = 0
     local words: i64 = 0
@@ -253,6 +256,7 @@ systems function compile_proc(fn: i64)
     if function_result[fn] ~= 0 and not last_return then invalid() end
     need(13)
     if not last_return then emit_return() end
+    if m_mode then f_function_end() end
     if m_frame > 0 then x_patch32(frame, raw_align(m_frame, 16))
     else x_patch32(frame, 16*local_peak)
     end

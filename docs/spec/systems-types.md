@@ -120,6 +120,15 @@ compiler never reassociates, contracts into fused multiply-add, or assumes
 values are finite. Fused multiply-add is available only as the explicit
 `fma(a, b, c)`. Float operations never trap.
 
+These checked scalar operations, comparisons and conversions have the same
+semantics regardless of the caller's floating-point environment, including
+rounding mode, exception masks and flush-to-zero or denormals-are-zero
+settings. Subnormals are supported. Hardware floating-point exceptions
+must not replace defined results or the specified checked conversion
+traps. Floating-point exception status flags are not part of the scalar
+language contract; explicitly target-specific intrinsics have their own
+specified semantics.
+
 ### Comparison and logic
 
 - `==`, `~=`, `<`, `<=`, `>`, `>=` compare scalars of the same type.
