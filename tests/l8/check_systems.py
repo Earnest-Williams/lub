@@ -178,7 +178,9 @@ def check_refusals(compiler):
             raise AssertionError((name, source))
     accepted = RECORD + helper + "systems function main(): i32\n" + (
         "local r: Pair = zero(Pair)\nlocal p: ?*Pair = &r\n"
-        "if p ~= nil then p.b = 7 end\nlocal f: ?fn(i64): i64 = id\n"
+        "if p ~= nil then p.b = 7 end\n"
+        "if p ~= nil then\nlocal q: *i32 = &p.b\nq.* = q.* + 0\nend\n"
+        "local f: ?fn(i64): i64 = id\n"
         "if f ~= nil then return i32(f(i64(r.b))) - 7 end\nreturn 1\nend\n"
     )
     result = command([compiler], input=accepted.encode())

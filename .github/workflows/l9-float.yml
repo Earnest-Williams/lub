@@ -41,6 +41,8 @@ jobs:
         run: |
           python3 tests/l9/check_float.py "$RUNNER_TEMP/lub1" "$RUNNER_TEMP/elf-admit" \
             --eidolon-compiler "$RUNNER_TEMP/lub1-eidolon"
+      - name: Compare random systems programs between lub1 and GCC
+        run: python3 tests/l9/c_differential.py "$RUNNER_TEMP/lub1" --seeds 300 --size 50
       - name: Check generated float cases against the Python model
         run: |
           for seed in 1 2 3 9; do
