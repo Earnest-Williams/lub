@@ -1,0 +1,92 @@
+--!lub
+
+systems function add32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) + bitcast(f32, b))
+end
+
+systems function sub32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) - bitcast(f32, b))
+end
+
+systems function mul32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) * bitcast(f32, b))
+end
+
+systems function div32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) / bitcast(f32, b))
+end
+
+systems function floor32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) // bitcast(f32, b))
+end
+
+systems function mod32(a: u32, b: u32): u32
+  return bitcast(u32, bitcast(f32, a) % bitcast(f32, b))
+end
+
+systems function lt32(a: u32, b: u32): u32
+  if bitcast(f32, a) < bitcast(f32, b) then return 1 end
+  return 0
+end
+
+systems function int32(a: i64, b: u64): u32
+  return bitcast(u32, f32(a))
+end
+
+systems function add64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) + bitcast(f64, b))
+end
+
+systems function sub64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) - bitcast(f64, b))
+end
+
+systems function mul64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) * bitcast(f64, b))
+end
+
+systems function div64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) / bitcast(f64, b))
+end
+
+systems function floor64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) // bitcast(f64, b))
+end
+
+systems function mod64(a: u64, b: u64): u64
+  return bitcast(u64, bitcast(f64, a) % bitcast(f64, b))
+end
+
+systems function lt64(a: u64, b: u64): u64
+  if bitcast(f64, a) < bitcast(f64, b) then return 1 end
+  return 0
+end
+
+systems function int64(a: i64, b: u64): u64
+  return bitcast(u64, f64(a))
+end
+
+systems function narrow(a: u64, b: u64): u32
+  return bitcast(u32, f32(bitcast(f64, a)))
+end
+
+systems function widen(a: u32, b: u32): u64
+  return bitcast(u64, f64(bitcast(f32, a)))
+end
+
+systems function trunc64(a: u64, b: u64): i64
+  return i64(bitcast(f64, a))
+end
+
+systems function abi_add(a: f64, b: f64): f64
+  return a+b
+end
+
+systems function callback_probe(fun: fn(): u32): u32
+  local a: f64 = 1.0 / 3.0
+  return fun()
+end
+
+systems function main(): i32
+  return 0
+end

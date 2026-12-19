@@ -95,7 +95,9 @@ patterns and are operated on in `%xmm14` and `%xmm15`, which the AVX2
 profile never allocates. Literals are converted with exact integer
 arithmetic, so the compiler itself stays inside S3. `m1.lub` classifies
 each eightbyte as INTEGER, SSE or padding for arguments, results and the
-incoming register save area.
+incoming register save area. Results do not depend on the caller's
+`MXCSR` or x87 control word: see [the ABI](../../docs/spec/abi-x86-64.md)
+for the per-function guard.
 
 ```sh
 python3 tests/l9/check_float.py /tmp/lub1 /path/to/elf-admit --eidolon-compiler /tmp/lub1-eidolon
