@@ -714,7 +714,7 @@ written from this document. `tests/l9/check_float.py` and
     converts implicitly. *(decided)* `lub1` applies the same rule to
     pointers and function values (`*T` to `?*T` and `*const T`; `fn` to
     `?fn`), which cost nothing at run time and cannot make a program
-    unsafe. To confirm.
+    unsafe. *(decided 19 December 2026)*
 11. **Narrowing is limited** to the `if name ~= nil then` form, and to
-    locals whose address is not taken in the function. To confirm.
-12. **The address of a parameter is `*const T`.** To confirm.
+    locals whose address is not taken in the function. *(decided 19 December 2026)*
+12. **The address of a parameter is `*const T`.** *(decided 19 December 2026)*
