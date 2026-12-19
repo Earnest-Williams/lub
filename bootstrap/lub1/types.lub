@@ -796,7 +796,10 @@ systems function t_address_taken(at: i64): bool
             if depth == 0 then return false end
             depth = depth-1
         end
-        if kind == 38 and token_kind[idx+1] == 1 and same_name(idx+1, at) then return true end
+        if kind == 38 and token_kind[idx+1] == 1 and same_name(idx+1, at) then
+            local after: i32 = token_kind[idx+2]
+            if after ~= 46 and after ~= 91 and after ~= 58 then return true end
+        end
         idx = idx+1
     end
     return false
