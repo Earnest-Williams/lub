@@ -1,0 +1,18 @@
+--!lub
+systems static calls: i32 = 0
+systems function touched(): bool
+    calls = calls+1
+    return true
+end
+systems function main(): i32
+    if false and touched() or false then return 1 end
+    if true or touched() then
+        if calls ~= 0 then return 2 end
+    end
+    local i: i32 = 0
+    while i < 3 or i < 5 and touched() do
+        i = i+1
+    end
+    if calls ~= 2 or i ~= 5 then return 3 end
+    return 0
+end

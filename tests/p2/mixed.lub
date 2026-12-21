@@ -1,0 +1,17 @@
+--!lub
+struct Pair
+    left: i32
+    right: i32
+end
+systems function diff(pair: Pair): i32
+    return pair.left-pair.right
+end
+systems function inc(x: i32): i32
+    return x+1
+end
+systems function main(): i32
+    local p = Pair{left = inc(8), right = 2}
+    if diff(p) ~= 7 then return 1 end
+    sys_write(1, "mixed ok\n")
+    return 0
+end

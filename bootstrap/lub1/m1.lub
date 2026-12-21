@@ -212,12 +212,16 @@ systems function m_register_declarations()
     m_collect_names()
     while cursor < token_count do
         local at: i64 = cursor
+        local no_poll: bool = false
         local packed_flag: bool = false
         local explicit_align: i32 = 0
         while eat(64) do
             local attr: i64 = cursor
             cursor = cursor+1
-            if word_is(attr, "packed") then
+            if word_is(attr, "nopoll") then
+                if no_poll then invalid() end
+                no_poll = true
+            elseif word_is(attr, "packed") then
                 if packed_flag then invalid() end
                 packed_flag = true
             elseif word_is(attr, "align") then
@@ -232,7 +236,10 @@ systems function m_register_declarations()
                 invalid()
             end
         end
-        if eat(156) then
+        if no_poll then
+            if packed_flag or explicit_align ~= 0 or peek() ~= 10 or token_kind[cursor+1] ~= 11 then invalid() end
+            token_aux[at] = i32(cursor)
+        elseif eat(156) then
             local ty: i32 = m_name_type(name_token())
             m_type_packed[ty] = packed_flag
             m_type_align[ty] = explicit_align
@@ -646,9 +653,18 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
         arg = arg+1
     end
     need(41)
+    return m_emit_call(sig, fn, callee, site, layer)
+end
+
+systems function m_emit_call(sig: i64, fn: i64, callee: i64, site: i64, layer: i64): i32
+    if function_nopoll[active_function] and (fn < 0 or not function_nopoll[fn]) then invalid() end
+    local count: i64 = i64(m_type_fields[sig])
+    local ret_ty: i32 = t_elem[sig]
+    local arg: i64 = 0
     local ret_disp: i64 = 0
     if m_is_aggregate(ret_ty) then ret_disp = m_alloc(m_width(ret_ty), m_alignment(ret_ty)) end
     local reserve: i64 = m_call_stack(sig)
+    fast_reserve(reserve)
     if reserve ~= 0 then
         x_blob("\x48\x81\xec")
         x_word(reserve)
@@ -812,7 +828,10 @@ systems function m_error_ret(ty: i32)
 end
 
 systems function m_compile_try(): i32
-    local expr_ty: i32 = compile_prefix(0)
+    return m_emit_try(compile_prefix(0))
+end
+
+systems function m_emit_try(expr_ty: i32): i32
     local current: i32 = function_result[active_function]
     if not m_is_aggregate(current) or not m_is_aggregate(expr_ty) then invalid() end
     if m_type_errors[expr_ty] == 0 or m_type_errors[expr_ty] & ~m_type_errors[current] ~= 0 then invalid() end
@@ -907,15 +926,16 @@ end
 
 systems function m_reserve_guard()
     m_guard = raw_align(data_size, 8)
-    data_size = m_guard+8
+    data_size = m_guard+24
 end
 
 systems function m_initialize_guard()
     x_data_rax(m_guard)
     x_blob("\x4c\x89\x38")
+    x_blob("\xc7\x40\x08\x00\x04\x00\x00")
 end
 
 systems function m_compare_guard()
     x_data_rax(m_guard)
-    x_blob("\x48\x3b\x20")
+    x_blob("\x4c\x3b\x18")
 end

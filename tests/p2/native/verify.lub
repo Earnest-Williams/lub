@@ -1,0 +1,66 @@
+systems function main(): i32
+    m_mode = true
+    function_count = 1
+    function_result[0] = 1
+    local frame: i64 = flow_start(10, 0)
+    flow_finish(frame)
+    local entry: i64 = flow_start(11, 0)
+    flow_finish(entry)
+    local cond: i64 = flow_start(14, 5)
+    ir_add(2, 1, 0, 1, 0)
+    ir_add(2, 1, 0, 2, 0)
+    ir_add(60, 3, 0, 0, 1)
+    flow_finish(cond)
+    local poll: i64 = flow_start(11, 0)
+    flow_finish(poll)
+    local back: i64 = flow_start(15, cond)
+    flow_finish(back)
+    local done: i64 = flow_start(13, 0)
+    ir_add(2, 1, 0, 40, 0)
+    ir_add(2, 1, 0, 2, 0)
+    ir_add(43, 1, 0, 3, 4)
+    flow_finish(done)
+    if not flow_verify(0) then return 1 end
+    flow_kind[frame] = 11
+    if flow_verify(0) then return 2 end
+    flow_kind[frame] = 10
+    flow_kind[poll] = 16
+    flow_arg[poll] = done
+    if flow_verify(0) then return 3 end
+    flow_kind[poll] = 11
+    flow_arg[poll] = 0
+    flow_in[cond] = 1
+    if flow_verify(0) then return 4 end
+    flow_in[cond] = 4
+    ir_token[5] = -1
+    if flow_verify(0) then return 5 end
+    ir_token[5] = 8
+    ir_token[0] = 2
+    if flow_verify(0) then return 6 end
+    ir_token[0] = -1
+    flow_out[done] = 5
+    if flow_verify(0) then return 7 end
+    flow_out[done] = 9
+    ir_left[5] = 1
+    if flow_verify(0) then return 8 end
+    ir_left[5] = 3
+    ir_type[4] = 2
+    if flow_verify(0) then return 9 end
+    ir_type[4] = 1
+    flow_arg[cond] = 6
+    if flow_verify(0) then return 10 end
+    flow_arg[cond] = back
+    if flow_verify(0) then return 11 end
+    flow_arg[cond] = done
+    function_nopoll[0] = true
+    if flow_verify(0) then return 12 end
+    function_nopoll[0] = false
+    flow_taken[cond] = flow_in[frame]
+    if flow_verify(0) then return 13 end
+    flow_taken[cond] = flow_out[cond]
+    flow_fall[entry] = flow_out[entry]
+    if flow_verify(0) then return 14 end
+    flow_fall[entry] = flow_out[entry]+1
+    if not flow_verify(0) then return 15 end
+    return 0
+end

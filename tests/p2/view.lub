@@ -1,0 +1,13 @@
+--!lub
+systems function checksum(data: []const u8): i32
+    local pos: usize = 0
+    local total: i32 = 0
+    while pos < #data do
+        total = total+i32(data[pos])
+        pos = pos+1
+    end
+    return total
+end
+systems function main(): i32
+    return checksum("ABC")-198
+end

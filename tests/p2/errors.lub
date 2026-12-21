@@ -1,0 +1,25 @@
+--!lub
+error Fault
+    Missing
+end
+struct Sample
+    tag: u8
+    weight: i64
+end
+systems static seen: i64 = -1
+systems function fetch(valid: bool, x: Sample): !Fault (Sample)
+    if not valid then return error(Fault.Missing) end
+    return x
+end
+systems function evaluate(valid: bool, x: Sample): !Fault (i64)
+    local item = try fetch(valid, x)
+    seen = i64(item.tag)+item.weight
+    return seen
+end
+systems function main(): i32
+    local x = Sample{tag = 5, weight = 37}
+    local failed = evaluate(false, x)
+    if seen ~= -1 then return 1 end
+    local success = evaluate(true, x)
+    return i32(seen)-42
+end

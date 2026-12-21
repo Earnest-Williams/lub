@@ -1,0 +1,7 @@
+--!lub
+systems function recur(n: i32): i32
+    return recur(n+1)
+end
+systems function main(): i32
+    return recur(0)
+end

@@ -1,3 +1,4 @@
+systems static function_nopoll: [4096]bool = {..zero}
 systems static symbols: [16384]i32 = {..zero}
 
 systems function name_token(): i64
@@ -107,6 +108,7 @@ systems function declaration_func(start_at: i64): i64
     local bucket: i64 = symbol_slot(at)
     if symbols[bucket] ~= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
     if idx >= 4096 then day_limit() end
+    function_nopoll[idx] = m_mode and start_at >= 2 and token_kind[start_at-2] == 64 and word_is(start_at-1, "nopoll")
     function_tok[idx] = i32(at)
     function_pos[idx] = i32(start_at)
     need(40)

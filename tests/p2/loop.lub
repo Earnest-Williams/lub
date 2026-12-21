@@ -1,0 +1,13 @@
+--!lub
+systems function count(n: i32): i32
+    local i: i32 = 0
+    local total: i32 = 0
+    while i < n do
+        if i < 5 then total = total+i end
+        i = i+1
+    end
+    return total
+end
+systems function main(): i32
+    return count(5000)-10
+end

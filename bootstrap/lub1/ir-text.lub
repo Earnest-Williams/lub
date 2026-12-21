@@ -1,0 +1,191 @@
+systems function ir_print_op(code: i32)
+    if code == 299 then send_all(2, " fadd") return end
+    if code == 301 then send_all(2, " fsub") return end
+    if code == 298 then send_all(2, " fmul") return end
+    if code == 303 then send_all(2, " fdivf") return end
+    if code == 395 then send_all(2, " ffloordiv") return end
+    if code == 293 then send_all(2, " ffmod") return end
+    if code == 386 then send_all(2, " fcmp.oeq") return end
+    if code == 387 then send_all(2, " fcmp.une") return end
+    if code == 316 then send_all(2, " fcmp.olt") return end
+    if code == 318 then send_all(2, " fcmp.ogt") return end
+    if code == 388 then send_all(2, " fcmp.ole") return end
+    if code == 389 then send_all(2, " fcmp.oge") return end
+    if code == 6 then send_all(2, " conv.chk") return end
+    if code == 7 then send_all(2, " static.load") return end
+    if code == 8 then send_all(2, " ok") return end
+    if code == 9 then send_all(2, " error") return end
+    if code == 10 then send_all(2, " try") return end
+    if code == 11 then send_all(2, " not") return end
+    if code == 12 then send_all(2, " string") return end
+    if code == 13 then send_all(2, " view.len") return end
+    if code == 14 then send_all(2, " index.chk") return end
+    if code == 4 then send_all(2, " field.load") return end
+    if code == 5 then send_all(2, " construct") return end
+    if code == 1 then send_all(2, " load") return end
+    if code == 2 then send_all(2, " const") return end
+    if code == 3 then send_all(2, " call") return end
+    if code == 43 then send_all(2, " add.chk") return end
+    if code == 45 then send_all(2, " sub.chk") return end
+    if code == 42 then send_all(2, " mul.chk") return end
+    if code == 37 then send_all(2, " fmod.chk") return end
+    if code == 139 then send_all(2, " fdiv.chk") return end
+    if code == 38 then send_all(2, " and") return end
+    if code == 124 then send_all(2, " or") return end
+    if code == 126 then send_all(2, " xor") return end
+    if code == 134 then send_all(2, " shl.chk") return end
+    if code == 135 then send_all(2, " shr.chk") return end
+    if code == 136 then send_all(2, " add.wrap") return end
+    if code == 137 then send_all(2, " sub.wrap") return end
+    if code == 138 then send_all(2, " mul.wrap") return end
+    if code == 130 then send_all(2, " cmp.eq") return end
+    if code == 131 then send_all(2, " cmp.ne") return end
+    if code == 60 then send_all(2, " cmp.lt") return end
+    if code == 62 then send_all(2, " cmp.gt") return end
+    if code == 132 then send_all(2, " cmp.le") return end
+    if code == 133 then send_all(2, " cmp.ge") return end
+    invalid()
+end
+
+systems function ir_print_flow(code: i32)
+    if code == 10 then send_all(2, " stack.check") return end
+    if code == 11 then send_all(2, " poll") return end
+    if code == 12 then send_all(2, " store") return end
+    if code == 13 then send_all(2, " ret") return end
+    if code == 14 then send_all(2, " cbr") return end
+    if code == 15 then send_all(2, " back") return end
+    if code == 18 then send_all(2, " cbr.true") return end
+    if code == 19 then send_all(2, " write.literal") return end
+    if code == 17 then send_all(2, " static.store") return end
+    if code == 16 then send_all(2, " br") return end
+    invalid()
+end
+
+systems function ir_print_type(code: i32)
+    if ir_record_type(code) or ir_union(code) then
+        send_all(2, " record.")
+        ir_number(i64(code))
+        return
+    end
+    if code == 6 then send_all(2, " bytes") return end
+    if code == 7 then send_all(2, " const.bytes") return end
+    if code == 16 then send_all(2, " f32") return end
+    if code == 17 then send_all(2, " f64") return end
+    if code == 1 then send_all(2, " i32") return end
+    if code == 2 then send_all(2, " i64") return end
+    if code == 3 then send_all(2, " i1") return end
+    if code == 6 then send_all(2, " conv.chk") return end
+    if code == 7 then send_all(2, " static.load") return end
+    if code == 8 then send_all(2, " ok") return end
+    if code == 9 then send_all(2, " error") return end
+    if code == 10 then send_all(2, " try") return end
+    if code == 11 then send_all(2, " not") return end
+    if code == 4 then send_all(2, " u8") return end
+    if code == 5 then send_all(2, " usize") return end
+    if code == 9 then send_all(2, " i8") return end
+    if code == 11 then send_all(2, " i16") return end
+    if code == 12 then send_all(2, " u16") return end
+    if code == 13 then send_all(2, " u32") return end
+    if code == 14 then send_all(2, " u64") return end
+    if code == 15 then send_all(2, " isize") return end
+    invalid()
+end
+
+systems function ir_number(value: i64)
+    if value == -9223372036854775808 then
+        send_all(2, "-9223372036854775808")
+    elseif value < 0 then
+        send_all(2, "-")
+        send_all(2, decimal_bytes(-value))
+    else send_all(2, decimal_bytes(value))
+    end
+end
+
+systems function ir_field(value: i64)
+    send_all(2, " ")
+    ir_number(value)
+end
+
+systems function ir_requested(): bool
+    return source_size >= 15 and same_text(0, 15, "--!lub\n--!dump\n")
+end
+
+systems function ir_dump(fn: i64)
+    if not ir_requested() then return end
+    ir_layouts()
+    local name: i64 = i64(function_tok[fn])
+    if function_nopoll[fn] then send_all(2, "nopoll ") end
+    send_all(2, "func ")
+    send_all(2, source_bytes:sub(i64(token_lo[name]), i64(token_hi[name])))
+    ir_field(fn)
+    ir_print_type(function_result[fn])
+    ir_field(locals_params)
+    local i: i64 = 0
+    while i < local_count do
+        ir_print_type(local_type[i])
+        i = i+1
+    end
+    send_all(2, "\n")
+    local n: i64 = 0
+    i = 0
+    while n < flow_size do
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        send_all(2, "block")
+        ir_field(n)
+        ir_field(flow_in[n])
+        send_all(2, "\n")
+        while i < limit do
+            send_all(2, "value")
+            ir_field(i)
+            ir_print_op(ir_op[i])
+            ir_print_type(ir_type[i])
+            ir_field(ir_left[i])
+            ir_field(ir_right[i])
+            ir_field(ir_token[i])
+            ir_field(ir_site[i])
+            send_all(2, "\n")
+            i = i+1
+        end
+        send_all(2, "endblock")
+        ir_print_flow(flow_kind[n])
+        ir_field(flow_arg[n])
+        ir_field(flow_out[n])
+        ir_field(flow_fall[n])
+        ir_field(flow_taken[n])
+        ir_field(i64(token_lo[flow_at[n]]))
+        send_all(2, "\n")
+        n = n+1
+    end
+    send_all(2, "end\n")
+end
+
+systems static ir_printed_layouts: bool = false
+
+systems function ir_layouts()
+    if ir_printed_layouts then return end
+    ir_printed_layouts = true
+    local ty: i64 = 128
+    while ty < m_type_count do
+        if ir_record_type(i32(ty)) then
+            send_all(2, "record")
+            ir_field(ty)
+            ir_field(i64(m_type_bytes[ty]))
+            ir_field(i64(m_type_align[ty]))
+            if m_type_packed[ty] then ir_field(1) else ir_field(0) end
+            local member: i64 = i64(m_type_begin[ty])
+            ir_field(member)
+            local limit: i64 = member+i64(m_type_fields[ty])
+            while member < limit do
+                local item: i32 = m_field_type[member]
+                ir_field(i64(item))
+                ir_field(i64(m_field_off[member]))
+                ir_field(m_width(item))
+                ir_field(m_alignment(item))
+                member = member+1
+            end
+            send_all(2, "\n")
+        end
+        ty = ty+1
+    end
+end

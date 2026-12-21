@@ -1,0 +1,11 @@
+--!lub
+@nopoll systems function next(n: i32): i32
+    return n+1
+end
+@nopoll systems function main(): i32
+    local i: i32 = 0
+    while i < 2500 do
+        i = next(i)
+    end
+    return i-2500
+end

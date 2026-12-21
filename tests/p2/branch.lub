@@ -1,0 +1,11 @@
+--!lub
+systems function main(): i32
+    local i:i32 = 0
+    local score:i32 = 0
+    while i < 5000 do
+        if i == 4000 then break end
+        if i < 1000 then score = score+3 else score = score-1 end
+        i = i+1
+    end
+    return score
+end

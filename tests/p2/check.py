@@ -1,0 +1,235 @@
+from collections.abc import Callable
+import operator
+from pathlib import Path
+from random import Random
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from p2_ir import parse, render
+
+
+def run(command, data=b'', status=0):
+    result = subprocess.run(command, input=data, capture_output=True, timeout=20, cwd=ROOT)
+    if result.returncode != status:
+        raise AssertionError((command, result.returncode, result.stderr[-800:], data[:400]))
+    return result.stdout, result.stderr
+
+
+def check(compiler, image, source, status=0, expected=b'', trap=None):
+    data = source.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
+    first, dump = run([compiler], data)
+    assert first.startswith(b'\x7fELF') and (first, dump) == run([compiler], data)
+    assert render(parse(dump.decode())).encode() == dump
+    image.write_bytes(first)
+    image.chmod(0o700)
+    out, err = run([image], status=status)
+    assert out == expected
+    if trap:
+        assert trap in err, err
+    else:
+        assert not err, err
+    return dump.decode()
+
+
+def malformed(dump):
+    lines = dump.splitlines()
+    for prefix, field, replacement in [
+        ('endblock stack.check ', 1, 'poll'), ('endblock poll ', 1, 'stack.check'),
+        ('block 1 ', 2, '0'), ('endblock ret ', 3, '0'),
+        ('endblock back ', 2, '0'), ('endblock cbr ', 2, '9999'),
+        ('value 0 ', 6, '0'), ('value 2 ', 6, '-1'),
+        ('value 4 ', 4, '4'), ('value 4 ', 3, 'i64'),
+    ]:
+        altered = lines.copy()
+        at = next(i for i, line in enumerate(lines) if line.startswith(prefix))
+        words = altered[at].split()
+        assert words[field] != replacement
+        words[field] = replacement
+        altered[at] = ' '.join(words)
+        try:
+            parse('\n'.join(altered))
+        except ValueError:
+            continue
+        raise AssertionError(altered[at])
+
+
+def generated():
+    rng = Random(20261221)
+
+    def tree(depth):
+        if not depth or rng.randrange(6) == 0:
+            n = rng.randint(0, 200)
+            return str(n), n
+        lhs, x = tree(depth-1)
+        rhs, y = tree(depth-1)
+        op, value = rng.choice([('+%', x+y), ('-%', x-y), ('*%', x*y),
+                                ('&', x & y), ('|', x | y), ('~', x ^ y)])
+        return f'({lhs} {op} {rhs})', (value + 2**31) % 2**32 - 2**31
+
+    for i in range(64):
+        expr, answer = tree(7)
+        yield f'''--!lub
+systems function main(): i32
+    local n: i32 = {expr}
+    if n ~= {answer} then return {i+1} end
+    return 0
+end
+'''.encode()
+
+
+def pressure() -> bytes:
+    cases = [
+        ("i32(wide)", 17), ("i32(real)", 9), ("i32(data[1])", 66),
+        ("i32(#data)", 3), ("item.n", 11), ("x//3", 5), ("x%3", 2),
+        ("x << 2", 68), ("x >> 2", 4), ("x*3", 51), ('i32(#"four")', 4),
+        ("saved", 13), ("x+(x*(x-1))", 289), ("i32(real%4.0)", 1),
+        ("i32(small%4.0)", 1), ("inc(x)", 18), ("x-20", -3),
+    ]
+    lines = [
+        '--!lub', 'struct Item n: i32 end', 'systems static saved: i32 = 13',
+        'systems function inc(x: i32): i32 return x+1 end',
+        'systems function main(): i32', 'local x: i32 = 17',
+        'local wide: i64 = 17', 'local real: f64 = 9.5', 'local small: f32 = 9.5',
+        'local data = "ABC"', 'local item = Item{n = 11}',
+    ]
+    for i, (expr, expected) in enumerate(cases, 1):
+        value = f'({expr})'
+        for _ in range(5):
+            value = f'(x+{value})'
+        lines.append(f'if {value} ~= {85+expected} then return {i} end')
+    lines.append('return 0 end')
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def operands() -> bytes:
+    """Left operands held in R8-R11 against direct-operand subtraction, mixed
+    checked and wrapping arithmetic, and signed and unsigned comparisons."""
+    def wrap(value: int, bits: int) -> int:
+        return (value + (1 << (bits - 1))) % (1 << bits) - (1 << (bits - 1))
+
+    lines: list[str] = ['--!lub']
+    calls: list[str] = []
+    arithmetic: list[tuple[str, str, int, int, int, int]] = []
+    for ty, bits in (('i32', 32), ('i64', 64)):
+        for a, b, c in ((7, -3, 5), (123456, -654321, 99), (0, -1, 1)):
+            arithmetic.append((ty, 'a-(b-c)', a, b, c, a - (b - c)))
+            arithmetic.append((ty, '(a-b)-(c-a)', a, b, c, (a - b) - (c - a)))
+            arithmetic.append((ty, 'a ~ (b & (c | a))', a, b, c, a ^ (b & (c | a))))
+        for a, b, c in ((-2147483000, 1000, -7), (2147483000, 3000, 77)):
+            inner = wrap(b * wrap(c + a, bits), bits)
+            arithmetic.append((ty, 'a -% (b *% (c +% a))', a, b, c, wrap(a - inner, bits)))
+    for n, (ty, expr, a, b, c, value) in enumerate(arithmetic, 1):
+        lines.append(f'systems function w{n}(a: {ty}, b: {ty}, c: {ty}): {ty} return {expr} end')
+        calls.append(f'if w{n}({a}, {b}, {c}) ~= {value} then return {n} end')
+    tests: list[tuple[str, Callable[[int, int], bool]]] = [
+        ('<', operator.lt), ('<=', operator.le), ('>', operator.gt),
+        ('>=', operator.ge), ('==', operator.eq), ('~=', operator.ne)]
+    pairs = (('i32', -5, 3), ('i64', -5, 3), ('i32', 3, 3),
+             ('u32', 4000000000, 3), ('u64', 18000000000000000000, 3))
+    n = len(arithmetic)
+    for ty, a, b in pairs:
+        for op, holds in tests:
+            n += 1
+            lines.append(f'systems function c{n}(a: {ty}, b: {ty}, z: {ty}): bool '
+                         f'return (a+(z-z)) {op} (b+(z-z)) end')
+            calls.append(f'if c{n}({a}, {b}, 0) ~= {"true" if holds(a, b) else "false"} then return {n} end')
+    lines += ['systems function main(): i32', *calls, 'return 0 end']
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def overflows() -> list[tuple[bytes, bytes]]:
+    """Checked arithmetic traps with its left operand held in a register."""
+    cases = (('i32', 'a+(b+c)', '2147483000, 600, 100'), ('i32', 'a-(b-c)', '-2147483000, 600, -100'),
+             ('i32', 'a*(b+c)', '80000, 30000, 1'), ('i64', 'a+(b+c)', '9223372036854775000, 700, 200'),
+             ('i64', 'a-(b-c)', '-9223372036854775000, 700, -200'),
+             ('i64', 'a*(b+c)', '4611686018427387904, 1, 1'))
+    return [(f'--!lub\nsystems function f(a: {ty}, b: {ty}, c: {ty}): {ty} return {expr} end\n'
+             f'systems function main(): i32 local r = f({args}) return 0 end\n'.encode(),
+             f'{ty} overflow \'{expr[1]}\''.encode())
+            for ty, expr, args in cases]
+
+
+def native_verifier(directory):
+    seed = directory / 'seed'
+    obj = directory / 'seed.o'
+    verifier = directory / 'verify'
+    run(['as', '--64', '-o', obj, 'bootstrap/x86_64/lub0.s'])
+    run(['ld', '-o', seed, obj])
+    root = ROOT / 'bootstrap/lub1'
+    units = (root / 'manifest').read_text().splitlines()
+    paths = [root / ('linux.lub' if u == '@platform' else u) for u in units if u != 'main.lub']
+    paths.append(ROOT / 'tests/p2/native/verify.lub')
+    verifier.write_bytes(run([seed], b''.join(p.read_bytes() for p in paths))[0])
+    verifier.chmod(0o700)
+    run([verifier])
+    return seed
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        compiler = Path(tmp) / 'compiler'
+        image = Path(tmp) / 'image'
+        seed = native_verifier(Path(tmp))
+        run(['sh', 'tools/build_lub1.sh', compiler, seed])
+        eidolon = Path(tmp) / 'eidolon'
+        vector = Path(tmp) / 'avx2'
+        run(['sh', 'tools/build_lub1_eidolon.sh', eidolon, seed])
+        run(['env', 'LUB1_HARDWARE_PROFILE=avx2', 'sh', 'tools/build_lub1.sh', vector, seed])
+        for path in sorted(Path(__file__).parent.glob('*.lub')):
+            stack = path.stem == 'stack'
+            dump = check(compiler, image, path.read_bytes(), 134 if stack else 0,
+                         b'mixed ok\n' if path.stem == 'mixed' else b'',
+                         b'stack exhausted' if stack else None)
+            data = path.read_bytes().replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
+            for target in (eidolon, vector):
+                binary, trace = run([target], data)
+                assert trace.decode() == dump and binary.startswith(b'\x7fELF')
+                assert (binary, trace) == run([target], data)
+            if path.stem == 'loop':
+                malformed(dump)
+            if path.stem == 'direct':
+                asm = run(['objdump', '-d', image])[0]
+                assert b'add    %r8d,%eax' in asm and b'cmp    %rax,%r8' in asm
+                assert b'%r8,%rcx' not in asm and b'movslq -0x10(%rbp),%r8' in asm
+            if path.stem == 'expr':
+                asm = run(['objdump', '-d', image])[0]
+                assert b'%r11d,%eax' in asm and b'push   %rax' in asm
+                assert b'%r11,%rcx' not in asm and b'%r8d,%eax' in asm
+                assert b'.debug_line' in run(['readelf', '-SW', image])[0]
+            assert dump.count('func ') == path.read_text().count('systems function ')
+        fallback = b'--!lub\nsystems function helper() end\nsystems function main(): i32 helper() return 0 end\n'
+        image.write_bytes(run([compiler], fallback)[0])
+        run([image])
+        assert b'full IR unavailable for helper' in run([compiler], fallback.replace(
+            b'--!lub\n', b'--!lub\n--!dump\n'), status=1)[1]
+        bad = (ROOT / 'tests/p2/nopoll.lub').read_bytes().replace(b'@nopoll ', b'', 1)
+        assert b'invalid' in run([compiler], bad, status=1)[1]
+        stack = (ROOT / 'tests/p2/stack.lub').read_bytes().replace(b'systems function', b'@nopoll systems function')
+        dump = check(compiler, image, stack, 134, trap=b'stack exhausted')
+        assert 'endblock poll' not in dump and dump.count('stack.check') == 2
+        bounds = (ROOT / 'tests/p2/view.lub').read_bytes().replace(b'pos < #data', b'pos <= #data')
+        check(compiler, image, bounds, 134, trap=b'index out of bounds')
+        check(compiler, image, pressure())
+        asm = run(['objdump', '-d', image])[0]
+        for reg in range(8, 12):
+            assert f'%r{reg}d,%eax'.encode() in asm
+        assert b'push   %rax' in asm
+        check(compiler, image, operands())
+        for data, error in overflows():
+            check(compiler, image, data, 134, trap=error)
+        for data in generated():
+            check(compiler, image, data)
+        for expr, error in [('(2147483647+1)+(1//0)', b'i32 overflow'),
+                            ('(1//0)+(2147483647+1)', b'zero divisor'),
+                            ('1 << 32', b'shift count')]:
+            check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
+                  134, trap=error)
+        print('P2 native fixtures, register operands, overflow traps, 64 generated trees, '
+              'trap order and malformed dumps passed')
+
+
+if __name__ == '__main__':
+    main()

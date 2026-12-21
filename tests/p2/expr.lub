@@ -1,0 +1,8 @@
+--!lub
+systems function compute(x: i32): i32
+    return x+(2*(3+(4*(5+(6*(7+(8*x)))))))
+end
+systems function main(): i32
+    if compute(1) ~= 767 then return 1 end
+    return 0
+end
