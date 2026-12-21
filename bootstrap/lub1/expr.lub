@@ -366,17 +366,21 @@ end
 
 systems function comparison(op: i32, ty: i32)
     if float_kind(ty) then f_comparison(op, ty)
-    elseif op == 130 then x_compare(4)
-    elseif op == 131 then x_compare(5)
+    else x_compare(compare_condition(op, ty), 1) end
+end
+
+systems function compare_condition(op: i32, ty: i32): i64
+    if op == 130 then return 4
+    elseif op == 131 then return 5
     elseif op == 60 then
-        if unsigned_kind(ty) then x_compare(2) else x_compare(12) end
+        if unsigned_kind(ty) then return 2 else return 12 end
     elseif op == 132 then
-        if unsigned_kind(ty) then x_compare(6) else x_compare(14) end
+        if unsigned_kind(ty) then return 6 else return 14 end
     elseif op == 62 then
-        if unsigned_kind(ty) then x_compare(7) else x_compare(15) end
-    elseif op == 133 then
-        if unsigned_kind(ty) then x_compare(3) else x_compare(13) end
+        if unsigned_kind(ty) then return 7 else return 15 end
     end
+    if unsigned_kind(ty) then return 3 end
+    return 13
 end
 
 systems function compile_prec(level: i32, expected: i32): i32

@@ -137,6 +137,7 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 i = i+1
             end
         elseif eat(33) then
+            if function_nopoll[active_function] then invalid() end
             if not eat(40) or flow_value(1) ~= 1 or not eat(44) then return false end
             flow_kind[n] = 19
             flow_arg[n] = cursor

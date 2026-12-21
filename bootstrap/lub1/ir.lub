@@ -131,6 +131,7 @@ systems function ir_primary(wanted: i32): i32
         if slot < 0 and eat(40) then
             local fn: i64 = i64(lookup_global(at))-1
             if fn < 0 or not ir_value_type(function_result[fn]) then return -1 end
+            if function_nopoll[active_function] and not function_nopoll[fn] then invalid() end
             local arg: i64 = 0
             expression_depth = expression_depth+1
             while arg < i64(function_arity[fn]) do
@@ -307,7 +308,16 @@ systems function ir_attempt(wanted: i32): i32
         cursor = saved
         return -1
     end
-    if not ir_verify(0, ir_count, 0, ir_effect) then invalid() end
+    if not ir_verify(0, ir_count, 0, ir_effect) then ir_failed("expression", saved) end
     fast_emit(0, ir_count)
     return ty
+end
+
+systems function ir_failed(stage: []const u8, at: i64)
+    send_all(2, "lub1: internal compiler error verifying ")
+    send_all(2, stage)
+    send_all(2, " IR at byte ")
+    send_all(2, decimal_bytes(i64(token_lo[at])))
+    send_all(2, "\n")
+    sys_exit(2)
 end

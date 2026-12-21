@@ -78,6 +78,30 @@ end
 '''.encode()
 
 
+def pressure() -> bytes:
+    cases = [
+        ("i32(wide)", 17), ("i32(real)", 9), ("i32(data[1])", 66),
+        ("i32(#data)", 3), ("item.n", 11), ("x//3", 5), ("x%3", 2),
+        ("x << 2", 68), ("x >> 2", 4), ("x*3", 51), ('i32(#"four")', 4),
+        ("saved", 13), ("x+(x*(x-1))", 289), ("i32(real%4.0)", 1),
+        ("i32(small%4.0)", 1), ("inc(x)", 18), ("x-20", -3),
+    ]
+    lines = [
+        '--!lub', 'struct Item n: i32 end', 'systems static saved: i32 = 13',
+        'systems function inc(x: i32): i32 return x+1 end',
+        'systems function main(): i32', 'local x: i32 = 17',
+        'local wide: i64 = 17', 'local real: f64 = 9.5', 'local small: f32 = 9.5',
+        'local data = "ABC"', 'local item = Item{n = 11}',
+    ]
+    for i, (expr, expected) in enumerate(cases, 1):
+        value = f'({expr})'
+        for _ in range(5):
+            value = f'(x+{value})'
+        lines.append(f'if {value} ~= {85+expected} then return {i} end')
+    lines.append('return 0 end')
+    return ('\n'.join(lines) + '\n').encode()
+
+
 def native_verifier(directory):
     seed = directory / 'seed'
     obj = directory / 'seed.o'
@@ -116,9 +140,14 @@ def main():
                 assert (binary, trace) == run([target], data)
             if path.stem == 'loop':
                 malformed(dump)
+            if path.stem == 'direct':
+                asm = run(['objdump', '-d', image])[0]
+                assert b'add    %r8d,%eax' in asm and b'cmp    %rax,%r8' in asm
+                assert b'%r8,%rcx' not in asm and b'movslq -0x10(%rbp),%r8' in asm
             if path.stem == 'expr':
                 asm = run(['objdump', '-d', image])[0]
-                assert b'%r11,%rcx' in asm and b'push   %rax' in asm
+                assert b'%r11d,%eax' in asm and b'push   %rax' in asm
+                assert b'%r11,%rcx' not in asm and b'%r8d,%eax' in asm
                 assert b'.debug_line' in run(['readelf', '-SW', image])[0]
             assert dump.count('func ') == path.read_text().count('systems function ')
         fallback = b'--!lub\nsystems function helper() end\nsystems function main(): i32 helper() return 0 end\n'
@@ -133,6 +162,11 @@ def main():
         assert 'endblock poll' not in dump and dump.count('stack.check') == 2
         bounds = (ROOT / 'tests/p2/view.lub').read_bytes().replace(b'pos < #data', b'pos <= #data')
         check(compiler, image, bounds, 134, trap=b'index out of bounds')
+        check(compiler, image, pressure())
+        asm = run(['objdump', '-d', image])[0]
+        for reg in range(8, 12):
+            assert f'%r{reg}d,%eax'.encode() in asm
+        assert b'push   %rax' in asm
         for data in generated():
             check(compiler, image, data)
         for expr, error in [('(2147483647+1)+(1//0)', b'i32 overflow'),

@@ -232,7 +232,7 @@ systems function compile_proc(fn: i64)
     d_start(fn)
     locals_params = i64(function_arity[fn])
     if m_mode and flow_lower(fn) then
-        if not flow_verify(fn) then invalid() end
+        if not flow_verify(fn) then ir_failed("function", i64(function_pos[fn])) end
         ir_dump(fn)
         flow_emit(fn)
         need(13)

@@ -1,0 +1,14 @@
+--!lub
+systems function wide(a: i64, b: i64): i64
+    if a <= b then return 0 end
+    return (a-b)*(a+b)
+end
+systems function main(): i32
+    local v: i32 = 0
+    v=v+1
+    if v < 1 then return 1 end
+    if v > 1 then return 2 end
+    if v >= 2 then return 3 end
+    if wide(9, 5) ~= 56 then return 4 end
+    return 0
+end

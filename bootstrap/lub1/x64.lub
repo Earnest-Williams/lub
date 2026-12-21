@@ -275,8 +275,11 @@ systems function x_test_rax()
     x_blob("\x48\x85\xc0")
 end
 
-systems function x_compare(cc: i64)
-    x_blob("\x48\x39\xc1\x0f")
+systems function x_compare(cc: i64, left: i64)
+    x_byte(72+(left >> 3))
+    x_byte(57)
+    x_byte(192+(left & 7))
+    x_byte(15)
     x_byte(144+cc)
     x_blob("\xc0\x0f\xb6\xc0")
 end
