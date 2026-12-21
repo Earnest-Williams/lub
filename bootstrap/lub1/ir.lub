@@ -313,6 +313,13 @@ systems function ir_attempt(wanted: i32): i32
     return ty
 end
 
+systems function compiler_bug(what: []const u8)
+    send_all(2, "lub1: internal compiler error: ")
+    send_all(2, what)
+    send_all(2, "\n")
+    sys_exit(2)
+end
+
 systems function ir_failed(stage: []const u8, at: i64)
     send_all(2, "lub1: internal compiler error verifying ")
     send_all(2, stage)

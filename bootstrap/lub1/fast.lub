@@ -41,20 +41,26 @@ systems function fast_binary(op: i32, ty: i32, src: i64, site: i64): bool
         x_compare(compare_condition(op, ty), 8+src)
         return true
     end
-    if not signed_kind(ty) or op == 37 or op == 139 or op == 134 or op == 135 then return false end
+    if not signed_kind(ty) then return false end
+    -- The operation's opcode, decided before any byte is emitted: anything
+    -- not listed (division, remainder, shifts) takes the general path.
+    local code: i64 = 0
+    if op == 43 or op == 136 then code = 1
+    elseif op == 45 or op == 137 then code = 43
+    elseif op == 38 then code = 33
+    elseif op == 124 then code = 9
+    elseif op == 126 then code = 49
+    elseif op ~= 42 and op ~= 138 then return false
+    end
     local prefix: i64 = 68
     if ty == 2 then prefix = 76 end
-    if op == 42 or op == 138 then
+    if code == 0 then
         x_byte(prefix-3)
         x_blob("\x0f\xaf")
         x_byte(192+src)
     else
         x_byte(prefix)
-        if op == 43 or op == 136 then x_byte(1)
-        elseif op == 45 or op == 137 then x_byte(43)
-        elseif op == 38 then x_byte(33)
-        elseif op == 124 then x_byte(9)
-        else x_byte(49) end
+        x_byte(code)
         x_byte(192+8*src)
     end
     if op == 43 or op == 45 or op == 42 then x_overflow(op, ty, site) end

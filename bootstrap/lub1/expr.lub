@@ -378,9 +378,11 @@ systems function compare_condition(op: i32, ty: i32): i64
         if unsigned_kind(ty) then return 6 else return 14 end
     elseif op == 62 then
         if unsigned_kind(ty) then return 7 else return 15 end
+    elseif op == 133 then
+        if unsigned_kind(ty) then return 3 else return 13 end
     end
-    if unsigned_kind(ty) then return 3 end
-    return 13
+    compiler_bug("comparison operator")
+    return 0
 end
 
 systems function compile_prec(level: i32, expected: i32): i32

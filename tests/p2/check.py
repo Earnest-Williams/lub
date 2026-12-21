@@ -1,3 +1,5 @@
+from collections.abc import Callable
+import operator
 from pathlib import Path
 from random import Random
 import subprocess
@@ -102,6 +104,54 @@ def pressure() -> bytes:
     return ('\n'.join(lines) + '\n').encode()
 
 
+def operands() -> bytes:
+    """Left operands held in R8-R11 against direct-operand subtraction, mixed
+    checked and wrapping arithmetic, and signed and unsigned comparisons."""
+    def wrap(value: int, bits: int) -> int:
+        return (value + (1 << (bits - 1))) % (1 << bits) - (1 << (bits - 1))
+
+    lines: list[str] = ['--!lub']
+    calls: list[str] = []
+    arithmetic: list[tuple[str, str, int, int, int, int]] = []
+    for ty, bits in (('i32', 32), ('i64', 64)):
+        for a, b, c in ((7, -3, 5), (123456, -654321, 99), (0, -1, 1)):
+            arithmetic.append((ty, 'a-(b-c)', a, b, c, a - (b - c)))
+            arithmetic.append((ty, '(a-b)-(c-a)', a, b, c, (a - b) - (c - a)))
+            arithmetic.append((ty, 'a ~ (b & (c | a))', a, b, c, a ^ (b & (c | a))))
+        for a, b, c in ((-2147483000, 1000, -7), (2147483000, 3000, 77)):
+            inner = wrap(b * wrap(c + a, bits), bits)
+            arithmetic.append((ty, 'a -% (b *% (c +% a))', a, b, c, wrap(a - inner, bits)))
+    for n, (ty, expr, a, b, c, value) in enumerate(arithmetic, 1):
+        lines.append(f'systems function w{n}(a: {ty}, b: {ty}, c: {ty}): {ty} return {expr} end')
+        calls.append(f'if w{n}({a}, {b}, {c}) ~= {value} then return {n} end')
+    tests: list[tuple[str, Callable[[int, int], bool]]] = [
+        ('<', operator.lt), ('<=', operator.le), ('>', operator.gt),
+        ('>=', operator.ge), ('==', operator.eq), ('~=', operator.ne)]
+    pairs = (('i32', -5, 3), ('i64', -5, 3), ('i32', 3, 3),
+             ('u32', 4000000000, 3), ('u64', 18000000000000000000, 3))
+    n = len(arithmetic)
+    for ty, a, b in pairs:
+        for op, holds in tests:
+            n += 1
+            lines.append(f'systems function c{n}(a: {ty}, b: {ty}, z: {ty}): bool '
+                         f'return (a+(z-z)) {op} (b+(z-z)) end')
+            calls.append(f'if c{n}({a}, {b}, 0) ~= {"true" if holds(a, b) else "false"} then return {n} end')
+    lines += ['systems function main(): i32', *calls, 'return 0 end']
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def overflows() -> list[tuple[bytes, bytes]]:
+    """Checked arithmetic traps with its left operand held in a register."""
+    cases = (('i32', 'a+(b+c)', '2147483000, 600, 100'), ('i32', 'a-(b-c)', '-2147483000, 600, -100'),
+             ('i32', 'a*(b+c)', '80000, 30000, 1'), ('i64', 'a+(b+c)', '9223372036854775000, 700, 200'),
+             ('i64', 'a-(b-c)', '-9223372036854775000, 700, -200'),
+             ('i64', 'a*(b+c)', '4611686018427387904, 1, 1'))
+    return [(f'--!lub\nsystems function f(a: {ty}, b: {ty}, c: {ty}): {ty} return {expr} end\n'
+             f'systems function main(): i32 local r = f({args}) return 0 end\n'.encode(),
+             f'{ty} overflow \'{expr[1]}\''.encode())
+            for ty, expr, args in cases]
+
+
 def native_verifier(directory):
     seed = directory / 'seed'
     obj = directory / 'seed.o'
@@ -167,6 +217,9 @@ def main():
         for reg in range(8, 12):
             assert f'%r{reg}d,%eax'.encode() in asm
         assert b'push   %rax' in asm
+        check(compiler, image, operands())
+        for data, error in overflows():
+            check(compiler, image, data, 134, trap=error)
         for data in generated():
             check(compiler, image, data)
         for expr, error in [('(2147483647+1)+(1//0)', b'i32 overflow'),
@@ -174,7 +227,8 @@ def main():
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, 64 generated trees, trap order and malformed dumps passed')
+        print('P2 native fixtures, register operands, overflow traps, 64 generated trees, '
+              'trap order and malformed dumps passed')
 
 
 if __name__ == '__main__':
