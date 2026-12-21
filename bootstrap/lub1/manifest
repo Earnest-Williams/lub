@@ -10,6 +10,10 @@ hardware.lub
 @platform
 elf.lub
 dwarf.lub
+ir.lub
+fast.lub
+flow.lub
+ir-text.lub
 expr.lub
 parse.lub
 main.lub

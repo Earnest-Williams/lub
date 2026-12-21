@@ -360,6 +360,7 @@ systems function f_modulo(ty: i32)
     x_push_rax()
     x_blob("\x51")
     stack_words = stack_words+1
+    fast_reserve(0)
     f_x87_begin()
     x_blob("\xdd\x44\x24\x08\xdd\x04\x24")
     local again: i64 = text_size

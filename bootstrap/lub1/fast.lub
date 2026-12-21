@@ -1,0 +1,191 @@
+systems static fast_call: [8192]i64 = {..zero}
+systems static fast_arg: [8192]i32 = {..zero}
+systems static fast_reg: [8192]i64 = {..zero}
+systems static fast_until: [4]i64 = {..zero}
+
+systems function fast_allocate(first: i64, limit: i64)
+    local r: i64 = 0
+    while r < 4 do
+        fast_until[r] = 0
+        r = r+1
+    end
+    local next_call: i64 = limit
+    local n: i64 = limit
+    while n > first do
+        n = n-1
+        fast_call[n] = next_call
+        if ir_op[n] == 3 then next_call = n end
+    end
+    while n+1 < limit do
+        fast_reg[n] = -1
+        local use: i32 = ir_op[ir_end[n]]
+        if use == 3 or use == 5 then
+            fast_reg[n] = -3
+        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or ir_right[ir_end[n]] == n then
+            fast_reg[n] = -2
+        else
+            r = 0
+            while r < 4 and fast_until[r] > n do r = r+1 end
+            if r < 4 and fast_call[n] > ir_end[n] then
+                fast_reg[n] = r
+                fast_until[r] = ir_end[n]
+            end
+        end
+        n = n+1
+    end
+end
+
+systems function fast_emit(first: i64, limit: i64)
+    fast_allocate(first, limit)
+    local n: i64 = first
+    while n < limit do
+        local op: i32 = ir_op[n]
+        local a: i64 = ir_left[n]
+        if op == 3 then
+            local layer: i64 = m_actual_depth
+            if layer+32 > i64(#m_actual) then day_limit() end
+            local arg: i64 = 0
+            while arg < ir_right[n] do
+                m_actual[layer+arg] = fast_arg[ir_arg[n*32+arg]]
+                arg = arg+1
+            end
+            m_emit_call(i64(function_sig[a]), a, 0, ir_call_at[n], layer)
+        elseif op == 12 then
+            x_constant_rax(a)
+            x_byte(186)
+            x_word(ir_right[n])
+        elseif op == 13 then
+            x_blob("\x48\x89\xd0")
+        elseif op == 14 then
+            x_blob("\x48\x89\xc1")
+            x_load_slot(ir_right[n], 7)
+            x_blob("\x48\x39\xd1")
+            x_trap_if(3, "index out of bounds", "", ir_site[n])
+            x_blob("\x0f\xb6\x04\x08")
+            t_set_value()
+        elseif op == 6 then
+            local to: i32 = ir_type[n]
+            local from: i32 = ir_type[a]
+            if float_kind(to) then f_convert(to, from)
+            elseif float_kind(from) then f_to_integer(to, from, ir_site[n])
+            else t_convert(to, from, ir_site[n]) end
+        elseif op == 7 then
+            x_data_rax(i64(static_data[a]))
+            x_load_mem(ir_type[n])
+        elseif op == 8 or op == 9 then
+            local ty: i32 = ir_type[n]
+            local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
+            if op == 8 then
+                x_push_rax()
+                if is_view_ty(m_type_payload[ty]) then x_push_rdx() end
+            end
+            m_mem_zero(disp, m_width_words(ty)*8)
+            if op == 8 then
+                if is_view_ty(m_type_payload[ty]) then x_pop_low(2) end
+                x_pop_low(0)
+                m_store_field(disp+i64(m_type_value_off[ty]), m_type_payload[ty])
+            else
+                x_imm(a)
+                m_store_field(disp, 1)
+            end
+            m_addr(disp)
+        elseif op == 10 then m_emit_try(ir_type[a])
+        elseif op == 11 then x_blob("\x48\x83\xf0\x01")
+        elseif op == 4 then
+            m_plus_offset(i64(m_field_off[ir_right[n]]))
+            m_load_value(ir_type[n])
+            t_set_value()
+        elseif op == 5 then
+            local record: i32 = ir_type[n]
+            local dest: i64 = m_alloc(m_width(record), m_alignment(record))
+            m_mem_zero(dest, 8*m_width_words(record))
+            local field: i64 = 0
+            while field < ir_right[n] do
+                local src: i64 = i64(fast_arg[ir_arg[n*32+field]])
+                local ty: i32 = m_field_type[a+field]
+                if m_is_aggregate(ty) then m_addr(src)
+                else
+                    m_reg_mem(139, 0, src)
+                    if is_view_ty(ty) then m_reg_mem(139, 2, src+8) end
+                end
+                m_store_field(dest+i64(m_field_off[a+field]), ty)
+                field = field+1
+            end
+            m_addr(dest)
+            t_set_value()
+        elseif op == 2 then x_imm(a)
+        elseif op == 1 then
+            t_load_slot(a, ir_type[n])
+            t_set_value()
+        else
+            local src: i64 = fast_reg[a]
+            if src == -1 then x_pop_low(1)
+            else
+                x_blob("\x4c\x89")
+                x_byte(193+8*src)
+            end
+            if op >= 256 then op = op-256 end
+            if precedence(op) == 3 then comparison(op, ir_type[a])
+            else x_arith(op, ir_type[a], ir_site[n])
+            end
+        end
+        if n+1 < limit then
+            local dest: i64 = fast_reg[n]
+            if dest == -3 then
+                local ty: i32 = ir_type[n]
+                local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
+                if m_is_aggregate(ty) then
+                    x_push_rax()
+                    m_mem_zero(disp, 8*m_width_words(ty))
+                    x_pop_low(0)
+                end
+                m_save_value(disp, ty)
+                fast_arg[n] = i32(disp)
+            elseif dest == -1 then x_push_rax()
+            elseif dest >= 0 then
+                x_blob("\x49\x89")
+                x_byte(192+dest)
+            end
+        end
+        n = n+1
+    end
+end
+
+systems static fast_peak: i64 = 0
+systems static fast_check: i64 = 0
+
+systems function fast_reserve(extra: i64)
+    local need_bytes: i64 = 8*stack_words+extra
+    if need_bytes > fast_peak then fast_peak = need_bytes end
+end
+
+systems function fast_entry(fn: i64): i64
+    fast_peak = 0
+    x_blob("\x55\x48\x89\xe5\x4c\x8d\x9c\x24")
+    fast_check = text_size
+    x_word(0)
+    if m_mode then m_compare_guard() else x_blob("\x4d\x39\xfb") end
+    x_trap_if(2, "stack exhausted", "", i64(token_lo[function_pos[fn]]))
+    x_blob("\x48\x81\xec")
+    local frame: i64 = text_size
+    x_word(0)
+    return frame
+end
+
+systems function fast_layout(frame: i64)
+    local bytes: i64 = 16*local_peak
+    if m_frame > 0 then bytes = raw_align(m_frame, 16) end
+    if stack_words ~= 0 or bytes+fast_peak > 2147483647 then day_limit() end
+    x_patch32(fast_check, -bytes-fast_peak)
+    x_patch32(frame, bytes)
+end
+
+systems function fast_poll()
+    if not m_mode or function_nopoll[active_function] then return end
+    x_data_rax(m_guard)
+    x_blob("\xff\x48\x08")
+    local resume: i64 = x_jump(5)
+    x_blob("\xc7\x40\x08\x00\x04\x00\x00\x83\x78\x10\x00")
+    x_trap_if(5, "interrupted", "", i64(token_lo[function_pos[active_function]]))
+    x_bind(resume)
+end

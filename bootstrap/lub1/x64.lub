@@ -83,11 +83,13 @@ end
 systems function x_push_rax()
     x_byte(80)
     stack_words = stack_words+1
+    fast_reserve(0)
 end
 
 systems function x_push_rdx()
     x_byte(82)
     stack_words = stack_words+1
+    fast_reserve(0)
 end
 
 systems function x_pop_low(reg: i64)
@@ -101,7 +103,10 @@ systems function x_pop_ext(reg: i64)
 end
 
 systems function x_enter_call(aligned: bool, site: i64, exits: bool)
-    if not aligned then x_blob("\x48\x83\xec\x08") end
+    if not aligned then
+        fast_reserve(8)
+        x_blob("\x48\x83\xec\x08")
+    end
     avx_call(site, exits)
     x_byte(232)
 end

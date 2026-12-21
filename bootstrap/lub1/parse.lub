@@ -81,6 +81,7 @@ systems function compile_while()
     nested_block()
     loop_depth = loop_depth-1
     need(13)
+    fast_poll()
     x_go(back)
     x_bind(stop)
     bind_chain(break_head)
@@ -229,12 +230,28 @@ systems function compile_proc(fn: i64)
     cursor = i64(function_body[fn])
     function_code[fn] = i32(text_size)
     d_start(fn)
-    x_blob("\x55\x48\x89\xe5\x48\x81\xec")
-    local frame: i64 = text_size
-    x_word(0)
-    if m_mode then m_compare_guard() else x_blob("\x4c\x39\xfc") end
-    x_trap_if(2, "stack exhausted", "", i64(token_lo[function_pos[fn]]))
     locals_params = i64(function_arity[fn])
+    if m_mode and flow_lower(fn) then
+        if not flow_verify(fn) then invalid() end
+        ir_dump(fn)
+        flow_emit(fn)
+        need(13)
+        avx_end()
+        d_finish(fn)
+        return
+    end
+    if ir_requested() then
+        send_all(2, "lub1: full IR unavailable for ")
+        local name: i64 = i64(function_tok[fn])
+        send_all(2, source_bytes:sub(i64(token_lo[name]), i64(token_hi[name])))
+        send_all(2, "\n")
+        sys_exit(1)
+    end
+    cursor = i64(function_body[fn])
+    local_count = 0
+    local_peak = 0
+    local frame: i64 = fast_entry(fn)
+    fast_poll()
     if m_mode then
         m_incoming(fn)
         f_function_begin()
@@ -257,9 +274,7 @@ systems function compile_proc(fn: i64)
     need(13)
     if not last_return then emit_return() end
     if m_mode then f_function_end() end
-    if m_frame > 0 then x_patch32(frame, raw_align(m_frame, 16))
-    else x_patch32(frame, 16*local_peak)
-    end
+    fast_layout(frame)
     avx_end()
     d_finish(fn)
 end

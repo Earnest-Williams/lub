@@ -1,0 +1,22 @@
+--!lub
+@packed struct Compact
+    tag: u8
+    value: i32
+end
+struct Bundle
+    first: Compact
+    second: Compact
+    third: Compact
+    fourth: Compact
+end
+systems function make(n: i32): Compact
+    return Compact{tag = 3, value = n}
+end
+systems function sum(b: Bundle, extra: i32): i32
+    return b.first.value+b.second.value+b.third.value+b.fourth.value+extra
+end
+systems function main(): i32
+    local b = Bundle{first = make(3), second = make(5), third = make(7), fourth = make(11)}
+    if b.fourth.tag ~= 3 then return 1 end
+    return sum(b, 16)-42
+end

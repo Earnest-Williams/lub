@@ -1,0 +1,313 @@
+systems static ir_call_at: [8192]i64 = {..zero}
+systems static ir_arg: [262144]i32 = {..zero}
+systems static ir_count: i64 = 0
+systems static ir_record: bool = false
+systems static ir_effect: i64 = 0
+systems static ir_op: [8192]i32 = {..zero}
+systems static ir_type: [8192]i32 = {..zero}
+systems static ir_site: [8192]i64 = {..zero}
+systems static ir_left: [8192]i64 = {..zero}
+systems static ir_right: [8192]i64 = {..zero}
+systems static ir_token: [8192]i64 = {..zero}
+systems static ir_end: [8192]i64 = {..zero}
+systems static ir_pending: [8192]i64 = {..zero}
+
+systems function ir_scalar(ty: i32): bool
+    return ty == 3 or integer_kind(ty) or float_kind(ty)
+end
+
+systems function ir_record_type(ty: i32): bool
+    return ty >= 128 and i64(ty) < m_type_count and t_kind[ty] == 0 and m_type_errors[ty] == 0
+end
+
+systems function ir_union(ty: i32): bool
+    return ty >= 128 and i64(ty) < m_type_count and m_type_errors[ty] ~= 0
+end
+
+systems function ir_value_type(ty: i32): bool
+    return ir_scalar(ty) or ty == 6 or ty == 7 or ir_record_type(ty) or ir_union(ty)
+end
+
+systems function ir_ordered(op: i32): bool
+    return op == 1 or op == 14 or (op >= 3 and op <= 10) or op == 43 or op == 45 or op == 42 or op == 37 or op == 139 or op == 134 or op == 135
+end
+
+systems function ir_add(op: i32, ty: i32, site: i64, left: i64, right: i64): i32
+    local n: i64 = ir_count
+    if n >= i64(#ir_op) then return -1 end
+    ir_op[n] = op
+    ir_type[n] = ty
+    ir_site[n] = site
+    ir_left[n] = left
+    ir_right[n] = right
+    ir_token[n] = -1
+    if ir_ordered(op) then
+        ir_token[n] = ir_effect
+        ir_effect = ir_effect+1
+    end
+    ir_count = n+1
+    return ty
+end
+
+systems function ir_fields(start: i32): i32
+    local ty: i32 = start
+    while ir_record_type(ty) and eat(46) do
+        local site: i64 = i64(token_lo[cursor])
+        local field: i64 = m_field_lookup(ty, name_token())
+        if not ir_value_type(m_field_type[field]) then return -1 end
+        ty = ir_add(4, m_field_type[field], site, ir_count-1, field)
+    end
+    if ty < 0 or peek() == 165 or t_postfix_next(ty) then return -1 end
+    return ty
+end
+
+systems function ir_constructor(ty: i32, at: i64): i32
+    if not ir_record_type(ty) or m_type_fields[ty] > 32 then return -1 end
+    local first: i64 = i64(m_type_begin[ty])
+    local count: i64 = i64(m_type_fields[ty])
+    local i: i64 = 0
+    while i < count do
+        if i > 0 and not eat(44) then return -1 end
+        if not eat(1) or not same_name(cursor-1, i64(m_field_name[first+i])) or not eat(61) then return -1 end
+        local wanted: i32 = m_field_type[first+i]
+        if not ir_value_type(wanted) or compile_prec(1, wanted) ~= wanted then return -1 end
+        i = i+1
+    end
+    if not eat(125) then return -1 end
+    return ir_fields(ir_add(5, ty, i64(token_lo[at]), first, count))
+end
+
+systems function ir_primary(wanted: i32): i32
+    if expression_depth >= 128 then return -1 end
+    local at: i64 = cursor
+    if eat(3) then return ir_add(12, 7, i64(token_lo[at]), token_value[at], i64(token_aux[at])) end
+    if eat(35) then
+        expression_depth = expression_depth+1
+        local input: i32 = ir_primary(0)
+        expression_depth = expression_depth-1
+        if (input ~= 6 and input ~= 7) or peek() == 165 then return -1 end
+        return ir_add(13, 5, i64(token_lo[at]), ir_count-1, 0)
+    end
+    local target: i32 = type_token(peek())
+    if integer_kind(target) or float_kind(target) then
+        cursor = cursor+1
+        if not eat(40) then return -1 end
+        expression_depth = expression_depth+1
+        local from: i32 = compile_prec(1, 0)
+        expression_depth = expression_depth-1
+        if not (integer_kind(from) or float_kind(from)) or not eat(41) or peek() == 165 then return -1 end
+        return ir_add(6, target, i64(token_lo[at]), ir_count-1, 0)
+    end
+    if peek() == 158 or peek() == 152 then
+        local negate: bool = peek() == 152
+        cursor = cursor+1
+        expression_depth = expression_depth+1
+        local input: i32 = ir_primary(0)
+        expression_depth = expression_depth-1
+        if negate then
+            if input ~= 3 then return -1 end
+            return ir_add(11, 3, i64(token_lo[at]), ir_count-1, 0)
+        end
+        local result: i32 = function_result[active_function]
+        if not ir_union(input) or not ir_union(result) or peek() == 165 then return -1 end
+        if not ir_value_type(m_type_payload[input]) or m_type_errors[input] & ~m_type_errors[result] ~= 0 then return -1 end
+        return ir_add(10, m_type_payload[input], i64(token_lo[at]), ir_count-1, 0)
+    end
+    if eat(40) then
+        expression_depth = expression_depth+1
+        local inner: i32 = compile_prec(1, wanted)
+        expression_depth = expression_depth-1
+        if inner < 0 or not eat(41) or peek() == 165 then return -1 end
+        return inner
+    end
+    if eat(1) then
+        local slot: i64 = lookup_local(at)
+        if slot < 0 and eat(123) then
+            expression_depth = expression_depth+1
+            local built: i32 = ir_constructor(m_name_type(at), at)
+            expression_depth = expression_depth-1
+            return built
+        end
+        if slot < 0 and eat(40) then
+            local fn: i64 = i64(lookup_global(at))-1
+            if fn < 0 or not ir_value_type(function_result[fn]) then return -1 end
+            local arg: i64 = 0
+            expression_depth = expression_depth+1
+            while arg < i64(function_arity[fn]) do
+                local ty: i32 = function_pcm[fn*32+arg]
+                if not ir_value_type(ty) or (arg > 0 and not eat(44)) or compile_prec(1, ty) ~= ty then
+                    expression_depth = expression_depth-1
+                    return -1
+                end
+                arg = arg+1
+            end
+            expression_depth = expression_depth-1
+            if not eat(41) then return -1 end
+            if ir_count >= i64(#ir_op) then return -1 end
+            ir_call_at[ir_count] = at
+            return ir_fields(ir_add(3, function_result[fn], i64(token_lo[at]), fn, arg))
+        end
+        if peek() == 123 or peek() == 165 then return -1 end
+        if slot < 0 then
+            local index: i64 = -i64(lookup_global(at))-1
+            if index < 0 or static_len[index] ~= 0 or not ir_scalar(static_type[index]) or t_postfix_next(static_type[index]) then return -1 end
+            return ir_add(7, static_type[index], i64(token_lo[at]), index, 0)
+        end
+        if (local_type[slot] == 6 or local_type[slot] == 7) and eat(91) then
+            local bracket: i64 = i64(token_lo[cursor-1])
+            expression_depth = expression_depth+1
+            local index: i32 = compile_prec(1, 0)
+            expression_depth = expression_depth-1
+            if not integer_kind(index) or not eat(93) or peek() == 165 then return -1 end
+            return ir_add(14, 4, bracket, ir_count-1, slot)
+        end
+        if not ir_value_type(local_type[slot]) then return -1 end
+        return ir_fields(ir_add(1, local_type[slot], i64(token_lo[at]), slot, 0))
+    end
+    if eat(23) then return ir_add(2, 3, i64(token_lo[at]), 1, 0) end
+    if eat(24) then return ir_add(2, 3, i64(token_lo[at]), 0, 0) end
+    local neg: bool = eat(45)
+    if peek() == 179 or (peek() == 2 and float_kind(wanted)) then
+        local decimal: bool = peek() == 179
+        local ty: i32 = f_target(wanted)
+        local value: i64 = token_value[cursor]
+        local power: i64 = 0
+        if decimal then power = i64(token_aux[cursor])
+        elseif value < 0 then invalid() end
+        cursor = cursor+1
+        local bits: i64 = f_decimal_bits(value, power, ty)
+        if not decimal and f_inexact then invalid() end
+        if neg then bits = bits | f_sign(ty) end
+        return ir_add(2, ty, i64(token_lo[at]), bits, 0)
+    end
+    if not eat(2) or peek() == 165 then return -1 end
+    local ty: i32 = wanted
+    if ty == 0 then ty = 2 end
+    if not arithmetic_kind(ty) then return -1 end
+    return ir_add(2, ty, i64(token_lo[at]), lift_integer(cursor-1, neg, ty), 0)
+end
+
+systems function ir_fits(ty: i32, a: i64): bool
+    if ty == 3 then return a == 0 or a == 1 end
+    if ty == 4 then return a >= 0 and a <= 255 end
+    if ty == 9 then return a >= -128 and a <= 127 end
+    if ty == 11 then return a >= -32768 and a <= 32767 end
+    if ty == 12 then return a >= 0 and a <= 65535 end
+    if ty == 1 then return a >= -2147483648 and a <= 2147483647 end
+    if ty == 13 or ty == 16 then return a >= 0 and a <= 4294967295 end
+    return ir_scalar(ty)
+end
+
+systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64): bool
+    local n: i64 = first
+    local depth: i64 = 0
+    local effect: i64 = initial
+    while n < limit do
+        local op: i32 = ir_op[n]
+        local ty: i32 = ir_type[n]
+        local a: i64 = ir_left[n]
+        local b: i64 = ir_right[n]
+        if ir_ordered(op) then
+            if ir_token[n] ~= effect then return false end
+            effect = effect+1
+        elseif ir_token[n] ~= -1 then return false end
+        if op == 1 or op == 2 then
+            if not ir_value_type(ty) or (op == 2 and not ir_fits(ty, a)) or b ~= 0 then return false end
+            if op == 1 and (a < 0 or a >= local_count or local_type[a] ~= ty) then return false end
+        elseif op == 12 then
+            if ty ~= 7 or a < 0 or b < 0 or a > constants_size or b > constants_size-a then return false end
+        elseif op == 13 or op == 14 then
+            if depth == 0 or a ~= ir_pending[depth-1] then return false end
+            if op == 13 then
+                if ty ~= 5 or (ir_type[a] ~= 6 and ir_type[a] ~= 7) or b ~= 0 then return false end
+            elseif ty ~= 4 or not integer_kind(ir_type[a]) or b < 0 or b >= local_count or (local_type[b] ~= 6 and local_type[b] ~= 7) then return false end
+            depth = depth-1
+            ir_end[a] = n
+        elseif op == 7 then
+            if a < 0 or a >= static_count or static_type[a] ~= ty or static_len[a] ~= 0 or b ~= 0 then return false end
+        elseif op == 9 then
+            if not ir_union(ty) or a < 1 or a > m_tag_count or b ~= 0 then return false end
+            local group: i64 = 0
+            while group < m_error_count and a > i64(m_error_first[group])+i64(m_error_tags[group]) do group = group+1 end
+            if group == m_error_count or m_type_errors[ty] & (1 << group) == 0 then return false end
+        elseif op == 6 or op == 8 or op == 10 or op == 11 then
+            if depth == 0 or a ~= ir_pending[depth-1] or b ~= 0 then return false end
+            local src: i32 = ir_type[a]
+            if op == 6 then
+                if not (integer_kind(src) or float_kind(src)) or not (integer_kind(ty) or float_kind(ty)) then return false end
+            elseif op == 8 then
+                if not ir_union(ty) or m_type_payload[ty] ~= src then return false end
+            elseif op == 11 then
+                if src ~= 3 or ty ~= 3 then return false end
+            else
+                local result: i32 = function_result[active_function]
+                if not ir_union(result) or not ir_union(src) or m_type_payload[src] ~= ty or m_type_errors[src] & ~m_type_errors[result] ~= 0 then return false end
+            end
+            depth = depth-1
+            ir_end[a] = n
+        elseif op == 4 then
+            if depth == 0 or a ~= ir_pending[depth-1] then return false end
+            local record: i32 = ir_type[a]
+            if not ir_record_type(record) or not ir_value_type(ty) then return false end
+            local base: i64 = i64(m_type_begin[record])
+            if b < base or b >= base+i64(m_type_fields[record]) or m_field_type[b] ~= ty then return false end
+            depth = depth-1
+            ir_end[a] = n
+        elseif op == 3 or op == 5 then
+            if b < 0 or b > 32 or depth < b then return false end
+            if op == 3 then
+                if a < 0 or a >= function_count or function_result[a] ~= ty or not ir_value_type(ty) then return false end
+                if b ~= i64(function_arity[a]) or (function_nopoll[active_function] and not function_nopoll[a]) then return false end
+            elseif not ir_record_type(ty) or a ~= i64(m_type_begin[ty]) or b ~= i64(m_type_fields[ty]) then return false end
+            depth = depth-b
+            local arg: i64 = 0
+            while arg < b do
+                local value: i64 = ir_pending[depth+arg]
+                if op == 3 then
+                    if ir_type[value] ~= function_pcm[a*32+arg] then return false end
+                elseif ir_type[value] ~= m_field_type[a+arg] then return false end
+                ir_end[value] = n
+                ir_arg[n*32+arg] = i32(value)
+                arg = arg+1
+            end
+        else
+            local fp: bool = op >= 256
+            if fp then op = op-256 end
+            local prec: i32 = precedence(op)
+            if depth < 2 or prec < 3 or (op == 47 and not fp) then return false end
+            depth = depth-2
+            if a ~= ir_pending[depth] or b ~= ir_pending[depth+1] then return false end
+            if fp then
+                if not float_kind(ir_type[a]) or (prec ~= 3 and (prec < 8 or (op >= 136 and op <= 138))) then return false end
+            elseif ir_type[a] == 3 then
+                if op ~= 130 and op ~= 131 then return false end
+            elseif not arithmetic_kind(ir_type[a]) or not integer_kind(ir_type[b]) then return false end
+            if prec ~= 7 and ir_type[a] ~= ir_type[b] then return false end
+            if prec == 3 then
+                if ty ~= 3 then return false end
+            elseif ty ~= ir_type[a] then return false end
+            ir_end[a] = n
+            ir_end[b] = n
+        end
+        ir_pending[depth] = n
+        depth = depth+1
+        n = n+1
+    end
+    return depth == 1 and effect == final
+end
+
+systems function ir_attempt(wanted: i32): i32
+    local saved: i64 = cursor
+    ir_count = 0
+    ir_effect = 0
+    ir_record = true
+    local ty: i32 = compile_prec(3, wanted)
+    ir_record = false
+    if ty < 0 then
+        cursor = saved
+        return -1
+    end
+    if not ir_verify(0, ir_count, 0, ir_effect) then invalid() end
+    fast_emit(0, ir_count)
+    return ty
+end

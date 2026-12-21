@@ -1,0 +1,14 @@
+--!lub
+systems function weighted(x: f64, y: f64): f64
+    return x*2.5+y/2.0
+end
+systems function positive(x: f32): bool
+    return x > 0.0
+end
+systems function main(): i32
+    local n: f64 = weighted(4.0, 3.0)
+    if n ~= 11.5 then return 1 end
+    if positive(-0.5) == true then return 2 end
+    if n%3.0 ~= 2.5 then return 3 end
+    return 0
+end

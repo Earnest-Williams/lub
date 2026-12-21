@@ -1,0 +1,101 @@
+# Native P2 lowering and x86-64 emission
+
+The S3 seed builds the compiler from the manifest as before. For a
+`--!lub` chunk the compiler attempts whole-function lowering before
+emitting its prologue. A successful lowering always goes through the
+native verifier. Unsupported forms reset the parser to the start of the
+function and use the direct compiler, which can still lower individual
+expressions through the IR. Verification failure stops compilation.
+
+## Reproduce locally
+
+Run `python3 -B tests/p2/check.py` from the repository root. This
+builds a seed, a native verifier harness, Linux scalar and AVX2 compilers
+and the Eidolon compiler in a temporary directory. Only the new Linux
+scalar programs and native harness run. The other targets are built
+twice per fixture and their dumps compared with the scalar dump.
+
+To require whole-function coverage and inspect one program, put
+`--!dump` immediately after the first line, using LF line endings.
+
+```sh
+set -eu
+work=$(mktemp -d)
+sh tools/build_lub1.sh "$work/lub"
+sed '1a--!dump' tests/p2/errors.lub | "$work/lub" >"$work/image" 2>"$work/ir"
+python3 tools/p2_ir.py <"$work/ir" >"$work/again"
+cmp "$work/ir" "$work/again"
+chmod +x "$work/image"
+"$work/image"
+```
+
+Check the exit status before using either stream. A function requiring
+the direct path fails dump mode with its name. A preceding function's
+dump can already be on standard error.
+
+## Current representation
+
+- `ir.lub` stores typed expression trees in evaluation order. Numbers
+  identify definitions. Each value has a single use, with earlier
+  definitions consumed in postorder. Calls and constructors take their
+  arguments from the preceding live values in source order. Verification
+  builds their operand lists and records last uses.
+- `flow.lub` lowers statements and short-circuit conditions into blocks.
+  Each block takes an effect parameter. The verifier checks the token
+  consumed by every ordered instruction and the token sent on each
+  edge. Both arms of a conditional pass the same token. A local must
+  have been introduced before a load. Branches cannot skip local
+  initialization or enter a polling loop at its unguarded jump.
+- `fast.lub` uses a linear scan within each expression. RAX holds the
+  latest result. R8 through R11 hold pending left operands. Excess
+  operands and values spanning a call spill in nesting order. Arguments
+  are staged in frame slots before System V assignment. Records and
+  error unions are addresses of memory temporaries.
+- After saving RBP, the prologue compares the prospective low address
+  against the guard before subtracting the frame size. The displacement
+  includes aligned locals, argument temporaries, maximum simultaneous
+  pushes, outgoing stack arguments and alignment. The incoming call
+  and saved RBP consume 16 bytes before that comparison. The existing
+  platform guard must leave headroom for these and trap reporting.
+- M1 entry and continuing back edges decrement a counter in the image's
+  writable runtime area. Every 1,024 polls the slow path reloads the
+  allowance and checks a pending word. This is single-context plumbing.
+  No signal handler, scheduler or Eidolon yield service is installed.
+  `@nopoll systems function` retains the stack check. Calls from it to
+  polling functions, unknown indirect targets or raw I/O are rejected.
+
+## Dump fields
+
+The compact development format uses decimal identifiers and byte
+offsets. A token field of -1 means absent. The Python tool parses,
+checks and prints these records. It never executes imported IR.
+
+| Record | Fields in order |
+| --- | --- |
+| record | Type number, size, alignment, packed flag, first field number, then type number, offset, width and alignment per field |
+| func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
+| block | Block number and incoming effect parameter |
+| value | Definition number, opcode, type, two operands, input effect, source byte |
+| endblock | Operation, argument, input effect, fallthrough token, taken token, source byte |
+| end | Ends one function |
+
+An ordered operation defines the next effect number. Each new block
+starts with a fresh parameter. The fallthrough target is the next
+block. Branch arguments name the other target. A return consumes the
+last token and has no successors. Literal and static references are
+relative to the compiler's current module.
+
+## Remaining work against the IR specification
+
+This path covers scalar arithmetic, checked casts, direct calls, byte
+view lengths and checked reads, declaration-order record construction,
+field reads, checked results and propagation, scalar statics, simple
+locals, branches, loops, breaks and literal writes. It still uses
+memory homes for locals across blocks. General SSA block arguments,
+arbitrary control flow, pointer and vector operations, indirect calls,
+general array and view operations, void functions and other unsupported
+forms need further lowering. The dump is not yet the standalone
+version 1 module syntax with complete module data, source spans,
+reverse-postorder numbering and check logs. No check removal is
+implemented. The source compiler has no extern declaration mechanism
+for a foreign-reserve check. Full corpus and ABI parity remain open.

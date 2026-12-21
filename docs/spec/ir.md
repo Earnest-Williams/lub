@@ -1,8 +1,8 @@
 # Lub IR
 
-**Status: P2/P3 specification, decided 20 December 2026. Not
-implemented.** `lub1` lowers the checked tree straight to x86-64 and has no
-IR. This specification fixes the IR that roadmap decision 2 names: the
+**Status: P2/P3 specification, decided 20 December 2026. Partially
+implemented.** See [the native P2 path](../p2-native.md) for coverage,
+inspection commands and the remaining differences. This specification fixes the IR that roadmap decision 2 names: the
 form between the checked tree and every code generator, the input of the
 verifier, the format the IR interpreter (P3) runs, and a textual form for
 tests. It starts with the systems tier. The ordinary tier's guards and

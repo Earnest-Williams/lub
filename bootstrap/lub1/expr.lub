@@ -54,6 +54,7 @@ systems function compile_call(at: i64, is_statement: bool): i32
     local argc: i64 = 2
     local result: i32 = 2
     local kind: i32 = token_kind[at]
+    if m_mode and function_nopoll[active_function] and kind >= 32 and kind <= 34 then invalid() end
     if kind == 32 then callee = -1
     elseif kind == 33 then callee = -2
     elseif kind == 34 then callee = -3 argc = 1 result = 0
@@ -379,14 +380,23 @@ systems function comparison(op: i32, ty: i32)
 end
 
 systems function compile_prec(level: i32, expected: i32): i32
-    if level == 10 then return compile_prefix(expected) end
+    if level == 10 then
+        if ir_record then return ir_primary(expected) end
+        return compile_prefix(expected)
+    end
+    if level == 3 and m_mode and not ir_record then
+        local lowered: i32 = ir_attempt(expected)
+        if lowered >= 0 then return lowered end
+    end
     local next_type: i32 = expected
     if level == 3 and expected == 3 then next_type = 0 end
     local lhs: i32 = compile_prec(level+1, next_type)
+    if lhs < 0 then return -1 end
     while precedence(peek()) == level do
         local op: i32 = peek()
         local at: i64 = i64(token_lo[cursor])
         cursor = cursor+1
+        if ir_record and (level <= 2 or (op == 47 and not float_kind(lhs))) then return -1 end
         if level <= 2 then
             if lhs ~= 3 then invalid() end
             x_test_rax()
@@ -402,15 +412,22 @@ systems function compile_prec(level: i32, expected: i32): i32
             end
             local rhs_hint: i32 = lhs
             if level == 7 then rhs_hint = 0 end
-            x_push_rax()
+            local left: i64 = ir_count-1
+            if not ir_record then x_push_rax() end
             local rhs: i32 = compile_prec(level+1, rhs_hint)
+            if rhs < 0 then return -1 end
             if level == 7 then
                 if not integer_kind(rhs) then invalid() end
             elseif lhs ~= rhs and not (m_mode and level == 3 and t_same_target(lhs, rhs)) then
                 invalid()
             end
-            x_pop_low(1)
-            if level == 3 then
+            if not ir_record then x_pop_low(1) end
+            if ir_record then
+                if float_kind(lhs) then op = op+256 end
+                if level == 3 then lhs = 3 end
+                lhs = ir_add(op, lhs, at, left, ir_count-1)
+                if lhs < 0 then return -1 end
+            elseif level == 3 then
                 comparison(op, lhs)
                 lhs = 3
             else
