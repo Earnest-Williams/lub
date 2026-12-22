@@ -95,7 +95,23 @@ systems function compile_local()
     local ty: i32 = 0
     if eat(58) then ty = avx_local_type() end
     need(61)
-    local actual_ty: i32 = compile_expr(ty)
+    local hint: i32 = ty
+    if hint == 10 then hint = 0 end
+    local actual_ty: i32 = compile_prec(1, hint)
+    if m_mode and peek() == 178 then
+        if not m_is_aggregate(actual_ty) or m_type_errors[actual_ty] == 0 then invalid() end
+        local payload: i32 = m_type_payload[actual_ty]
+        if payload == 0 then invalid() end
+        if ty == 0 then ty = payload end
+        fit_type(payload, ty)
+        local caught: i64 = open_local(at, ty)
+        local backing: i64 = 0
+        if m_is_aggregate(ty) then backing = m_alloc(m_width(ty), m_alignment(ty)) end
+        m_catch(actual_ty, caught, backing)
+        return
+    end
+    if actual_ty == 8 then invalid() end
+    fit_type(actual_ty, ty)
     if ty == 0 then ty = actual_ty end
     local slot: i64 = open_local(at, ty)
     if ty == 10 then

@@ -213,6 +213,7 @@ systems function t_coerces(actual: i32, wanted: i32): bool
 end
 
 systems function t_same_target(a: i32, b: i32): bool
+    if t_is(a, 5) and t_is(b, 5) then return true end
     if t_is(a, 1) and t_is(b, 1) then return t_elem[a] == t_elem[b] end
     if t_is(a, 4) and t_is(b, 4) then return t_nonnull(a) == t_nonnull(b) end
     return false
@@ -682,6 +683,11 @@ systems function t_statement(at: i64)
     local sym: i32 = lookup_global(at)
     if bind < 0 and sym > 0 and peek() == 40 then
         cursor = cursor+1
+        local ret: i32 = function_result[i64(sym)-1]
+        if m_is_aggregate(ret) and m_type_errors[ret] ~= 0 then
+            m_catch(m_compile_call(i64(sym)-1, false, at), -1, 0)
+            return
+        end
         m_compile_call(i64(sym)-1, true, at)
         return
     end

@@ -1,0 +1,38 @@
+--!lub
+systems function main(): i32
+    local x: u64 = 1234
+    local y: u8 = 7
+    local i: i32 = -5
+    local f: f64 = 2.5
+    local g: f32 = 0.5
+    local d = u8(48 + x % 10)
+    if d ~= 52 then return 1 end
+    if 2000 - x ~= 766 then return 2 end
+    if 1240 // x ~= 1 then return 3 end
+    if 20 - y ~= 13 then return 4 end
+    if -1 * i ~= 5 then return 5 end
+    if 0 == x then return 6 end
+    if not (1234 == x) then return 7 end
+    if 1 + x + 2 ~= 1237 then return 8 end
+    if 10 - f ~= 7.5 then return 9 end
+    if 1 - g ~= 0.5 then return 10 end
+    if 3 < i then return 11 end
+    if 100 % y ~= 2 then return 12 end
+    if 7 & x ~= 2 then return 13 end
+    if 6 | y ~= 7 or 5 ~ y ~= 2 then return 14 end
+    if 18446744073709551615 - x ~= 18446744073709550381 then return 15 end
+    if 1 << y ~= 128 then return 16 end
+    local plain = 3 + 4
+    local wider: i64 = plain * 9223372036854775
+    if wider ~= 64563604257983425 then return 17 end
+    local digits: [4]u8 = {..zero}
+    local n: u64 = 9071
+    local k: usize = 4
+    while n > 0 do
+        k = k - 1
+        digits[k] = u8(48 + n % 10)
+        n = n // 10
+    end
+    if digits[0] ~= 57 or digits[1] ~= 48 or digits[2] ~= 55 or digits[3] ~= 49 then return 18 end
+    return 0
+end

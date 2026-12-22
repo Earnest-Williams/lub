@@ -275,12 +275,29 @@ systems function m_register_declarations()
     end
 end
 
+systems function m_error_value(mask_bits: i64): i32
+    return t_derive(5, 0, mask_bits, 0)
+end
+
+systems function m_tag_value(wanted: i32): i32
+    local group: i64 = m_error_group(cursor)
+    local ty: i32 = wanted
+    if not t_is(wanted, 5) then ty = m_error_value(1 << group) end
+    x_imm(m_tag_read(t_len[ty]))
+    return ty
+end
+
 systems function m_tag(mask_bits: i64): i64
     need(40)
+    local tag: i64 = m_tag_read(mask_bits)
+    need(41)
+    return tag
+end
+
+systems function m_tag_read(mask_bits: i64): i64
     local group: i64 = m_error_group(name_token())
     need(46)
     local tag_at: i64 = name_token()
-    need(41)
     if group < 0 or mask_bits & (1 << group) == 0 then invalid() end
     local idx: i64 = i64(m_error_first[group])
     local edge: i64 = idx+i64(m_error_tags[group])
@@ -848,10 +865,61 @@ systems function m_emit_try(expr_ty: i32): i32
     return ty
 end
 
+systems function m_catch(union_ty: i32, slot: i64, disp: i64)
+    if not m_is_aggregate(union_ty) or m_type_errors[union_ty] == 0 then invalid() end
+    need(178)
+    local at: i64 = name_token()
+    check_free(at)
+    local payload: i32 = m_type_payload[union_ty]
+    x_blob("\x8b\x08\x85\xc9")
+    local good: i64 = x_jump(4)
+    local before_locals: i64 = local_count
+    local bind: i64 = open_local(at, m_error_value(m_type_errors[union_ty]))
+    x_blob("\x89\xc8")
+    x_store_slot(bind, 1)
+    if slot >= 0 then
+        if m_is_aggregate(payload) then
+            m_mem_zero(disp, m_width_words(payload)*8)
+            m_addr(disp)
+            x_store_slot(slot, 1)
+        else
+            x_blob("\x31\xc0\x31\xd2")
+            x_store_slot(slot, payload)
+        end
+    end
+    block_depth = block_depth+1
+    if block_depth > 64 then day_limit() end
+    compile_block()
+    block_depth = block_depth-1
+    local_count = before_locals
+    need(13)
+    local done: i64 = x_jmp()
+    x_bind(good)
+    if slot >= 0 then
+        m_plus_offset(i64(m_type_value_off[union_ty]))
+        if m_is_aggregate(payload) then
+            m_mem_copy(disp, m_width(payload))
+            m_addr(disp)
+            x_store_slot(slot, 1)
+        else
+            m_load_value(payload)
+            x_store_slot(slot, payload)
+        end
+    end
+    x_bind(done)
+end
+
 systems function m_compile_return(ty: i32)
     if m_is_aggregate(ty) and m_type_errors[ty] ~= 0 then
         if eat(157) then
-            x_imm(m_tag(m_type_errors[ty]))
+            if token_kind[cursor+1] == 1 and token_kind[cursor+2] == 46 and m_error_group(cursor+1) >= 0 then
+                x_imm(m_tag(m_type_errors[ty]))
+            else
+                need(40)
+                local raised: i32 = compile_prec(1, 0)
+                if not t_is(raised, 5) or t_len[raised] & ~m_type_errors[ty] ~= 0 then invalid() end
+                need(41)
+            end
             m_error_ret(ty)
             return
         end

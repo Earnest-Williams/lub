@@ -166,6 +166,7 @@ systems function compile_primary(wanted: i32): i32
         need(41)
         return ty
     end
+    if m_mode and kind == 1 and token_kind[at+1] == 46 and m_error_group(at) >= 0 then return m_tag_value(wanted) end
     if eat(2) then
         if m_mode and peek() == 165 then return compile_literal(at, false, 0) end
         return compile_literal(at, false, wanted)
@@ -385,6 +386,39 @@ systems function compare_condition(op: i32, ty: i32): i64
     return 0
 end
 
+systems function literal_left(level: i32, wanted: i32): i64
+    if wanted ~= 0 or not m_mode or level < 3 or level == 7 then return 0 end
+    local at: i64 = cursor
+    if token_kind[at] == 45 then at = at+1 end
+    if token_kind[at] ~= 2 or precedence(token_kind[at+1]) ~= level then return 0 end
+    return at+1
+end
+
+systems function compile_literal_left(level: i32, after: i64): i32
+    local negated: bool = peek() == 45
+    cursor = after
+    local op: i32 = peek()
+    local at: i64 = i64(token_lo[cursor])
+    cursor = cursor+1
+    local rhs: i32 = compile_prec(level+1, 0)
+    if rhs < 0 then return -1 end
+    if float_kind(rhs) then
+        if level ~= 3 and (level < 8 or op == 136 or op == 137 or op == 138) then invalid() end
+    elseif not integer_kind(rhs) then
+        invalid()
+    end
+    x_push_rax()
+    compile_literal(after-1, negated, rhs)
+    x_blob("\x48\x89\xc1")
+    x_pop_low(0)
+    if level == 3 then
+        comparison(op, rhs)
+        return 3
+    end
+    x_arith(op, rhs, at)
+    return rhs
+end
+
 systems function compile_prec(level: i32, expected: i32): i32
     if level == 10 then
         if ir_record then return ir_primary(expected) end
@@ -396,7 +430,15 @@ systems function compile_prec(level: i32, expected: i32): i32
     end
     local next_type: i32 = expected
     if level == 3 and expected == 3 then next_type = 0 end
-    local lhs: i32 = compile_prec(level+1, next_type)
+    local literal: i64 = literal_left(level, next_type)
+    if ir_record and literal ~= 0 and token_value[literal-1] < 0 then return -1 end
+    local lhs: i32 = 0
+    if literal ~= 0 and not ir_record then
+        lhs = compile_literal_left(level, literal)
+        literal = 0
+    else
+        lhs = compile_prec(level+1, next_type)
+    end
     if lhs < 0 then return -1 end
     while precedence(peek()) == level do
         local op: i32 = peek()
@@ -412,7 +454,7 @@ systems function compile_prec(level: i32, expected: i32): i32
             x_bind(skip)
         else
             if level == 3 then
-                if not integer_kind(lhs) and not float_kind(lhs) and ((lhs ~= 3 and not (m_mode and t_pointer_like(lhs))) or (op ~= 130 and op ~= 131)) then invalid() end
+                if not integer_kind(lhs) and not float_kind(lhs) and ((lhs ~= 3 and not (m_mode and (t_pointer_like(lhs) or t_is(lhs, 5)))) or (op ~= 130 and op ~= 131)) then invalid() end
             elseif not arithmetic_kind(lhs) and not (float_kind(lhs) and level >= 8 and op ~= 136 and op ~= 137 and op ~= 138) then
                 invalid()
             end
@@ -425,8 +467,10 @@ systems function compile_prec(level: i32, expected: i32): i32
             if level == 7 then
                 if not integer_kind(rhs) then invalid() end
             elseif lhs ~= rhs and not (m_mode and level == 3 and t_same_target(lhs, rhs)) then
+                if literal ~= 0 then return -1 end
                 invalid()
             end
+            literal = 0
             if not ir_record then x_pop_low(1) end
             if ir_record then
                 if float_kind(lhs) then op = op+256 end

@@ -41,6 +41,10 @@ jobs:
         run: |
           python3 tests/l8/check_systems.py "$RUNNER_TEMP/lub1" "$RUNNER_TEMP/elf-admit" \
             --eidolon-compiler "$RUNNER_TEMP/lub1-eidolon"
+      - name: Check static array literals, literal typing on the left and catch
+        run: |
+          python3 tests/forms/check.py "$RUNNER_TEMP/lub1" "$RUNNER_TEMP/elf-admit" \
+            --eidolon-compiler "$RUNNER_TEMP/lub1-eidolon"
       - name: Check generated integer cases against the Python model
         run: |
           for seed in 1 2 3 8; do

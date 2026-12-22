@@ -51,6 +51,13 @@ sanitizer profile traps on it.
 - An integer literal has no type of its own. It takes the type its
   context requires, and it is a compile-time error if the value does not
   fit that type. With no context (for example, `local n = 5`) it is `i64`.
+- The other operand of an arithmetic, bitwise or comparison operator is
+  context, on either side: with `x: u64`, both `x % 10 + 48` and
+  `48 + x % 10` are `u64`, and `u8(48 + x % 10)` converts a `u64`. A shift
+  count is not context for the shifted value. Two literals that meet with
+  no other context are both `i64`, so `2 * 3 + x` is refused where
+  `x + 2 * 3` is a `u64`. *(`lub1` rule, 22 December 2026; the general
+  rule for constant expressions comes with the full checker.)*
 - A float literal takes `f32` or `f64` from its context, defaulting to
   `f64`. Converting it to `f32` rounds to nearest, ties to even.
 - `true` and `false` are `bool`.
@@ -285,7 +292,10 @@ systems static count: i64 = 0
 `systems static` declares storage at chunk level that lives for the whole
 run and that every systems function in the chunk may read and assign. Its
 initializer must be a compile-time constant: a literal, `true`, `false`,
-an array or struct literal of constants, or `{..zero}`. The bytes of a
+an array or struct literal of constants, or `{..zero}`. An array
+literal lists exactly `N` constants, each checked against the element
+type: `systems static digits: [4]u8 = {48, 49, 50, 51}`. (`lub1` takes
+array literals of integer and `bool` constants; struct statics come later.) The bytes of a
 static are fixed by its type and initializer, so an image containing it is
 reproducible. Systems functions still cannot capture locals; statics are
 not upvalues. Thread-local storage and statics shared with the ordinary
@@ -672,7 +682,8 @@ that already holds `16777217` exactly, with the same result.
 - `[N]T` and `[]T`/`[]const T` of every scalar, pointer, function, record
   and array type, with checked indexing, `sub`, `view`, `#`, array
   literals and `{..zero}`, as locals, fields, parameters and results;
-  integer statics of every width and static arrays of them;
+  integer and `bool` statics of every width and static arrays of them,
+  initialised with an array literal of constants or `{..zero}`;
 - `fn(...)` and `?fn(...)` values: function names as values, values in
   locals, fields, arrays and views, and indirect calls through them;
 - `zero(T)` for every type that has a zero value.
@@ -686,7 +697,15 @@ views, parameters and results, with the System V SSE classification.
 `//` and `%` use no instruction beyond SSE2 and x87, and x87 `fprem`
 gives the exact `fmod` that `%` needs.
 
-Not yet: `fma`, float statics and float hexadecimal literals, `unsafe`,
+Since 22 December 2026 a literal on the left of a binary operator takes
+the type of the right operand (see [Literals](#literals)), and error
+unions can be caught with `catch` (see
+[systems-errors.md](systems-errors.md#catching-errors)).
+`tests/forms/check.py` runs a program for each, rebuilds it
+byte-identically, checks the trap site of a literal on the left, and
+checks 30 refusals.
+
+Not yet: `fma`, float statics, struct statics and float hexadecimal literals, `unsafe`,
 `view_from`, `@align` above 16, struct equality, and the IR. `tests/l8/check_systems.py`
 checks the reference tables, a hash table of records keyed by `u64` built
 through pointers and called through a table of function values, the

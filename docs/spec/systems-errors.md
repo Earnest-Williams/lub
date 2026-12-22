@@ -1,6 +1,8 @@
 # Systems-tier errors
 
-**Status: draft for M1, 5 December 2026. Nothing is implemented.** This
+**Status: draft for M1, 5 December 2026.** `lub1` implements error
+unions, `try`, `return error(...)` and `catch` (22 December 2026);
+`defer` and `errdefer` are not yet implemented. This
 specification covers the error model for the systems tier that milestone M1
 needs: error unions, `try`, `errdefer`, and the interaction with ordinary-tier
 errors. The semantics are meant to be exact. The **syntax is provisional** and
@@ -87,6 +89,46 @@ end
 - `try` may only appear in a systems function whose return type includes the
   error sets of the expression being tried.
 
+## Catching errors
+
+```lua
+systems function port(s: []const u8): !ParseError ( u16 )
+  local n = parse(s) catch e
+    if e == ParseError.Empty then
+      n = 80
+    else
+      return error(e)
+    end
+  end
+  return n
+end
+
+close(f) catch e
+  log_failure()
+end
+```
+
+- `local name = expr catch e ... end` evaluates `expr`, which must have an
+  error-union type with a payload. On success `name` holds the payload and
+  the block does not run. On an error, `name` is first set to the payload
+  type's zero value, then the block runs with `e` bound to the error. The
+  block may assign `name`, return, re-raise, or `break` out of an enclosing
+  loop; when it falls through, execution continues after `end` with
+  whatever `name` then holds.
+- `name` may carry a type annotation, which must be the payload type.
+- `call(args) catch e ... end` is the statement form, for a direct call
+  whose result is an error union (with or without a payload). The payload,
+  if any, is discarded.
+- `e` is a local of the block only. Its type is the error value of the
+  union's sets. Error values support only `==` and `~=`, against another
+  error value or a tag written `Set.Tag`; the tag must belong to one of the
+  sets. They have no order, no arithmetic and no conversions.
+- `return error(e)` re-raises a caught error. The function's result sets
+  must include every set of `e`'s type, even if the block has already
+  ruled some tags out.
+- `local f = e` copies an error value. Error-value types cannot be written
+  in source, so they cannot be parameter, field or result types.
+
 ## `defer` and `errdefer`
 
 ```lua
@@ -151,8 +193,9 @@ function (to be specified with the minimal systems library).
 ## Not in M1
 
 - Payload-carrying errors.
-- `catch` or pattern-matching on error sets (use explicit checks or separate
-  functions).
+- Pattern-matching on error sets (`catch` compares tags one at a time).
+- Writing an error-value type, so error values cannot be passed to or
+  returned from functions.
 - Inferring error sets (every error union is written out).
 - Error sets as first-class values.
 
@@ -164,4 +207,7 @@ function (to be specified with the minimal systems library).
 4. **Ordinary errors run systems `defer`s** when crossing the boundary, using
    unwind information.
 5. **Errors are tags only** in M1; payloads later.
-6. **Syntax** (`error Name ... end`, `!E (T)`, `try`, `errdefer`, `error(Tag)`) is provisional.
+6. **Syntax** (`error Name ... end`, `!E (T)`, `try`, `errdefer`, `error(Tag)`, `catch e ... end`) is provisional.
+7. **`catch` binds a block, not an expression.** The block runs only on an
+   error, after the bound local is zeroed; Earnest chose this Lua-shaped form
+   on 22 December 2026. *(decided)*
