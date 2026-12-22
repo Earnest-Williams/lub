@@ -1,0 +1,672 @@
+--!lub
+-- Systems-tier array kernels: the scalar half of docs/spec/arrays.md that
+-- needs no staging. One-dimensional views of i64 (and f64 for grade), the
+-- systems index origin (0), caller-owned output, and no allocation.
+--
+-- lub1 compiles one chunk, so a program uses these by appending its own
+-- code to this file. Once staging exists (P3), these become the reference
+-- the generated and fused kernels must match.
+--
+-- Contracts, shared by every kernel:
+-- - An output too short for a result whose size the inputs fix (iota,
+--   reverse, rotate, take, drop, cat, scan, grade, index_of, member,
+--   unique_mask, interval_index, key) traps, through the checked view
+--   `sub`. A longer output is written only up to the result's length.
+-- - A bounded result (where, compress, replicate, unique, union,
+--   intersect, without) returns the number of cells it needs. When the
+--   output holds fewer, nothing is written.
+-- - Inputs that must have equal lengths trap when they differ.
+-- - Failures that depend on the data are errors: Missing (a sum or a
+--   minimum of nothing), Overflow (a total that does not fit i64) and
+--   Domain (unsorted interval bounds, negative or out-of-range counts and
+--   group numbers).
+-- - Bitmaps hold bit i in byte i // 8, least significant bit first, and
+--   must have at least (length + 7) // 8 bytes. Writers change only the
+--   bits below the logical length.
+
+error ArrayError
+    Missing
+    Overflow
+    Domain
+end
+
+-- The exact total of i64 values: 128 bits as a signed high word and an
+-- unsigned low word. A 64-bit element count cannot overflow it.
+struct ArrayTotal
+    hi: i64
+    lo: u64
+end
+
+systems function array_bit(bits: []const u8, i: usize): bool
+    return ((bits[i // 8] >> u8(i % 8)) & 1) == 1
+end
+
+systems function array_set_bit(bits: []u8, i: usize, on: bool)
+    local mask: u8 = u8(1) << u8(i % 8)
+    if on then
+        bits[i // 8] = bits[i // 8] | mask
+    else
+        bits[i // 8] = bits[i // 8] & ~mask
+    end
+end
+
+systems function array_bytes(length: usize): usize
+    return length // 8 + (length % 8 + 7) // 8
+end
+
+systems function array_smaller(a: usize, b: usize): usize
+    if a < b then return a end
+    return b
+end
+
+systems function array_equal_length(a: []const i64, b: []const i64)
+    local check_a = a:sub(0, #b)
+    local check_b = b:sub(0, #a)
+end
+
+systems function array_contains(v: []const i64, x: i64): bool
+    local i: usize = 0
+    while i < #v do
+        if v[i] == x then return true end
+        i = i + 1
+    end
+    return false
+end
+
+-- Shape and structure -----------------------------------------------------
+
+-- iota: the indexes 0 .. n-1.
+systems function array_iota(n: usize, out: []usize)
+    local dst = out:sub(0, n)
+    local i: usize = 0
+    while i < n do
+        dst[i] = i
+        i = i + 1
+    end
+end
+
+systems function array_reverse(src: []const i64, out: []i64)
+    local dst = out:sub(0, #src)
+    local i: usize = 0
+    while i < #src do
+        dst[i] = src[#src-1-i]
+        i = i + 1
+    end
+end
+
+-- rotate (APL n⌽v): element i of the result is element (i + n) mod #src.
+systems function array_rotate(n: i64, src: []const i64, out: []i64)
+    local dst = out:sub(0, #src)
+    if #src == 0 then return end
+    local shift = usize(n % i64(#src))
+    local i: usize = 0
+    while i < #src do
+        dst[i] = src[(i+shift) % #src]
+        i = i + 1
+    end
+end
+
+-- take (APL n↑v): the first n cells, or the last -n when n is negative.
+-- Taking more than #src pads with 0, as APL does. Returns the length.
+systems function array_take(n: i64, src: []const i64, out: []i64): usize
+    if n >= 0 then
+        local k = usize(n)
+        local dst = out:sub(0, k)
+        local i: usize = 0
+        while i < k do
+            if i < #src then dst[i] = src[i] else dst[i] = 0 end
+            i = i + 1
+        end
+        return k
+    end
+    local k = usize(-(n+1)) + 1
+    local dst = out:sub(0, k)
+    local i: usize = 0
+    while i < k do
+        if i+#src >= k then dst[i] = src[i+#src-k] else dst[i] = 0 end
+        i = i + 1
+    end
+    return k
+end
+
+-- drop (APL n↓v): all but the first n cells, or the last -n. Returns the
+-- length.
+systems function array_drop(n: i64, src: []const i64, out: []i64): usize
+    local d: usize = 0
+    if n >= 0 then d = usize(n) else d = usize(-(n+1)) + 1 end
+    if d >= #src then return 0 end
+    local keep = #src - d
+    local dst = out:sub(0, keep)
+    local first: usize = 0
+    if n >= 0 then first = d end
+    local i: usize = 0
+    while i < keep do
+        dst[i] = src[first+i]
+        i = i + 1
+    end
+    return keep
+end
+
+systems function array_cat(a: []const i64, b: []const i64, out: []i64): usize
+    local dst = out:sub(0, #a+#b)
+    local i: usize = 0
+    while i < #a do
+        dst[i] = a[i]
+        i = i + 1
+    end
+    i = 0
+    while i < #b do
+        dst[#a+i] = b[i]
+        i = i + 1
+    end
+    return #a + #b
+end
+
+-- Reductions and scans ----------------------------------------------------
+
+-- reduce (APL f/v): folds from the right, so three cells give
+-- f(a, f(b, c)). An empty input gives `identity`.
+systems function array_reduce(f: fn(i64, i64): i64, identity: i64, src: []const i64): i64
+    if #src == 0 then return identity end
+    local i = #src - 1
+    local r = src[i]
+    while i > 0 do
+        i = i - 1
+        r = f(src[i], r)
+    end
+    return r
+end
+
+-- scan (APL f\v): cell k is the right reduction of cells 0 .. k. For
+-- subtraction over [10, 7, 2] that is [10, 3, 5]. The callback must be
+-- pure: how often it runs is not part of the contract.
+systems function array_scan(f: fn(i64, i64): i64, src: []const i64, out: []i64)
+    local dst = out:sub(0, #src)
+    local k: usize = 0
+    while k < #src do
+        dst[k] = array_reduce(f, 0, src:sub(0, k+1))
+        k = k + 1
+    end
+end
+
+systems function array_total_add(t: *ArrayTotal, v: i64)
+    local before = t.lo
+    t.lo = t.lo +% (v as u64)
+    local carry: i64 = 0
+    if t.lo < before then carry = 1 end
+    local sign: i64 = 0
+    if v < 0 then sign = -1 end
+    t.hi = t.hi +% sign +% carry
+end
+
+-- The total as an i64, checked once.
+systems function array_total_value(t: ArrayTotal): !ArrayError (i64)
+    if t.hi == 0 and t.lo < 9223372036854775808 then return t.lo as i64 end
+    if t.hi == -1 and t.lo >= 9223372036854775808 then return t.lo as i64 end
+    return error(ArrayError.Overflow)
+end
+
+-- sum: the exact total, checked once against i64, so [MAX, 1, -1] sums to
+-- MAX while [MAX, 1] overflows. Nothing to sum is Missing.
+systems function array_sum(src: []const i64): !ArrayError (i64)
+    if #src == 0 then return error(ArrayError.Missing) end
+    local t = ArrayTotal{hi = 0, lo = 0}
+    local i: usize = 0
+    while i < #src do
+        array_total_add(&t, src[i])
+        i = i + 1
+    end
+    local total = try array_total_value(t)
+    return total
+end
+
+-- sum of the cells whose validity bit is set; none present is Missing.
+systems function array_sum_valid(src: []const i64, valid: []const u8): !ArrayError (i64)
+    local bits = valid:sub(0, array_bytes(#src))
+    local t = ArrayTotal{hi = 0, lo = 0}
+    local present: usize = 0
+    local i: usize = 0
+    while i < #src do
+        if array_bit(bits, i) then
+            array_total_add(&t, src[i])
+            present = present + 1
+        end
+        i = i + 1
+    end
+    if present == 0 then return error(ArrayError.Missing) end
+    local total = try array_total_value(t)
+    return total
+end
+
+systems function array_min(src: []const i64): !ArrayError (i64)
+    if #src == 0 then return error(ArrayError.Missing) end
+    local r = src[0]
+    local i: usize = 1
+    while i < #src do
+        if src[i] < r then r = src[i] end
+        i = i + 1
+    end
+    return r
+end
+
+systems function array_max(src: []const i64): !ArrayError (i64)
+    if #src == 0 then return error(ArrayError.Missing) end
+    local r = src[0]
+    local i: usize = 1
+    while i < #src do
+        if src[i] > r then r = src[i] end
+        i = i + 1
+    end
+    return r
+end
+
+-- Selection ---------------------------------------------------------------
+
+-- where (APL ⍸): the positions of the set bits among the first `length`.
+-- The first Eidolon-facing kernel; the same contract as
+-- systems/x86_64/bitmap_where.S.
+systems function array_where(bits: []const u8, length: usize, out: []usize): usize
+    local packed = bits:sub(0, array_bytes(length))
+    local count: usize = 0
+    local i: usize = 0
+    while i < length do
+        if array_bit(packed, i) then count = count + 1 end
+        i = i + 1
+    end
+    if count > #out then return count end
+    local n: usize = 0
+    i = 0
+    while i < length do
+        if array_bit(packed, i) then
+            out[n] = i
+            n = n + 1
+        end
+        i = i + 1
+    end
+    return count
+end
+
+-- compress (SQL WHERE): the cells whose mask bit is set, in order.
+systems function array_compress(mask: []const u8, src: []const i64, out: []i64): usize
+    local packed = mask:sub(0, array_bytes(#src))
+    local count: usize = 0
+    local i: usize = 0
+    while i < #src do
+        if array_bit(packed, i) then count = count + 1 end
+        i = i + 1
+    end
+    if count > #out then return count end
+    local n: usize = 0
+    i = 0
+    while i < #src do
+        if array_bit(packed, i) then
+            out[n] = src[i]
+            n = n + 1
+        end
+        i = i + 1
+    end
+    return count
+end
+
+-- replicate: cell i repeated counts[i] times. A negative count is Domain.
+systems function array_replicate(counts: []const i64, src: []const i64, out: []i64): !ArrayError (usize)
+    array_equal_length(counts, src)
+    local total: usize = 0
+    local i: usize = 0
+    while i < #src do
+        if counts[i] < 0 then return error(ArrayError.Domain) end
+        total = total + usize(counts[i])
+        i = i + 1
+    end
+    if total > #out then return total end
+    local n: usize = 0
+    i = 0
+    while i < #src do
+        local j: i64 = 0
+        while j < counts[i] do
+            out[n] = src[i]
+            n = n + 1
+            j = j + 1
+        end
+        i = i + 1
+    end
+    return total
+end
+
+-- Order -------------------------------------------------------------------
+
+-- One pass of a bottom-up merge: runs [lo, mid) and [mid, hi) of `from`
+-- into `to`. The left cell goes first unless the right one sorts strictly
+-- before it, so equal cells keep their order (grade is stable).
+systems function array_merge_i64(src: []const i64, from: []const usize, to: []usize, lo: usize, mid: usize, hi: usize, down: bool)
+    local i = lo
+    local j = mid
+    local k = lo
+    while k < hi do
+        local right = false
+        if i >= mid then
+            right = true
+        elseif j < hi then
+            if down then right = src[from[j]] > src[from[i]] else right = src[from[j]] < src[from[i]] end
+        end
+        if right then
+            to[k] = from[j]
+            j = j + 1
+        else
+            to[k] = from[i]
+            i = i + 1
+        end
+        k = k + 1
+    end
+end
+
+-- The order of floats is total: -0 equals +0, every NaN equals every other
+-- NaN, and NaN sorts after every number.
+systems function array_f64_before(x: f64, y: f64): bool
+    if x ~= x then return false end
+    if y ~= y then return true end
+    return x < y
+end
+
+systems function array_merge_f64(src: []const f64, from: []const usize, to: []usize, lo: usize, mid: usize, hi: usize, down: bool)
+    local i = lo
+    local j = mid
+    local k = lo
+    while k < hi do
+        local right = false
+        if i >= mid then
+            right = true
+        elseif j < hi then
+            if down then
+                right = array_f64_before(src[from[i]], src[from[j]])
+            else
+                right = array_f64_before(src[from[j]], src[from[i]])
+            end
+        end
+        if right then
+            to[k] = from[j]
+            j = j + 1
+        else
+            to[k] = from[i]
+            i = i + 1
+        end
+        k = k + 1
+    end
+end
+
+systems function array_copy_index(from: []const usize, to: []usize)
+    local i: usize = 0
+    while i < #from do
+        to[i] = from[i]
+        i = i + 1
+    end
+end
+
+systems function array_grade_by(src: []const i64, out: []usize, scratch: []usize, down: bool)
+    local n = #src
+    local a = out:sub(0, n)
+    local b = scratch:sub(0, n)
+    array_iota(n, a)
+    local in_a = true
+    local width: usize = 1
+    while width < n do
+        local lo: usize = 0
+        while lo < n do
+            local mid = array_smaller(lo+width, n)
+            local hi = array_smaller(lo+2*width, n)
+            if in_a then array_merge_i64(src, a, b, lo, mid, hi, down) else array_merge_i64(src, b, a, lo, mid, hi, down) end
+            lo = hi
+        end
+        in_a = not in_a
+        width = width * 2
+    end
+    if not in_a then array_copy_index(b, a) end
+end
+
+systems function array_grade_f64_by(src: []const f64, out: []usize, scratch: []usize, down: bool)
+    local n = #src
+    local a = out:sub(0, n)
+    local b = scratch:sub(0, n)
+    array_iota(n, a)
+    local in_a = true
+    local width: usize = 1
+    while width < n do
+        local lo: usize = 0
+        while lo < n do
+            local mid = array_smaller(lo+width, n)
+            local hi = array_smaller(lo+2*width, n)
+            if in_a then array_merge_f64(src, a, b, lo, mid, hi, down) else array_merge_f64(src, b, a, lo, mid, hi, down) end
+            lo = hi
+        end
+        in_a = not in_a
+        width = width * 2
+    end
+    if not in_a then array_copy_index(b, a) end
+end
+
+-- grade (APL ⍋, ⍒): the stable permutation that sorts src. `scratch` is
+-- working space of the same length.
+systems function array_grade(src: []const i64, out: []usize, scratch: []usize)
+    array_grade_by(src, out, scratch, false)
+end
+
+systems function array_grade_down(src: []const i64, out: []usize, scratch: []usize)
+    array_grade_by(src, out, scratch, true)
+end
+
+systems function array_grade_f64(src: []const f64, out: []usize, scratch: []usize)
+    array_grade_f64_by(src, out, scratch, false)
+end
+
+systems function array_grade_down_f64(src: []const f64, out: []usize, scratch: []usize)
+    array_grade_f64_by(src, out, scratch, true)
+end
+
+-- interval_index (APL X⍸Y): for each value, the last position j with
+-- bounds[j] <= value, or -1 below the first bound. Bounds that are not
+-- in ascending order are Domain.
+systems function array_interval_index(bounds: []const i64, src: []const i64, out: []i64): !ArrayError
+    local dst = out:sub(0, #src)
+    local i: usize = 1
+    while i < #bounds do
+        if bounds[i] < bounds[i-1] then return error(ArrayError.Domain) end
+        i = i + 1
+    end
+    i = 0
+    while i < #src do
+        local below: usize = 0
+        while below < #bounds and bounds[below] <= src[i] do below = below + 1 end
+        dst[i] = i64(below) - 1
+        i = i + 1
+    end
+    return
+end
+
+-- Search and sets ---------------------------------------------------------
+
+-- index_of (APL a⍳b): for each cell of b, its first position in a, or #a.
+systems function array_index_of(a: []const i64, b: []const i64, out: []usize)
+    local dst = out:sub(0, #b)
+    local j: usize = 0
+    while j < #b do
+        local i: usize = 0
+        while i < #a and a[i] ~= b[j] do i = i + 1 end
+        dst[j] = i
+        j = j + 1
+    end
+end
+
+-- member (APL a∊b): a bitmap of whether each cell of a occurs in b.
+systems function array_member(a: []const i64, b: []const i64, out: []u8)
+    local bits = out:sub(0, array_bytes(#a))
+    local i: usize = 0
+    while i < #a do
+        array_set_bit(bits, i, array_contains(b, a[i]))
+        i = i + 1
+    end
+end
+
+-- unique_mask (APL ≠v): a bitmap set at the first occurrence of each cell.
+systems function array_unique_mask(src: []const i64, out: []u8)
+    local bits = out:sub(0, array_bytes(#src))
+    local i: usize = 0
+    while i < #src do
+        array_set_bit(bits, i, not array_contains(src:sub(0, i), src[i]))
+        i = i + 1
+    end
+end
+
+-- unique (APL ∪v): the first occurrence of each cell, in order.
+systems function array_unique(src: []const i64, out: []i64): usize
+    local count: usize = 0
+    local i: usize = 0
+    while i < #src do
+        if not array_contains(src:sub(0, i), src[i]) then count = count + 1 end
+        i = i + 1
+    end
+    if count > #out then return count end
+    local n: usize = 0
+    i = 0
+    while i < #src do
+        if not array_contains(src:sub(0, i), src[i]) then
+            out[n] = src[i]
+            n = n + 1
+        end
+        i = i + 1
+    end
+    return count
+end
+
+-- The cells of a kept by `keep` (in b, or not in b), in order.
+systems function array_filter_by(a: []const i64, b: []const i64, keep: bool, out: []i64): usize
+    local count: usize = 0
+    local i: usize = 0
+    while i < #a do
+        if array_contains(b, a[i]) == keep then count = count + 1 end
+        i = i + 1
+    end
+    if count > #out then return count end
+    local n: usize = 0
+    i = 0
+    while i < #a do
+        if array_contains(b, a[i]) == keep then
+            out[n] = a[i]
+            n = n + 1
+        end
+        i = i + 1
+    end
+    return count
+end
+
+-- intersect (APL a∩b): the cells of a that occur in b.
+systems function array_intersect(a: []const i64, b: []const i64, out: []i64): usize
+    return array_filter_by(a, b, true, out)
+end
+
+-- without (APL a~b): the cells of a that do not occur in b.
+systems function array_without(a: []const i64, b: []const i64, out: []i64): usize
+    return array_filter_by(a, b, false, out)
+end
+
+-- union (APL a∪b): a, then the cells of b that do not occur in a.
+systems function array_union(a: []const i64, b: []const i64, out: []i64): usize
+    local extra: usize = 0
+    local j: usize = 0
+    while j < #b do
+        if not array_contains(a, b[j]) then extra = extra + 1 end
+        j = j + 1
+    end
+    local count = #a + extra
+    if count > #out then return count end
+    local i: usize = 0
+    while i < #a do
+        out[i] = a[i]
+        i = i + 1
+    end
+    local n = #a
+    j = 0
+    while j < #b do
+        if not array_contains(a, b[j]) then
+            out[n] = b[j]
+            n = n + 1
+        end
+        j = j + 1
+    end
+    return count
+end
+
+-- Grouping ----------------------------------------------------------------
+
+-- key (APL ⌸, SQL GROUP BY): groups[i] is the group of keys[i], numbered
+-- in the order keys first appear, and firsts[g] is where group g first
+-- appears. Both outputs need room for #keys. Returns the number of groups.
+systems function array_key(keys: []const i64, groups: []usize, firsts: []usize): usize
+    local g = groups:sub(0, #keys)
+    local f = firsts:sub(0, #keys)
+    local count: usize = 0
+    local i: usize = 0
+    while i < #keys do
+        local j: usize = 0
+        while j < count and keys[f[j]] ~= keys[i] do j = j + 1 end
+        if j == count then
+            f[count] = i
+            count = count + 1
+        end
+        g[i] = j
+        i = i + 1
+    end
+    return count
+end
+
+-- The exact sum of the values in each of `count` groups, checked once per
+-- group. A group number of count or more is Domain; an empty group is
+-- Missing.
+systems function array_group_sum(groups: []const usize, values: []const i64, count: usize, sums: []i64): !ArrayError
+    local check_g = groups:sub(0, #values)
+    local check_v = values:sub(0, #groups)
+    local dst = sums:sub(0, count)
+    local i: usize = 0
+    while i < #groups do
+        if groups[i] >= count then return error(ArrayError.Domain) end
+        i = i + 1
+    end
+    local g: usize = 0
+    while g < count do
+        local t = ArrayTotal{hi = 0, lo = 0}
+        local present: usize = 0
+        i = 0
+        while i < #groups do
+            if groups[i] == g then
+                array_total_add(&t, values[i])
+                present = present + 1
+            end
+            i = i + 1
+        end
+        if present == 0 then return error(ArrayError.Missing) end
+        dst[g] = try array_total_value(t)
+        g = g + 1
+    end
+    return
+end
+
+-- The number of cells in each of `count` groups; a group number of count
+-- or more is Domain.
+systems function array_group_count(groups: []const usize, count: usize, out: []usize): !ArrayError
+    local dst = out:sub(0, count)
+    local i: usize = 0
+    while i < #groups do
+        if groups[i] >= count then return error(ArrayError.Domain) end
+        i = i + 1
+    end
+    local g: usize = 0
+    while g < count do
+        dst[g] = 0
+        g = g + 1
+    end
+    i = 0
+    while i < #groups do
+        dst[groups[i]] = dst[groups[i]] + 1
+        i = i + 1
+    end
+    return
+end
