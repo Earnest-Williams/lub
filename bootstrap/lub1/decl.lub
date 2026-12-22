@@ -55,6 +55,18 @@ systems function open_local(at: i64, ty: i32): i64
     return new_slot
 end
 
+systems function static_constant(ty: i32): i64
+    if ty == 3 then
+        if eat(23) then return 1 end
+        need(24)
+        return 0
+    end
+    local negated: bool = eat(45)
+    local pos: i64 = cursor
+    need(2)
+    return lift_integer(pos, negated, ty)
+end
+
 systems function declaration_static(): i64
     local idx: i64 = static_count
     local at: i64 = name_token()
@@ -74,18 +86,26 @@ systems function declaration_static(): i64
     if (ty == 5 or ty >= 6) and not (m_mode and t_scalar_integer(ty)) then invalid() end
     need(61)
     local initial: i64 = 0
+    static_first[idx] = 0
     if count ~= 0 then
         need(123)
-        need(140)
-        need(31)
+        if eat(140) then
+            need(31)
+        else
+            if not m_mode then invalid() end
+            if static_value_count+count > 262144 then day_limit() end
+            static_first[idx] = static_value_count+1
+            local k: i64 = 0
+            while k < count do
+                if k > 0 then need(44) end
+                static_values[static_value_count] = static_constant(ty)
+                static_value_count = static_value_count+1
+                k = k+1
+            end
+        end
         need(125)
-    elseif ty == 3 then
-        if eat(23) then initial = 1 else need(24) end
     else
-        local negated: bool = eat(45)
-        local pos: i64 = cursor
-        need(2)
-        initial = lift_integer(pos, negated, ty)
+        initial = static_constant(ty)
     end
     static_tok[idx] = i32(at)
     static_type[idx] = ty
@@ -178,6 +198,21 @@ systems function compile_initializers()
             x_blob("\x48\x89\xc1")
             x_imm(initial)
             x_store_mem(static_type[idx])
+        end
+        if static_first[idx] ~= 0 then
+            local first: i64 = static_first[idx]-1
+            local width: i64 = scalar_width(static_type[idx])
+            local k: i64 = 0
+            while k < i64(static_len[idx]) do
+                local value: i64 = static_values[first+k]
+                if value ~= 0 then
+                    x_data_rax(i64(static_data[idx])+k*width)
+                    x_blob("\x48\x89\xc1")
+                    x_imm(value)
+                    x_store_mem(static_type[idx])
+                end
+                k = k+1
+            end
         end
         idx = idx+1
     end

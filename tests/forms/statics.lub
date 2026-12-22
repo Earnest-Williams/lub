@@ -1,0 +1,45 @@
+--!lub
+systems static small: [5]i32 = {3, -1, 0, 2147483647, -2147483648}
+systems static flags: [3]bool = {true, false, true}
+systems static bytes: [4]u8 = {255, 0, 1, 128}
+systems static wide: [2]u64 = {18446744073709551615, 7}
+systems static signed: [3]i8 = {-128, 127, -1}
+systems static halves: [3]i16 = {-32768, 32767, 5}
+systems static shorts: [2]u16 = {65535, 1}
+systems static words: [2]u32 = {4294967295, 2}
+systems static sizes: [2]usize = {18446744073709551615, 3}
+systems static offsets: [2]isize = {-9223372036854775808, 9223372036854775807}
+systems static longs: [4]i64 = {-9223372036854775808, 0, 1, 9223372036854775807}
+systems static blank: [3]i64 = {..zero}
+systems static one: [1]i32 = {-7}
+systems static after: i64 = 11
+
+systems function main(): i32
+    local sum: i64 = i64(small[0]) + i64(small[1]) + i64(small[3]) + i64(small[4])
+    if sum ~= 1 or small[2] ~= 0 then return 1 end
+    if not flags[0] or flags[1] or not flags[2] then return 2 end
+    if bytes[0] ~= 255 or bytes[1] ~= 0 or bytes[2] ~= 1 or bytes[3] ~= 128 then return 3 end
+    if wide[0] ~= 18446744073709551615 or wide[1] ~= 7 then return 4 end
+    if signed[0] ~= -128 or signed[1] ~= 127 or signed[2] ~= -1 then return 5 end
+    if halves[0] ~= -32768 or halves[1] ~= 32767 or halves[2] ~= 5 then return 6 end
+    if shorts[0] ~= 65535 or shorts[1] ~= 1 then return 7 end
+    if words[0] ~= 4294967295 or words[1] ~= 2 then return 8 end
+    if sizes[0] ~= 18446744073709551615 or sizes[1] ~= 3 then return 9 end
+    if offsets[0] ~= -9223372036854775808 or offsets[1] ~= 9223372036854775807 then return 10 end
+    if longs[0] ~= -9223372036854775808 or longs[3] ~= 9223372036854775807 then return 11 end
+    if longs[1] ~= 0 or longs[2] ~= 1 then return 12 end
+    if blank[0] ~= 0 or blank[2] ~= 0 then return 13 end
+    if one[0] ~= -7 or after ~= 11 then return 14 end
+    small[2] = 9
+    bytes[1] = bytes[0] - 1
+    if small[2] ~= 9 or bytes[1] ~= 254 or #small ~= 5 then return 15 end
+    local total: i64 = 0
+    local view = small:sub(0, 3)
+    local i: usize = 0
+    while i < #view do
+        total = total + i64(view[i])
+        i = i + 1
+    end
+    if total ~= 11 then return 16 end
+    return 0
+end

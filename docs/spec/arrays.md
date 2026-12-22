@@ -468,7 +468,9 @@ value and trap for trap.
   every kernel on generated inputs, about 860 cases per seed. Each driver
   prints results with the whole output buffer, guard cells included, and
   the output is compared with an independent Python model and the spec's
-  worked cases. It also checks five traps and a reproducible Eidolon
+  worked cases. Inputs are statics with array literals, and each error is
+  caught with `catch` and printed by its tag, so the model checks which
+  error, not only that one happened. It also checks five traps and a reproducible Eidolon
   build of every driver.
 - **Not yet:** other element types, shaped views and rank, element-wise
   operations (they need generics or staging), `expand`, `outer`,

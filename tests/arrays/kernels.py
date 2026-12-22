@@ -30,7 +30,6 @@ PRELUDE = """
 systems static digits: [24]u8 = {..zero}
 systems static failed: i64 = 0
 systems static last: i64 = 0
-systems static counted: usize = 0
 
 systems function put_u64(v: u64)
     local x = v
@@ -41,8 +40,7 @@ systems function put_u64(v: u64)
     end
     while x > 0 do
         n = n - 1
-        local digit: u64 = 48 + x % 10
-        digits[n] = u8(digit)
+        digits[n] = u8(48 + x % 10)
         x = x // 10
     end
     sys_write(1, digits:sub(n, 24))
@@ -83,7 +81,10 @@ systems function put_bytes(v: []const u8)
 end
 
 systems function put_result()
-    if failed == 1 then sys_write(1, " error") else put_i64(last) end
+    if failed == 1 then sys_write(1, " Missing")
+    elseif failed == 2 then sys_write(1, " Overflow")
+    elseif failed == 3 then sys_write(1, " Domain")
+    else put_i64(last) end
 end
 
 systems function sub_fn(a: i64, b: i64): i64 return a - b end
@@ -93,61 +94,81 @@ systems function max_fn(a: i64, b: i64): i64
     return b
 end
 
-systems function try_sum(src: []const i64): !ArrayError (i64)
-    failed = 1
-    last = try array_sum(src)
+systems function try_sum(src: []const i64)
     failed = 0
-    return last
+    local r = array_sum(src) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
+    last = r
 end
 
-systems function try_sum_valid(src: []const i64, valid: []const u8): !ArrayError (i64)
-    failed = 1
-    last = try array_sum_valid(src, valid)
+systems function try_sum_valid(src: []const i64, valid: []const u8)
     failed = 0
-    return last
+    local r = array_sum_valid(src, valid) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
+    last = r
 end
 
-systems function try_min(src: []const i64): !ArrayError (i64)
-    failed = 1
-    last = try array_min(src)
+systems function try_min(src: []const i64)
     failed = 0
-    return last
+    local r = array_min(src) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
+    last = r
 end
 
-systems function try_max(src: []const i64): !ArrayError (i64)
-    failed = 1
-    last = try array_max(src)
+systems function try_max(src: []const i64)
     failed = 0
-    return last
+    local r = array_max(src) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
+    last = r
 end
 
-systems function try_replicate(counts: []const i64, src: []const i64, out: []i64): !ArrayError (usize)
-    failed = 1
-    counted = try array_replicate(counts, src, out)
-    last = i64(counted)
+systems function try_replicate(counts: []const i64, src: []const i64, out: []i64)
     failed = 0
-    return counted
+    local r = array_replicate(counts, src, out) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
+    last = i64(r)
 end
 
-systems function try_interval(bounds: []const i64, src: []const i64, out: []i64): !ArrayError
-    failed = 1
-    try array_interval_index(bounds, src, out)
+systems function try_interval(bounds: []const i64, src: []const i64, out: []i64)
     failed = 0
-    return
+    array_interval_index(bounds, src, out) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
 end
 
-systems function try_group_sum(groups: []const usize, values: []const i64, n: usize, sums: []i64): !ArrayError
-    failed = 1
-    try array_group_sum(groups, values, n, sums)
+systems function try_group_sum(groups: []const usize, values: []const i64, n: usize, sums: []i64)
     failed = 0
-    return
+    array_group_sum(groups, values, n, sums) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
 end
 
-systems function try_group_count(groups: []const usize, n: usize, out: []usize): !ArrayError
-    failed = 1
-    try array_group_count(groups, n, out)
+systems function try_group_count(groups: []const usize, n: usize, out: []usize)
     failed = 0
-    return
+    array_group_count(groups, n, out) catch e
+        if e == ArrayError.Missing then failed = 1 end
+        if e == ArrayError.Overflow then failed = 2 end
+        if e == ArrayError.Domain then failed = 3 end
+    end
 end
 """
 
@@ -156,27 +177,40 @@ end
 class Program:
     """Cases compiled into one driver, one function per case.
 
-    lub1 initialises static arrays only with {..zero}, so a case's arrays
-    are locals of its function, declared afresh for every case that uses
-    them.
+    Each case gets fresh copies of the arrays it uses, because kernels
+    write into them. A non-empty array is a static of the case,
+    initialised with an array literal; a static has at least one element,
+    so an empty array is a local of the case's function.
     """
 
     name: str
-    arrays: dict[str, str] = field(default_factory=dict)
+    arrays: dict[str, tuple[str, list[int]]] = field(default_factory=dict)
+    statics: list[str] = field(default_factory=list)
     bodies: list[str] = field(default_factory=list)
     expected: list[str] = field(default_factory=list)
 
     def static(self, kind: str, values: Sequence[int]) -> str:
         label = f"s{len(self.arrays)}"
-        items = "{..zero}" if not values else "{" + ", ".join(map(str, values)) + "}"
-        self.arrays[label] = f"    local {label}: [{len(values)}]{kind} = {items}"
+        self.arrays[label] = (kind, list(values))
         return label
 
     def case(self, body: str, expected: Sequence[int | str]) -> None:
         label = f"c{len(self.bodies)}"
         tokens = "".join(f" {v}" for v in expected)
         used = sorted(set(re.findall(r"\bs\d+\b", body)), key=lambda s: int(s[1:]))
-        decls = "\n".join(self.arrays[name] for name in used)
+        locals_: list[str] = []
+        for name in used:
+            kind, values = self.arrays[name]
+            if values:
+                items = "{" + ", ".join(map(str, values)) + "}"
+                own = f"{label}_{name}"
+                self.statics.append(
+                    f"systems static {own}: [{len(values)}]{kind} = {items}"
+                )
+                body = re.sub(rf"\b{name}\b", own, body)
+            else:
+                locals_.append(f"    local {name}: [0]{kind} = {{..zero}}")
+        decls = "\n".join(locals_)
         self.bodies.append(
             f'{decls}\n    sys_write(1, "{label}")\n{body}\n    sys_write(1, "\\n")'
         )
@@ -192,6 +226,7 @@ class Program:
             [
                 LIBRARY.read_text(),
                 PRELUDE,
+                *self.statics,
                 *functions,
                 f"systems function main(): i32\n{calls}\n    return 0\nend",
                 "",
@@ -226,7 +261,7 @@ def bounded(result: Sequence[int], capacity: int, size: int) -> list[int | str]:
 
 
 def checked(total: int) -> int | str:
-    return total if I64_MIN <= total <= I64_MAX else "error"
+    return total if I64_MIN <= total <= I64_MAX else "Overflow"
 
 
 def reduce_right(f: Callable[[int, int], int], identity: int, v: Sequence[int]) -> int:
@@ -338,8 +373,8 @@ def reductions(rng: random.Random) -> Program:
     for x in big:
         src = p.static("i64", x)
         p.case(
-            f"    local r = try_sum({src}:view())\n    put_result()",
-            [checked(sum(x)) if x else "error"],
+            f"    try_sum({src}:view())\n    put_result()",
+            [checked(sum(x)) if x else "Missing"],
         )
     for _ in range(CASES):
         n = rng.randint(0, 8)
@@ -368,23 +403,23 @@ def reductions(rng: random.Random) -> Program:
         ]
         wide = p.static("i64", w)
         p.case(
-            f"    local r = try_sum({wide}:view())\n    put_result()",
-            [checked(sum(w)) if w else "error"],
+            f"    try_sum({wide}:view())\n    put_result()",
+            [checked(sum(w)) if w else "Missing"],
         )
         mask = [rng.randint(0, 255) for _ in range((n + 7) // 8)]
         valid = p.static("u8", mask)
         present = [v for v, on in zip(w, bits_of(mask, n)) if on]
         p.case(
-            f"    local r = try_sum_valid({wide}:view(), {valid}:view())\n    put_result()",
-            [checked(sum(present)) if present else "error"],
+            f"    try_sum_valid({wide}:view(), {valid}:view())\n    put_result()",
+            [checked(sum(present)) if present else "Missing"],
         )
         p.case(
-            f"    local r = try_min({src}:view())\n    put_result()",
-            [min(x) if x else "error"],
+            f"    try_min({src}:view())\n    put_result()",
+            [min(x) if x else "Missing"],
         )
         p.case(
-            f"    local r = try_max({src}:view())\n    put_result()",
-            [max(x) if x else "error"],
+            f"    try_max({src}:view())\n    put_result()",
+            [max(x) if x else "Missing"],
         )
     return p
 
@@ -434,11 +469,11 @@ def selection(rng: random.Random) -> Program:
         capacity = rng.randint(max(0, len(repeated) - 2), len(repeated) + 1)
         rep = p.static("i64", [GUARD] * (capacity + 1))
         if any(k < 0 for k in counts):
-            expected: list[int | str] = ["error", *([GUARD] * (capacity + 1))]
+            expected: list[int | str] = ["Domain", *([GUARD] * (capacity + 1))]
         else:
             expected = bounded(repeated, capacity, capacity + 1)
         p.case(
-            f"    local r = try_replicate({c}:view(), {ys}:view(), {rep}:sub(0, {capacity}))\n"
+            f"    try_replicate({c}:view(), {ys}:view(), {rep}:sub(0, {capacity}))\n"
             f"    put_result()\n    put_i64s({rep}:view())",
             expected,
         )
@@ -517,11 +552,11 @@ def order(rng: random.Random) -> Program:
         bs = p.static("i64", bounds)
         res = p.static("i64", [GUARD] * (n + 1))
         if any(bounds[i] < bounds[i - 1] for i in range(1, m)):
-            expected: list[int | str] = ["error", *([GUARD] * (n + 1))]
+            expected: list[int | str] = ["Domain", *([GUARD] * (n + 1))]
         else:
             expected = [0, *(interval(bounds, v) for v in x), GUARD]
         p.case(
-            f"    local r = try_interval({bs}:view(), {src}:view(), {res}:view())\n"
+            f"    try_interval({bs}:view(), {src}:view(), {res}:view())\n"
             f"    last = 0\n    put_result()\n    put_i64s({res}:view())",
             expected,
         )
@@ -582,7 +617,7 @@ def grouping(rng: random.Random) -> Program:
         g = p.static("usize", [GUARD] * (n + 1))
         f = p.static("usize", [GUARD] * (n + 1))
         p.case(
-            f"    counted = array_key({k}:view(), {g}:view(), {f}:view())\n"
+            f"    local counted = array_key({k}:view(), {g}:view(), {f}:view())\n"
             f"    put_i64(i64(counted))\n    put_usizes({g}:view())\n    put_usizes({f}:view())",
             [len(firsts), *groups, GUARD, *firsts, *([GUARD] * (n + 1 - len(firsts)))],
         )
@@ -593,25 +628,25 @@ def grouping(rng: random.Random) -> Program:
         s = p.static("i64", [GUARD] * (count + 1))
         gs = p.static("usize", groups)
         bad = [checked(t) for t in sums]
-        if "error" in bad:
+        if "Overflow" in bad:
             # Sums are written group by group, so those before the failing
             # one are already written.
-            stop = bad.index("error")
+            stop = bad.index("Overflow")
             expected: list[int | str] = [
-                "error",
+                "Overflow",
                 *sums[:stop],
                 *([GUARD] * (count + 1 - stop)),
             ]
         else:
             expected = [0, *sums, GUARD]
         p.case(
-            f"    local r = try_group_sum({gs}:view(), {v}:view(), {count}, {s}:view())\n"
+            f"    try_group_sum({gs}:view(), {v}:view(), {count}, {s}:view())\n"
             f"    last = 0\n    put_result()\n    put_i64s({s}:view())",
             expected,
         )
         c = p.static("usize", [GUARD] * (count + 1))
         p.case(
-            f"    local r = try_group_count({gs}:view(), {count}, {c}:view())\n"
+            f"    try_group_count({gs}:view(), {count}, {c}:view())\n"
             f"    last = 0\n    put_result()\n    put_usizes({c}:view())",
             [0, *(groups.count(j) for j in range(count)), GUARD],
         )
@@ -619,9 +654,9 @@ def grouping(rng: random.Random) -> Program:
             # A group number past the count is Domain, before anything is written.
             c2 = p.static("usize", [GUARD] * (count + 1))
             p.case(
-                f"    local r = try_group_count({gs}:view(), {count - 1}, {c2}:view())\n"
+                f"    try_group_count({gs}:view(), {count - 1}, {c2}:view())\n"
                 f"    last = 0\n    put_result()\n    put_usizes({c2}:view())",
-                ["error", *([GUARD] * (count + 1))],
+                ["Domain", *([GUARD] * (count + 1))],
             )
     return p
 
@@ -677,7 +712,7 @@ TRAPS = [
         "counts and cells of different lengths",
         "local c: [2]i64 = {1, 1}\n"
         "    local s: [3]i64 = {1, 2, 3}\n    local o: [8]i64 = {..zero}\n"
-        "    local r = try_replicate(c:view(), s:view(), o:view())",
+        "    try_replicate(c:view(), s:view(), o:view())",
     ),
     (
         "a grade without enough scratch",

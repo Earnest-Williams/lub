@@ -1,0 +1,80 @@
+--!lub
+error ParseError Empty BadDigit end
+error IoError Closed end
+
+struct Pair
+    a: i64
+    b: i64
+end
+
+systems function parse(s: []const u8): !ParseError!IoError(i64)
+    if #s == 0 then return error(ParseError.Empty) end
+    if s[0] == 99 then return error(IoError.Closed) end
+    local n: i64 = 0
+    local i: usize = 0
+    while i < #s do
+        local c = s[i]
+        if c < 48 or c > 57 then return error(ParseError.BadDigit) end
+        n = n * 10 + i64(c - 48)
+        i = i + 1
+    end
+    return n
+end
+
+systems function pair(k: i64): !ParseError(Pair)
+    if k < 0 then return error(ParseError.Empty) end
+    return Pair{a = k, b = k + 1}
+end
+
+systems function check(k: i64): !IoError
+    if k == 3 then return error(IoError.Closed) end
+    return
+end
+
+systems function relay(s: []const u8): !ParseError!IoError(i64)
+    local n = parse(s) catch e
+        if e == ParseError.Empty then
+            n = 0
+        else
+            return error(e)
+        end
+    end
+    return n + 1
+end
+
+systems function code(s: []const u8): i64
+    local r = relay(s) catch e
+        if e == ParseError.BadDigit then return -2 end
+        if IoError.Closed == e then return -3 end
+        return -9
+    end
+    return r
+end
+
+systems function main(): i32
+    if code("41") ~= 42 then return 1 end
+    if code("") ~= 1 then return 2 end
+    if code("4x") ~= -2 then return 3 end
+    if code("c") ~= -3 then return 4 end
+    local p: Pair = pair(5) catch e
+        p.a = 100
+    end
+    if p.a ~= 5 or p.b ~= 6 then return 5 end
+    local q = pair(-1) catch e
+        if e ~= ParseError.Empty then return 6 end
+    end
+    if q.a ~= 0 or q.b ~= 0 then return 7 end
+    local hits: i64 = 0
+    check(3) catch e
+        if e == IoError.Closed then hits = hits + 1 end
+    end
+    check(4) catch e
+        hits = hits + 10
+    end
+    if hits ~= 1 then return 8 end
+    local z = parse("12") catch e
+        z = 7
+    end
+    if z ~= 12 then return 9 end
+    return 0
+end

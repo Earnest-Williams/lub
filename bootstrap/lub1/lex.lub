@@ -57,6 +57,7 @@ systems function word_kind(at: i64, edge: i64): i32
         if same_text(at, edge, "f32") then return 175 end
         if same_text(at, edge, "f64") then return 176 end
         if same_text(at, edge, "bitcast") then return 177 end
+        if same_text(at, edge, "catch") then return 178 end
     end
     if same_text(at, edge, "systems") then return 10 end
     if same_text(at, edge, "function") then return 11 end
