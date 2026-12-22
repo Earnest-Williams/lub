@@ -1,6 +1,6 @@
 # Arrays and tables
 
-**Status: partially agreed specification, 5 December 2026. Nothing is implemented.** The [recorded decisions](#decisions-recorded) and [observable behaviour](#observable-behaviour) are agreed. Other details remain proposals, including function names and the exact glyph list.
+**Status: partially agreed specification, 5 December 2026.** The [recorded decisions](#decisions-recorded) and [observable behaviour](#observable-behaviour) are agreed. Other details remain proposals, including function names and the exact glyph list. **Implemented so far** (22 December 2026): scalar systems-tier kernels on one-dimensional views, written in Lub ([as built](#systems-kernels-as-built)), a hand-written bitmap `where` in assembly, and a Python reference for the file-table fixture. Nothing in the ordinary tier, no shaped views, no fusion and no `apl[[ ]]`.
 
 ## Purpose
 
@@ -425,6 +425,55 @@ local scaled = apl[[ 2 × 3 + 4 ]]           -- 14, as in APL
 - **The kernel subset** never allocates: views, element-wise operations
   into caller-supplied output, `reduce`, `scan`, and `where` over bitmaps
   writing into a caller-supplied buffer.
+
+### Systems kernels as built
+
+`systems/array.lub` holds the operations that need no staging, written by
+hand in M1 Lub. `lub1` compiles one chunk, so a program uses them by
+appending its own code to that file. When staging exists (P3), these are
+the reference that generated and fused kernels must match, value for
+value and trap for trap.
+
+- **Scope:** one-dimensional views of `i64`, plus `f64` for `grade`;
+  bitmaps (one bit per element, least significant bit first) for masks
+  and `bool` results; the systems index origin, 0.
+- **Operations:**
+  - **structure:** `iota`, `reverse`, `rotate`, `take` (overtake pads
+    with 0, as APL does), `drop`, `cat`;
+  - **reductions:** `reduce` and `scan` with an `fn(i64, i64): i64`;
+  - **named aggregates:** `sum` (exact, through a two-word accumulator),
+    `sum_valid` (with a validity bitmap), `min`, `max`;
+  - **selection:** `where`, `compress`, `replicate`;
+  - **order and search:** `grade` and `grade_down` (stable, for `i64`
+    and `f64`), `interval_index`, `index_of`, `member`;
+  - **sets:** `unique_mask`, `unique`, `union`, `intersect`, `without`;
+  - **grouping:** `key` (groups and first positions, in
+    first-appearance order), `group_sum`, `group_count`.
+- **Contracts:**
+  - An output too short for a result whose size the inputs fix traps
+    through the checked view `sub`, and so do inputs whose lengths must
+    match.
+  - A bounded result returns the count it needs and writes nothing when
+    the output is shorter, as the bitmap `where` contract above requires.
+  - Data-dependent failures are errors from one set, `ArrayError`:
+    `Missing` (the sum or minimum of nothing), `Overflow` (a total that
+    does not fit `i64`) and `Domain` (unsorted interval bounds, a
+    negative count, a group number out of range).
+  - A mask writer changes only the bits below the logical length.
+  - `f64` order is the total order above.
+- **Complexity:** the reference favours being obviously right. Search,
+  set and grouping operations compare every pair (quadratic), and `scan`
+  re-reduces each prefix, because a callback need not be associative.
+- **Tests:** `tests/arrays/kernels.py` builds driver programs that call
+  every kernel on generated inputs, about 860 cases per seed. Each driver
+  prints results with the whole output buffer, guard cells included, and
+  the output is compared with an independent Python model and the spec's
+  worked cases. It also checks five traps and a reproducible Eidolon
+  build of every driver.
+- **Not yet:** other element types, shaped views and rank, element-wise
+  operations (they need generics or staging), `expand`, `outer`,
+  `inner`, `stencil`, `power`, `each`, `rank`, string columns and
+  tables, and missing values beyond `sum_valid`.
 
 ## The ordinary tier
 

@@ -20,6 +20,8 @@ jobs:
       - run: python3 tests/arrays/bitmap_where.py
       - run: python3 tests/arrays/bitmap_where_guard.py
       - run: python3 tests/arrays/file_table.py
+      - run: python3 tests/arrays/kernels.py
+      - run: python3 tests/arrays/kernels.py 1
   source-spans:
     runs-on: ubuntu-24.04
     steps:
