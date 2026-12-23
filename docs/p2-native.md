@@ -73,6 +73,7 @@ checks and prints these records. It never executes imported IR.
 | Record | Fields in order |
 | --- | --- |
 | record | Type number, size, alignment, packed flag, first field number, then type number, offset, width and alignment per field |
+| callback | Signature number, scalar result type number and scalar parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
 | block | Block number and incoming effect parameter |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
@@ -92,6 +93,12 @@ sequence but produces no operand. It consumes its arguments and advances
 the effect token. The following `endblock next` passes that token to the
 next block unchanged. Neither slots nor expressions can have type `void`.
 
+A result of type `!E` has a tag even when success carries no payload.
+The dump names this type `result.void.N`. A bare return constructs a
+zero tag with `ok.void`. A statement-level `try void` consumes a result,
+propagates a nonzero tag through the caller’s return ABI and continues
+with `next` on success. The native verifier checks error-set inclusion.
+
 An `elseif` starts another condition at the same nesting depth. A false
 condition enters the next arm. Normal exits from taken arms branch to
 the shared continuation. A `break` still targets the enclosing loop.
@@ -106,7 +113,9 @@ disjoint declarations, fall back to the direct compiler in normal mode.
 
 Integer negation uses `neg.chk` and consumes an effect token because it can
 overflow. Bitwise complement (`bnot`) and floating negation (`fneg`) are
-pure. All three preserve the operand type.
+pure. All three preserve the operand type. The integer-only `as` operator
+lowers to a pure `cast.wrap`. The checked conversion `conv.chk` retains
+its effect token and range trap.
 
 ## Scalar array views
 
@@ -125,9 +134,26 @@ before evaluating the right-hand side. Its address stays on the stack
 until the store, including across calls. Both verifiers reject an edge
 that enters the store directly or a pair that targets a read-only view.
 
-The P2 gate extracts 36 functions from `systems/array.lub` and
-requires a complete dump for the combined program. The full array
-oracle remains a separate test and can still use the direct compiler.
+## Record pointers and callbacks
+
+A non-null record pointer parameter uses `ptr.N` or `const.ptr.N` where
+N identifies the record. A direct call can forward a parameter or take
+a record address with `record.addr`. Taking the address of a by-value
+parameter produces a read-only pointer. A scalar field write through a
+writable pointer uses consecutive `field.addr` and `field.store` blocks
+with the same field number. The first saves the destination across calls
+in the right-hand side. Branches cannot enter the second block.
+
+A non-null function parameter with scalar arguments and a scalar result
+uses `callback.N`. A direct call can pass a named function with `func.addr`
+or forward a callback parameter. `call.indirect` identifies an immutable
+parameter slot and argument count. Both verifiers check the signature
+and forbid indirect calls in `@nopoll` functions.
+
+The P2 gate appends its driver to all of `systems/array.lub` and requires
+a complete dump for the combined program on all three targets. It runs
+the scalar driver. The separate array oracle can still use the direct
+compiler for its generated callers.
 
 ## Remaining work against the IR specification
 
@@ -137,7 +163,8 @@ field reads, checked results and propagation, scalar statics, block-scoped
 locals, branches including `elseif`, loops, breaks, literal writes,
 void functions and direct calls to them. It still uses
 memory homes for locals across blocks. General SSA block arguments,
-arbitrary control flow, pointer and vector operations, indirect calls,
+arbitrary control flow, general pointer operations, vector operations,
+nullable and non-scalar callbacks,
 local array construction, non-scalar views, discarded non-void calls and other unsupported
 forms need further lowering. The dump is not yet the standalone
 version 1 module syntax with complete module data, source spans,

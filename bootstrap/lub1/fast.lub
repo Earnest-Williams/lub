@@ -14,14 +14,14 @@ systems function fast_allocate(first: i64, limit: i64)
     while n > first do
         n = n-1
         fast_call[n] = next_call
-        if ir_op[n] == 3 then next_call = n end
+        if ir_op[n] == 3 or ir_op[n] == 24 then next_call = n end
     end
     while n+1 < limit do
         fast_reg[n] = -1
         local use: i32 = ir_op[ir_end[n]]
         if use == 15 then
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
-        elseif use == 3 or use == 5 then
+        elseif use == 3 or use == 5 or use == 24 then
             fast_reg[n] = -3
         elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or use == 21 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
             fast_reg[n] = -2
@@ -94,7 +94,9 @@ systems function fast_emit(first: i64, limit: i64)
             x_byte(133+8*fast_reg[n])
             x_word(x_stack_slot(a))
             t_set_value()
-        elseif op == 3 then
+        elseif op == 22 then x_load_slot(a, 1)
+        elseif op == 23 then t_function_value(a)
+        elseif op == 3 or op == 24 then
             local layer: i64 = m_actual_depth
             if layer+32 > i64(#m_actual) then day_limit() end
             local arg: i64 = 0
@@ -102,7 +104,8 @@ systems function fast_emit(first: i64, limit: i64)
                 m_actual[layer+arg] = fast_arg[ir_arg[n*32+arg]]
                 arg = arg+1
             end
-            m_emit_call(i64(function_sig[a]), a, 0, ir_call_at[n], layer)
+            if op == 24 then m_emit_call(i64(local_type[a]), -1, x_stack_slot(a), ir_call_at[n], layer)
+            else m_emit_call(i64(function_sig[a]), a, 0, ir_call_at[n], layer) end
         elseif op == 12 then
             x_constant_rax(a)
             x_byte(186)

@@ -23,7 +23,7 @@ systems function flow_start(kind: i32, arg: i64): i64
 end
 
 systems function flow_effectful(kind: i32): bool
-    return kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19 or kind == 21 or kind == 22
+    return kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25
 end
 
 systems function flow_finish(n: i64)
@@ -209,6 +209,18 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if result ~= 0 then return false end
                 flow_kind[n] = 20
                 flow_finish(n)
+            elseif slot >= 0 and ir_record_pointer(local_type[slot]) and eat(46) then
+                local ptr: i32 = local_type[slot]
+                if t_const(ptr) or not eat(1) then return false end
+                local field: i64 = m_field_lookup(t_elem[ptr], cursor-1)
+                if not ir_scalar(m_field_type[field]) or not eat(61) then return false end
+                flow_kind[n] = 24
+                flow_arg[n] = field
+                if ir_add(1, ptr, i64(token_lo[at]), slot, 0) < 0 then return false end
+                flow_finish(n)
+                local store: i64 = flow_start(25, field)
+                if flow_value(m_field_type[field]) < 0 then return false end
+                flow_finish(store)
             elseif slot >= 0 and ir_view(local_type[slot]) and eat(91) then
                 if t_const(local_type[slot]) then return false end
                 flow_kind[n] = 21
@@ -248,7 +260,7 @@ systems function flow_lower(fn: i64): bool
     while local_count < locals_params do
         local pos: i64 = fn*32+local_count
         local ty: i32 = function_pcm[pos]
-        if not ir_value_type(ty) then return false end
+        if not ir_parameter(ty) then return false end
         local at: i64 = i64(function_param[pos])
         check_free(at)
         open_local(at, ty)
@@ -299,12 +311,12 @@ systems function flow_verify(fn: i64): bool
         if flow_in[n] ~= effect or first > limit or limit > ir_count then return false end
         if kind == 14 or kind == 16 or kind == 18 then
             if arg <= n or arg >= flow_size then return false end
-            if flow_kind[arg] == 22 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
+            if flow_kind[arg] == 22 or flow_kind[arg] == 25 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
         end
         flow_live[n] = top
         local v: i64 = first
         while v < limit do
-            if (ir_op[v] == 1 or ir_op[v] == 15) and not flow_visible(top, ir_left[v]) then return false end
+            if (ir_op[v] == 1 or ir_op[v] == 15 or ir_op[v] == 22) and not flow_visible(top, ir_left[v]) then return false end
             if ir_op[v] == 14 and not flow_visible(top, ir_right[v]) then return false end
             v = v+1
         end
@@ -312,7 +324,7 @@ systems function flow_verify(fn: i64): bool
             if first ~= limit or arg ~= 0 or effect ~= flow_out[n] then return false end
         elseif kind == 20 then
             if arg ~= 0 or not ir_verify(first, limit, effect, flow_out[n], true) then return false end
-        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 or kind == 21 or kind == 22 then
+        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25 then
             if not ir_verify(first, limit, effect, flow_out[n], false) then return false end
             local ty: i32 = ir_type[limit-1]
             if kind == 12 then
@@ -322,6 +334,13 @@ systems function flow_verify(fn: i64): bool
                     top = live
                     live = live+1
                 elseif not flow_visible(top, arg) then return false end
+            elseif kind == 24 then
+                if not ir_record_pointer(ty) or t_const(ty) or flow_kind[n+1] ~= 25 or flow_arg[n+1] ~= arg then return false end
+                local record: i32 = t_elem[ty]
+                local base: i64 = i64(m_type_begin[record])
+                if arg < base or arg >= base+i64(m_type_fields[record]) or not ir_scalar(m_field_type[arg]) then return false end
+            elseif kind == 25 then
+                if flow_kind[n-1] ~= 24 or ty ~= m_field_type[arg] then return false end
             elseif kind == 21 or kind == 22 then
                 if not flow_visible(top, arg) or not ir_view(local_type[arg]) or t_const(local_type[arg]) then return false end
                 if kind == 21 then
@@ -400,6 +419,10 @@ systems function flow_emit(fn: i64)
                     m_addr(disp)
                 end
                 x_store_slot(arg, ty)
+            elseif kind == 24 then
+                m_plus_offset(i64(m_field_off[arg]))
+                x_push_rax()
+            elseif kind == 25 then t_store(m_field_type[arg])
             elseif kind == 21 then
                 fast_index(arg, i64(token_lo[flow_at[n]]))
                 x_push_rax()

@@ -99,16 +99,10 @@ def void_cases(compiler, image, dump):
 
 def kernel_views():
     library = (ROOT / 'systems/array.lub').read_text()
-    names = ('bit', 'set_bit', 'bytes', 'smaller', 'equal_length', 'contains', 'iota', 'reverse',
-             'rotate', 'take', 'drop', 'cat', 'total_value', 'min', 'max', 'where', 'compress', 'replicate',
-             'merge_i64', 'f64_before', 'merge_f64', 'copy_index', 'grade_by', 'grade_f64_by',
-             'grade', 'grade_down', 'grade_f64', 'grade_down_f64', 'interval_index', 'index_of', 'member',
-             'unique_mask', 'unique', 'filter_by', 'intersect', 'without', 'union', 'key', 'group_count')
-    functions = []
-    for name in names:
-        start = library.index('systems function array_' + name + '(')
-        functions.append(library[start:library.index('\nend\n', start)+5])
-    return (library[:library.index('systems function')] + ''.join(functions) + """
+    return (library + """
+systems function subtract(x: i64, y: i64): i64
+    return x-y
+end
 systems static data: [4]i64 = {10, 20, 30, 40}
 systems static dest: [8]i64 = {..zero}
 systems static flags_in: [1]u8 = {10}
@@ -120,6 +114,12 @@ systems function exercise(bounds: []const i64, groups: []const usize): !ArrayErr
     try array_interval_index(bounds, keys_in:view(), dest:view())
     try array_group_count(groups, 2, saved:view())
     local n = try array_total_value(ArrayTotal{hi = -1, lo = -1 as u64})
+    local total = try array_sum(data:view())
+    if total ~= 100 then return error(ArrayError.Domain) end
+    local selected = try array_sum_valid(data:view(), flags_in:view())
+    if selected ~= 40 then return error(ArrayError.Domain) end
+    local dst = dest:view()
+    try array_group_sum(groups, data:view(), 2, dst:sub(4, 8))
     observed = n
     return
 end
@@ -166,6 +166,11 @@ systems function main(): i32
     local good = exercise(keys:sub(1, 3), i)
     if observed ~= -1 or j[0] ~= 1 or j[1] ~= 3 then return 18 end
     if b[0] ~= 1 or b[1] ~= 0 or b[2] ~= 1 or b[3] ~= 0 then return 19 end
+    if b[4] ~= 20 or b[5] ~= 80 then return 20 end
+    if array_reduce(subtract, 99, a) ~= -20 then return 21 end
+    if array_reduce(subtract, 99, a:sub(0, 0)) ~= 99 then return 22 end
+    array_scan(subtract, a, b)
+    if b[0] ~= 10 or b[1] ~= -10 or b[2] ~= 20 or b[3] ~= -20 then return 23 end
     return 0
 end
 """).encode()
@@ -214,6 +219,41 @@ systems function main(): i32 return 0 end
 """
         out, err = run([compiler], src.encode(), status=1)
         assert not out and b'invalid' in err
+
+
+def callback_cases(compiler, dump):
+    _, functions = parse(dump)
+    update = next(f for f in functions if f.name == 'update')
+    branch = next(b for b in update.blocks if b.exit[0] == 14)
+    store = next(b.number for b in update.blocks if b.exit[0] == 25)
+    address = next(line for line in dump.splitlines() if ' func.addr ' in line)
+    for old, new in (
+        (f'endblock cbr {branch.exit[1]} ', f'endblock cbr {store} '),
+        ('field.store 0 ', 'field.store 1 '), ('field.addr 0 ', 'field.addr 9 '),
+        ('record.addr const.ptr.', 'record.addr ptr.'), ('record.addr ptr.', 'record.addr const.ptr.'),
+        ('call.indirect i64 1 2', 'call.indirect i64 0 2'),
+        ('call.indirect i64 1 2', 'call.indirect i64 1 1'),
+        (address, address.replace(' 0 0 -1 ', ' 1 0 -1 ')),
+    ):
+        assert old in dump and old != new
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    for decl in ('systems function bad(p: *const Box) p.n = 1 end',
+                 'systems function bad(b: Box) store(&b) end',
+                 'systems function bad(b: Box) store(&b.n) end',
+                 'systems function bad(f: fn(i64): i64): i64 return f(true) end',
+                 '@nopoll systems function bad(f: fn(i64): i64): i64 return f(1) end'):
+        data = f"""--!lub
+struct Box n: i64 end
+systems function store(p: *Box) p.n = 1 end
+{decl}
+systems function main(): i32 return 0 end
+"""
+        out, err = run([compiler], data.encode(), status=1)
+        assert not out and b'invalid' in err, (decl, err)
 
 
 def result_cases(compiler, image, dump):
@@ -408,6 +448,8 @@ def main():
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'callbacks':
+                callback_cases(compiler, dump)
             if path.stem == 'results':
                 result_cases(compiler, image, dump)
             if path.stem == 'scopes':
@@ -460,7 +502,7 @@ end
 """.encode())
         kernels = kernel_views()
         trace = check(compiler, image, kernels)
-        assert trace.count('func array_') == 39
+        assert trace.count('func array_') == kernels.count(b'systems function array_') >= 45
         for target in (eidolon, vector):
             data = kernels.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
             binary, dump = run([target], data)
@@ -480,7 +522,7 @@ end
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, 39 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
+        print('P2 native fixtures, full array library, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
               'trap order and malformed dumps passed')
 
 

@@ -188,5 +188,34 @@ systems function main(): i32
     ir_type[1] = 4
     ir_type[0] = 17
     if ir_verify(0, 2, 0, 0, false) then return 42 end
+    local record: i32 = m_fresh_type()
+    m_type_fields[record] = 1
+    m_field_type[0] = 2
+    local ptr: i32 = t_pointer(record, false, false)
+    local_count = 2
+    locals_params = 1
+    local_type[1] = record
+    ir_count = 0
+    ir_effect = 0
+    ir_add(22, ptr, 0, 1, 0)
+    if not ir_verify(0, 1, 0, 1, false) then return 43 end
+    ir_type[0] = t_pointer(record, false, true)
+    if ir_verify(0, 1, 0, 1, false) then return 44 end
+    local first: i64 = t_reserve_sig(1)
+    t_sig[first] = 2
+    local_type[0] = t_fn(first, 1, 2, 0)
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 2, 0, 1, 0)
+    ir_add(24, 2, 0, 0, 1)
+    if not ir_verify(0, 2, 0, 1, false) then return 45 end
+    function_nopoll[0] = true
+    if ir_verify(0, 2, 0, 1, false) then return 46 end
+    function_nopoll[0] = false
+    ir_left[1] = 1
+    if ir_verify(0, 2, 0, 1, false) then return 47 end
+    ir_left[1] = 0
+    ir_type[0] = 1
+    if ir_verify(0, 2, 0, 1, false) then return 48 end
     return 0
 end

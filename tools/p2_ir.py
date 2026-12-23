@@ -4,7 +4,8 @@ from dataclasses import dataclass, field
 
 TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
+OPS = {22: 'record.addr', 23: 'func.addr', 24: 'call.indirect',
+       20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
        124: 'or', 126: 'xor', 134: 'shl.chk', 135: 'shr.chk',
@@ -13,16 +14,28 @@ OPS = {20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15
 OPS.update({299: 'fadd', 301: 'fsub', 298: 'fmul', 303: 'fdivf', 395: 'ffloordiv', 293: 'ffmod', 386: 'fcmp.oeq', 387: 'fcmp.une', 316: 'fcmp.olt', 318: 'fcmp.ogt', 388: 'fcmp.ole', 389: 'fcmp.oge'})
 FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
         14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next',
-        21: 'index.addr', 22: 'index.store', 23: 'leave'}
+        21: 'index.addr', 22: 'index.store', 23: 'leave', 24: 'field.addr', 25: 'field.store'}
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
 VOID_RESULTS = {8192 + i: f'result.void.{i}' for i in range(128, 4096)}
 TYPES.update(VOID_RESULTS)
 INTEGERS = {1, 2, 4, 5, 9, 11, 12, 13, 14, 15}
+SCALARS = INTEGERS | {3, 16, 17}
+POINTERS = {}
+WRITABLE = set()
+CALLBACK_BASE = 20480
+CALLBACKS = {}
+for record in range(128, 4096):
+    WRITABLE.add(12288 + record)
+    for offset, prefix in ((12288, 'ptr.'), (16384, 'const.ptr.')):
+        POINTERS[offset + record] = record
+        TYPES[offset + record] = prefix + str(record)
+    CALLBACKS[CALLBACK_BASE + record] = f'callback.{record}'
+TYPES.update(CALLBACKS)
 VIEWS = {6: 4, 7: 4}
 MUTABLE = {6}
-for elem in (INTEGERS | {3, 16, 17}) - {4}:
+for elem in SCALARS - {4}:
     MUTABLE.add(4096 + elem)
     for offset, prefix in ((4096, 'view.'), (4128, 'const.view.')):
         TYPES[offset + elem] = prefix + str(elem)
@@ -40,6 +53,15 @@ def accepts(actual, wanted):
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def field_type(layouts, ty, field_id):
+    record = POINTERS.get(ty, ty)
+    require(128 <= record < 4096 and record in layouts, 'record type')
+    layout = layouts[record]
+    index = field_id - layout[3]
+    require(0 <= index < len(layout[4:]) // 4, 'field index')
+    return layout[4+4*index]
 
 
 @dataclass
@@ -66,6 +88,13 @@ class Function:
         require(len(self.blocks) >= 2 and self.blocks[0].exit[0] == 10
                 and (self.nopoll or self.blocks[1].exit[0] == 11) and self.blocks[-1].exit[0] == 13,
                 'entry stack.check, poll or final return')
+        for ty in self.slots[:self.arity]:
+            if ty in CALLBACKS:
+                require(ty in layouts, 'callback type')
+            if ty in POINTERS:
+                require(POINTERS[ty] in layouts, 'pointer type')
+        require(all(t not in POINTERS and t not in CALLBACKS
+                    for t in (self.result, *self.slots[self.arity:])), 'parameter-only type')
         effect = 0
         live = self.arity
         active = list(range(live))
@@ -80,11 +109,17 @@ class Function:
                 require(not void_statement and (ty != 0 or op in (3, 10)), 'void statement position')
                 require(number == len(types) and ty in TYPES and site >= 0, 'definition')
                 name = OPS[op]
-                ordered = name.endswith('.chk') or op in (1, 20) or 3 <= op <= 10
+                ordered = name.endswith('.chk') or op in (1, 20, 22, 24) or 3 <= op <= 10
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
                 if op == 1:
                     require(a in active and self.slots[a] == ty and b == 0, 'load')
+                elif op == 22:
+                    require(a in active and ty in POINTERS and POINTERS[ty] == self.slots[a]
+                            and (ty in WRITABLE) == (a >= self.arity) and b == 0, 'record address')
+                elif op == 23:
+                    require(ty in CALLBACKS and ty in layouts and a in signatures and b == 0
+                            and layouts[ty] == (signatures[a][0], *signatures[a][1]), 'function address')
                 elif op == 2:
                     require(ty < 128 and ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
                 elif op == 12:
@@ -106,7 +141,8 @@ class Function:
                 elif op == 20:
                     require(ty in VOID_RESULTS and a == b == 0, 'empty success')
                 elif op in (7, 9):
-                    require(ty not in VIEWS and a >= 0 and b == 0 and (op == 7 or ty >= 128 and a > 0), 'static or tag')
+                    require(a >= 0 and b == 0 and (ty in SCALARS if op == 7 else
+                            a > 0 and (128 <= ty < 4096 or ty in VOID_RESULTS)), 'static or tag')
                 elif op in (6, 8, 10, 11, 17, 18, 19, 21):
                     require(stack and stack.pop() == a and b == 0, 'unary operand')
                     if op == 21:
@@ -123,16 +159,17 @@ class Function:
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
-                    require(stack and stack.pop() == a and types[a] in layouts, 'field operand')
-                    record = layouts[types[a]]
-                    require(record[3] <= b < record[3] + len(record[4:]) // 4 and
-                            record[4+4*(b-record[3])] == ty, 'field type')
-                elif op in (3, 5):
+                    require(stack and stack.pop() == a, 'field operand')
+                    require(field_type(layouts, types[a], b) == ty, 'field type')
+                elif op in (3, 5, 24):
                     require(0 <= b <= len(stack) and a >= 0, 'arguments')
                     args = tuple(types[v] for v in stack[len(stack)-b:])
                     del stack[len(stack)-b:]
-                    if op == 5:
-                        require(ty in layouts and layouts[ty][3] == a and
+                    if op == 24:
+                        require(not self.nopoll and a < self.arity and self.slots[a] in CALLBACKS
+                                and layouts[self.slots[a]] == (ty, *args), 'indirect call')
+                    elif op == 5:
+                        require(128 <= ty < 4096 and ty in layouts and layouts[ty][3] == a and
                                 layouts[ty][4::4] == args, 'record fields')
                     else:
                         require(a in signatures and signatures[a][0] == ty and
@@ -142,7 +179,7 @@ class Function:
                 else:
                     require(len(stack) >= 2 and stack[-2:] == [a, b], 'SSA operands')
                     del stack[-2:]
-                    require(types[a] not in VIEWS and types[b] not in VIEWS and (op >= 256) == (types[a] in (16, 17)) and
+                    require(types[a] in SCALARS and types[b] in SCALARS and (op >= 256) == (types[a] in (16, 17)) and
                             (types[a] != 3 or op in (130, 131)) and
                             (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
@@ -153,7 +190,7 @@ class Function:
             kind, arg, token, fall, taken, site = block.exit
             require(kind in FLOW and token == effect and site >= 0, 'terminator token')
             require(void_statement == (kind == 20), 'void statement terminator')
-            needs_value = kind in (12, 14, 17, 18, 19, 21, 22) or (kind == 13 and self.result != 0)
+            needs_value = kind in (12, 14, 17, 18, 19, 21, 22, 24, 25) or (kind == 13 and self.result != 0)
             require(len(stack) == int(needs_value), 'unused or missing value')
             if kind == 10:
                 require(index == 0 and arg == 0, 'stack.check')
@@ -170,6 +207,13 @@ class Function:
             elif kind == 23:
                 require(arg >= self.arity and arg in active, 'scope exit')
                 del active[active.index(arg):]
+            elif kind == 24:
+                require(types[-1] in WRITABLE and field_type(layouts, types[-1], arg) in SCALARS
+                        and self.blocks[index+1].exit[:2] == (25, arg), 'field destination')
+            elif kind == 25:
+                require(self.blocks[index-1].exit[:2] == (24, arg)
+                        and types[-1] == field_type(layouts, self.blocks[index-1].values[-1][2], arg),
+                        'field store')
             elif kind in (21, 22):
                 require(arg in active and self.slots[arg] in MUTABLE, 'writable view')
                 if kind == 21:
@@ -190,10 +234,10 @@ class Function:
                 require(1 <= arg < index and (self.nopoll or self.blocks[index-1].exit[0] == 11)
                         and self.blocks[arg].exit[0] in (14, 18), 'unpolled back edge')
             else:
-                require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] != 22
+                require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] not in (22, 25)
                         and (self.nopoll or self.blocks[arg].exit[0] != 15)
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
-            ordered = kind in (10, 11, 12, 17, 19, 21, 22)
+            ordered = kind in (10, 11, 12, 17, 19, 21, 22, 24, 25)
             effect += ordered
             require(fall == (effect if ordered or kind in (14, 18, 20, 23) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
@@ -217,7 +261,13 @@ def parse(text):
         if nopoll:
             tag, *fields = fields
             require(tag == 'func', 'attribute')
-        if tag == 'record' and not functions and fn is None:
+        if tag == 'callback' and not functions and fn is None:
+            number, result, *params = map(int, fields)
+            ty = CALLBACK_BASE + number
+            require(ty in CALLBACKS and ty not in layouts and result in SCALARS
+                    and len(params) <= 32 and all(t in SCALARS for t in params), 'callback signature')
+            layouts[ty] = (result, *params)
+        elif tag == 'record' and not functions and fn is None:
             ty, size, align, packed, base, *members = map(int, fields)
             require(128 <= ty < 4096 and ty not in layouts and packed in (0, 1)
                     and align in (1, 2, 4, 8, 16) and len(members) % 4 == 0, 'layout')
@@ -263,7 +313,8 @@ def parse(text):
 
 def render(module):
     layouts, functions = module
-    lines = [('record', ty, *fields) for ty, fields in layouts.items()]
+    lines = [('callback', ty - CALLBACK_BASE, *fields) if ty in CALLBACKS else ('record', ty, *fields)
+             for ty, fields in layouts.items()]
     for f in functions:
         lines.append(('nopoll func' if f.nopoll else 'func', f.name, f.number, TYPES[f.result], f.arity, *(TYPES[t] for t in f.slots)))
         for b in f.blocks:

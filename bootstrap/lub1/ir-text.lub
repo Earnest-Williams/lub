@@ -20,6 +20,9 @@ systems function ir_print_op(code: i32)
     if code == 12 then send_all(2, " string") return end
     if code == 13 then send_all(2, " view.len") return end
     if code == 15 then send_all(2, " slice.chk") return end
+    if code == 22 then send_all(2, " record.addr") return end
+    if code == 23 then send_all(2, " func.addr") return end
+    if code == 24 then send_all(2, " call.indirect") return end
     if code == 20 then send_all(2, " ok.void") return end
     if code == 21 then send_all(2, " cast.wrap") return end
     if code == 17 then send_all(2, " neg.chk") return end
@@ -64,6 +67,8 @@ systems function ir_print_flow(code: i32)
     if code == 18 then send_all(2, " cbr.true") return end
     if code == 19 then send_all(2, " write.literal") return end
     if code == 21 then send_all(2, " index.addr") return end
+    if code == 24 then send_all(2, " field.addr") return end
+    if code == 25 then send_all(2, " field.store") return end
     if code == 23 then send_all(2, " leave") return end
     if code == 22 then send_all(2, " index.store") return end
     if code == 20 then send_all(2, " next") return end
@@ -73,6 +78,16 @@ systems function ir_print_flow(code: i32)
 end
 
 systems function ir_print_type(code: i32)
+    if ir_record_pointer(code) then
+        if t_const(code) then send_all(2, " const.ptr.") else send_all(2, " ptr.") end
+        ir_number(i64(t_elem[code]))
+        return
+    end
+    if ir_callback(code) then
+        send_all(2, " callback.")
+        ir_number(i64(code))
+        return
+    end
     if t_is(code, 2) then
         if t_const(code) then send_all(2, " const.view.") else send_all(2, " view.") end
         ir_number(i64(t_elem[code]))
@@ -179,7 +194,17 @@ systems function ir_layouts()
     ir_printed_layouts = true
     local ty: i64 = 128
     while ty < m_type_count do
-        if ir_record_type(i32(ty)) then
+        if ir_callback(i32(ty)) then
+            send_all(2, "callback")
+            ir_field(ty)
+            ir_field(i64(t_elem[ty]))
+            local arg: i64 = 0
+            while arg < i64(m_type_fields[ty]) do
+                ir_field(i64(m_param(ty, arg)))
+                arg = arg+1
+            end
+            send_all(2, "\n")
+        elseif ir_record_type(i32(ty)) then
             send_all(2, "record")
             ir_field(ty)
             ir_field(i64(m_type_bytes[ty]))
