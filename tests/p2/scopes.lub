@@ -1,0 +1,26 @@
+--!lub
+systems function sample(n: i32): i32
+    local sum: i32 = 0
+    while sum < n do
+        local step: i32 = 2
+        if sum >= 4 then
+            local stop: i32 = -step
+            sum = sum + stop
+            break
+        elseif sum == 0 then
+            local part: u8 = 253
+            sum = i32(~part)
+        else
+            local part: f64 = -2.0
+            sum = sum + i32(-part)
+        end
+    end
+    local step: i32 = 1
+    return sum + step
+end
+systems function main(): i32
+    if sample(0) ~= 1 or sample(4) ~= 5 or sample(8) ~= 3 then return 1 end
+    local z: u8 = 0
+    if -z ~= 0 then return 2 end
+    return 0
+end

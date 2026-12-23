@@ -99,18 +99,22 @@ def void_cases(compiler, image, dump):
 
 def kernel_views():
     library = (ROOT / 'systems/array.lub').read_text()
-    names = ('bit', 'bytes', 'equal_length', 'contains', 'iota', 'reverse',
-             'rotate', 'cat', 'where', 'compress', 'copy_index')
+    names = ('bit', 'set_bit', 'bytes', 'smaller', 'equal_length', 'contains', 'iota', 'reverse',
+             'rotate', 'take', 'drop', 'cat', 'min', 'max', 'where', 'compress', 'replicate',
+             'merge_i64', 'f64_before', 'merge_f64', 'copy_index', 'grade_by', 'grade_f64_by',
+             'grade', 'grade_down', 'grade_f64', 'grade_down_f64', 'index_of', 'member',
+             'unique_mask', 'unique', 'filter_by', 'intersect', 'without', 'union', 'key')
     functions = []
     for name in names:
         start = library.index('systems function array_' + name + '(')
         functions.append(library[start:library.index('\nend\n', start)+5])
-    return ('--!lub\n' + ''.join(functions) + """
+    return (library[:library.index('systems function')] + ''.join(functions) + """
 systems static data: [4]i64 = {10, 20, 30, 40}
 systems static dest: [8]i64 = {..zero}
 systems static flags_in: [1]u8 = {10}
 systems static ids: [4]usize = {..zero}
 systems static saved: [4]usize = {..zero}
+systems static keys_in: [4]i64 = {3, -1, 3, 2}
 systems function main(): i32
     local a = data:view()
     local b = dest:view()
@@ -130,6 +134,19 @@ systems function main(): i32
     if array_compress(flags_in:view(), a, b) ~= 2 then return 7 end
     if b[0] ~= 20 or b[1] ~= 40 or b[2] ~= 30 then return 8 end
     if not array_contains(a, 30) then return 9 end
+    local keys = keys_in:view()
+    array_grade(keys, i, j)
+    if i[0] ~= 1 or i[1] ~= 3 or i[2] ~= 0 or i[3] ~= 2 then return 10 end
+    array_grade_down(keys, i, j)
+    if i[0] ~= 0 or i[1] ~= 2 or i[2] ~= 3 or i[3] ~= 1 then return 11 end
+    local flags = flags_in:view()
+    flags[0] = 255
+    array_unique_mask(keys, flags)
+    if flags[0] ~= 251 then return 12 end
+    array_member(keys, keys:sub(0, 1), flags)
+    if flags[0] ~= 245 then return 13 end
+    if array_take(-5, a, b) ~= 5 or b[0] ~= 0 or b[4] ~= 40 then return 14 end
+    if array_drop(-1, a, b) ~= 3 or b[0] ~= 10 or b[2] ~= 30 then return 15 end
     return 0
 end
 """).encode()
@@ -178,6 +195,29 @@ systems function main(): i32 return 0 end
 """
         out, err = run([compiler], src.encode(), status=1)
         assert not out and b'invalid' in err
+
+
+def scope_cases(compiler, image, dump):
+    for old, new in [('leave 3 ', 'leave 0 '), ('bnot u8', 'bnot i32'),
+                     ('fneg f64', 'bnot f64'), ('load i32 6 ', 'load i32 2 ')]:
+        assert old in dump, old
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    prefix = b'--!lub\nsystems function main(): i32 '
+    for body in (b'if true then local x: i32 = 1 end return x',
+                 b'if false then local x: i32 = 1 else return x end return 0',
+                 b'local x = 1 while false do local x = 2 end return 0'):
+        out, err = run([compiler], prefix + body + b' end\n', status=1)
+        assert not out and b'invalid' in err
+    for ty, value in [('i32', '-2147483648'), ('i64', '-9223372036854775808'), ('u8', '1')]:
+        body = f'local x: {ty} = {value} local y = -x return 0 end\n'
+        check(compiler, image, prefix + body.encode(), 134, trap=f"{ty} overflow '-'".encode())
+    many = prefix + b'if true then local x = 1 end ' * 129 + b'return 0 end\n'
+    assert run([compiler], many)[0].startswith(b'\x7fELF')
+    assert b'full IR unavailable' in run([compiler], many.replace(b'--!lub', b'--!lub\n--!dump', 1), status=1)[1]
 
 
 def generated():
@@ -312,6 +352,8 @@ def main():
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'scopes':
+                scope_cases(compiler, image, dump)
             if path.stem == 'views':
                 view_cases(compiler, image, dump)
             if path.stem == 'void':
@@ -360,7 +402,7 @@ end
 """.encode())
         kernels = kernel_views()
         trace = check(compiler, image, kernels)
-        assert trace.count('func array_') == 11
+        assert trace.count('func array_') == 36
         for target in (eidolon, vector):
             data = kernels.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
             binary, dump = run([target], data)
@@ -380,7 +422,7 @@ end
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, 11 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
+        print('P2 native fixtures, 36 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
               'trap order and malformed dumps passed')
 
 

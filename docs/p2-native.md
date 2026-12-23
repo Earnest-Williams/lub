@@ -96,6 +96,18 @@ An `elseif` starts another condition at the same nesting depth. A false
 condition enters the next arm. Normal exits from taken arms branch to
 the shared continuation. A `break` still targets the enclosing loop.
 
+Each declaration has a distinct slot. An `endblock leave` names the first
+local leaving scope and retires it and all later active slots. It passes
+the effect token through and emits no instructions. Conditional branches
+and loop back edges require identical active slots at both ends. A forward
+jump can also drop a suffix of active slots when breaking out of a loop.
+Functions needing more than 128 total slots, including parameters and
+disjoint declarations, fall back to the direct compiler in normal mode.
+
+Integer negation uses `neg.chk` and consumes an effect token because it can
+overflow. Bitwise complement (`bnot`) and floating negation (`fneg`) are
+pure. All three preserve the operand type.
+
 ## Scalar array views
 
 The verified path accepts scalar views, including read-only arguments,
@@ -113,7 +125,7 @@ before evaluating the right-hand side. Its address stays on the stack
 until the store, including across calls. Both verifiers reject an edge
 that enters the store directly or a pair that targets a read-only view.
 
-The P2 gate extracts eleven functions from `systems/array.lub` and
+The P2 gate extracts 36 functions from `systems/array.lub` and
 requires a complete dump for the combined program. The full array
 oracle remains a separate test and can still use the direct compiler.
 
@@ -121,7 +133,7 @@ oracle remains a separate test and can still use the direct compiler.
 
 This path covers scalar arithmetic, checked casts, direct calls, scalar
 view lengths, slices, checked reads and writes, declaration-order record construction,
-field reads, checked results and propagation, scalar statics, simple
+field reads, checked results and propagation, scalar statics, block-scoped
 locals, branches including `elseif`, loops, breaks, literal writes,
 void functions and direct calls to them. It still uses
 memory homes for locals across blocks. General SSA block arguments,

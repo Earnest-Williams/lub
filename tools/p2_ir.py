@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
+OPS = {17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
        124: 'or', 126: 'xor', 134: 'shl.chk', 135: 'shr.chk',
@@ -13,7 +13,7 @@ OPS = {15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'in
 OPS.update({299: 'fadd', 301: 'fsub', 298: 'fmul', 303: 'fdivf', 395: 'ffloordiv', 293: 'ffmod', 386: 'fcmp.oeq', 387: 'fcmp.une', 316: 'fcmp.olt', 318: 'fcmp.ogt', 388: 'fcmp.ole', 389: 'fcmp.oge'})
 FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
         14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next',
-        21: 'index.addr', 22: 'index.store'}
+        21: 'index.addr', 22: 'index.store', 23: 'leave'}
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
@@ -66,11 +66,12 @@ class Function:
                 'entry stack.check, poll or final return')
         effect = 0
         live = self.arity
+        active = list(range(live))
         entry_live = []
         types = []
         for index, block in enumerate(self.blocks):
             require((block.number, block.token) == (index, effect), 'block parameter')
-            entry_live.append(live)
+            entry_live.append(tuple(active))
             stack = []
             void_call = False
             for number, op, ty, a, b, token, site in block.values:
@@ -81,7 +82,7 @@ class Function:
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
                 if op == 1:
-                    require(0 <= a < live and self.slots[a] == ty and b == 0, 'load')
+                    require(a in active and self.slots[a] == ty and b == 0, 'load')
                 elif op == 2:
                     require(ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
                 elif op == 12:
@@ -91,10 +92,10 @@ class Function:
                     if op == 13:
                         require(ty == 5 and types[a] in VIEWS and b == 0, 'length')
                     else:
-                        require(0 <= b < live and VIEWS.get(self.slots[b]) == ty
+                        require(b in active and VIEWS.get(self.slots[b]) == ty
                                 and types[a] in INTEGERS, 'index')
                 elif op == 15:
-                    require(0 <= a < live and self.slots[a] == ty and ty in VIEWS, 'slice source')
+                    require(a in active and self.slots[a] == ty and ty in VIEWS, 'slice source')
                     require(len(stack) >= 2 and stack[-1] == b and types[b] in INTEGERS
                             and types[stack[-2]] in INTEGERS, 'slice bounds')
                     del stack[-2:]
@@ -102,9 +103,11 @@ class Function:
                     require(ty in MUTABLE and a >= 0 and 0 < b < 2**31, 'static view')
                 elif op in (7, 9):
                     require(ty not in VIEWS and a >= 0 and b == 0 and (op == 7 or ty >= 128 and a > 0), 'static or tag')
-                elif op in (6, 8, 10, 11):
+                elif op in (6, 8, 10, 11, 17, 18, 19):
                     require(stack and stack.pop() == a and b == 0, 'unary operand')
-                    if op == 11:
+                    if op in (17, 18, 19):
+                        require(ty == types[a] and ty in ((16, 17) if op == 19 else INTEGERS), 'numeric unary')
+                    elif op == 11:
                         require(ty == types[a] == 3, 'boolean')
                     elif op == 8:
                         require(128 <= ty < 4096, 'success type')
@@ -152,9 +155,16 @@ class Function:
             elif kind == 12:
                 require(self.arity <= arg <= live and arg < len(self.slots)
                         and types[-1] == self.slots[arg], 'store')
-                live += arg == live
+                if arg == live:
+                    active.append(arg)
+                    live += 1
+                else:
+                    require(arg in active, 'inactive store')
+            elif kind == 23:
+                require(arg >= self.arity and arg in active, 'scope exit')
+                del active[active.index(arg):]
             elif kind in (21, 22):
-                require(0 <= arg < live and self.slots[arg] in MUTABLE, 'writable view')
+                require(arg in active and self.slots[arg] in MUTABLE, 'writable view')
                 if kind == 21:
                     require(types[-1] in INTEGERS and self.blocks[index+1].exit[:2] == (22, arg),
                             'checked destination')
@@ -178,14 +188,16 @@ class Function:
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
             ordered = kind in (10, 11, 12, 17, 19, 21, 22)
             effect += ordered
-            require(fall == (effect if ordered or kind in (14, 18, 20) else -1), 'fallthrough token')
+            require(fall == (effect if ordered or kind in (14, 18, 20, 23) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
             effect += 1
         require(live == len(self.slots), 'unused slots')
         for block in self.blocks:
             kind, target = block.exit[:2]
             if kind in (14, 15, 16, 18):
-                require(entry_live[block.number] == entry_live[target], 'skipped initialization')
+                source = entry_live[block.number]
+                dest = entry_live[target]
+                require((source[:len(dest)] if kind == 16 else source) == dest, 'skipped initialization')
 
 
 def parse(text):

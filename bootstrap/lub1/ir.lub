@@ -37,7 +37,7 @@ systems function ir_value_type(ty: i32): bool
 end
 
 systems function ir_ordered(op: i32): bool
-    return op == 1 or op == 14 or op == 15 or (op >= 3 and op <= 10) or op == 43 or op == 45 or op == 42 or op == 37 or op == 139 or op == 134 or op == 135
+    return op == 1 or op == 14 or op == 15 or op == 17 or (op >= 3 and op <= 10) or op == 43 or op == 45 or op == 42 or op == 37 or op == 139 or op == 134 or op == 135
 end
 
 systems function ir_add(op: i32, ty: i32, site: i64, left: i64, right: i64): i32
@@ -198,6 +198,17 @@ systems function ir_primary(wanted: i32): i32
     if eat(23) then return ir_add(2, 3, i64(token_lo[at]), 1, 0) end
     if eat(24) then return ir_add(2, 3, i64(token_lo[at]), 0, 0) end
     local neg: bool = eat(45)
+    if (neg and peek() ~= 2 and peek() ~= 179) or (not neg and eat(126)) then
+        expression_depth = expression_depth+1
+        local input: i32 = ir_primary(wanted)
+        expression_depth = expression_depth-1
+        if peek() == 165 then return -1 end
+        local op: i32 = 18
+        if neg and float_kind(input) then op = 19
+        elseif not integer_kind(input) then return -1
+        elseif neg then op = 17 end
+        return ir_add(op, input, i64(token_lo[at]), ir_count-1, 0)
+    end
     if peek() == 179 or (peek() == 2 and float_kind(wanted)) then
         local decimal: bool = peek() == 179
         local ty: i32 = f_target(wanted)
@@ -273,13 +284,17 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
             local group: i64 = 0
             while group < m_error_count and a > i64(m_error_first[group])+i64(m_error_tags[group]) do group = group+1 end
             if group == m_error_count or m_type_errors[ty] & (1 << group) == 0 then return false end
-        elseif op == 6 or op == 8 or op == 10 or op == 11 then
+        elseif op == 6 or op == 8 or op == 10 or op == 11 or (op >= 17 and op <= 19) then
             if depth == 0 or a ~= ir_pending[depth-1] or b ~= 0 then return false end
             local src: i32 = ir_type[a]
             if op == 6 then
                 if not (integer_kind(src) or float_kind(src)) or not (integer_kind(ty) or float_kind(ty)) then return false end
             elseif op == 8 then
                 if not ir_union(ty) or m_type_payload[ty] ~= src then return false end
+            elseif op == 17 or op == 18 then
+                if src ~= ty or not integer_kind(ty) then return false end
+            elseif op == 19 then
+                if src ~= ty or not float_kind(ty) then return false end
             elseif op == 11 then
                 if src ~= 3 or ty ~= 3 then return false end
             else

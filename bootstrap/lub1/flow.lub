@@ -32,7 +32,7 @@ systems function flow_finish(n: i64)
     if flow_effectful(kind) then ir_effect = ir_effect+1 end
     flow_fall[n] = -1
     flow_taken[n] = -1
-    if flow_effectful(kind) or kind == 14 or kind == 18 or kind == 20 then flow_fall[n] = ir_effect end
+    if flow_effectful(kind) or kind == 14 or kind == 18 or kind == 20 or kind == 23 then flow_fall[n] = ir_effect end
     if kind == 14 or kind == 15 or kind == 16 or kind == 18 then flow_taken[n] = ir_effect end
     ir_effect = ir_effect+1
 end
@@ -82,12 +82,27 @@ systems function flow_false_edges(first: i64, last: i64)
     end
 end
 
+systems function flow_nested(depth: i64, enclosing: i64): bool
+    local slot: i64 = local_count
+    if not flow_body(depth, enclosing) then return false end
+    while slot < local_count and local_tok[slot] < 0 do slot = slot+1 end
+    if slot == local_count then return true end
+    if flow_size >= 4094 then return false end
+    local exit_block: i64 = flow_start(23, slot)
+    flow_finish(exit_block)
+    while slot < local_count do
+        local_tok[slot] = -1
+        slot = slot+1
+    end
+    return true
+end
+
 systems function flow_arms(start: i64, depth: i64, enclosing: i64): bool
     local first: i64 = start
     local exits: i64 = -1
     while true do
         local last: i64 = flow_condition(first)
-        if last < 0 or not eat(15) or not flow_body(depth+1, enclosing) then return false end
+        if last < 0 or not eat(15) or not flow_nested(depth+1, enclosing) then return false end
         if peek() == 13 then
             flow_false_edges(first, last)
             break
@@ -97,7 +112,7 @@ systems function flow_arms(start: i64, depth: i64, enclosing: i64): bool
         flow_finish(exits)
         flow_false_edges(first, last)
         if eat(17) then
-            if not flow_body(depth+1, enclosing) then return false end
+            if not flow_nested(depth+1, enclosing) then return false end
             break
         end
         if not eat(16) or flow_size >= 4094 then return false end
@@ -143,7 +158,7 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             if not flow_arms(n, depth, enclosing) then return false end
         elseif eat(18) then
             local last: i64 = flow_condition(n)
-            if last < 0 or not eat(19) or not flow_body(depth+1, last) or not eat(13) then return false end
+            if last < 0 or not eat(19) or not flow_nested(depth+1, last) or not eat(13) then return false end
             if flow_size >= 4094 then return false end
             if not function_nopoll[active_function] then
                 local poll: i64 = flow_start(11, 0)
@@ -159,7 +174,8 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             flow_arg[n] = cursor
             if not eat(3) or not eat(41) then return false end
             flow_finish(n)
-        elseif depth == 0 and eat(20) then
+        elseif eat(20) then
+            if local_count >= 128 then return false end
             local name_at: i64 = cursor
             if not eat(1) then return false end
             check_free(name_at)
@@ -246,12 +262,24 @@ systems function flow_lower(fn: i64): bool
     return true
 end
 
+systems static flow_parent: [128]i64 = {..zero}
+
+systems function flow_visible(last: i64, slot: i64): bool
+    if slot < 0 then return false end
+    if slot < locals_params then return true end
+    local top: i64 = last
+    while top > slot do top = flow_parent[top] end
+    return top == slot
+end
+
 systems function flow_verify(fn: i64): bool
     if flow_size < 2 or flow_size > i64(#flow_kind) or ir_count < 0 or ir_count > i64(#ir_op) then return false end
     if flow_kind[0] ~= 10 or flow_begin[0] ~= 0 or flow_kind[flow_size-1] ~= 13 then return false end
     if not function_nopoll[fn] and flow_kind[1] ~= 11 then return false end
     local n: i64 = 0
     local effect: i64 = 0
+    if locals_params < 0 or locals_params > local_count or local_count > i64(#flow_parent) then return false end
+    local top: i64 = locals_params-1
     local live: i64 = locals_params
     while n < flow_size do
         local kind: i32 = flow_kind[n]
@@ -264,11 +292,11 @@ systems function flow_verify(fn: i64): bool
             if arg <= n or arg >= flow_size then return false end
             if flow_kind[arg] == 22 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
         end
-        flow_live[n] = live
+        flow_live[n] = top
         local v: i64 = first
         while v < limit do
-            if (ir_op[v] == 1 or ir_op[v] == 15) and ir_left[v] >= live then return false end
-            if ir_op[v] == 14 and ir_right[v] >= live then return false end
+            if (ir_op[v] == 1 or ir_op[v] == 15) and not flow_visible(top, ir_left[v]) then return false end
+            if ir_op[v] == 14 and not flow_visible(top, ir_right[v]) then return false end
             v = v+1
         end
         if kind == 13 and function_result[fn] == 0 then
@@ -280,9 +308,13 @@ systems function flow_verify(fn: i64): bool
             local ty: i32 = ir_type[limit-1]
             if kind == 12 then
                 if arg < locals_params or arg > live or arg >= local_count or local_type[arg] ~= ty then return false end
-                if arg == live then live = live+1 end
+                if arg == live then
+                    flow_parent[live] = top
+                    top = live
+                    live = live+1
+                elseif not flow_visible(top, arg) then return false end
             elseif kind == 21 or kind == 22 then
-                if arg < 0 or arg >= live or not ir_view(local_type[arg]) or t_const(local_type[arg]) then return false end
+                if not flow_visible(top, arg) or not ir_view(local_type[arg]) or t_const(local_type[arg]) then return false end
                 if kind == 21 then
                     if not integer_kind(ty) or flow_kind[n+1] ~= 22 or flow_arg[n+1] ~= arg then return false end
                 elseif flow_kind[n-1] ~= 21 or ty ~= t_view_elem(local_type[arg]) then return false end
@@ -295,7 +327,10 @@ systems function flow_verify(fn: i64): bool
             elseif ty ~= 3 or arg <= n or arg >= flow_size then return false end
         else
             if first ~= limit or effect ~= flow_out[n] then return false end
-            if kind == 10 then
+            if kind == 23 then
+                if arg < locals_params or not flow_visible(top, arg) then return false end
+                top = flow_parent[arg]
+            elseif kind == 10 then
                 if n ~= 0 or arg ~= 0 then return false end
             elseif kind == 11 then
                 if function_nopoll[fn] or arg ~= 0 or (n ~= 1 and flow_kind[n+1] ~= 15) then return false end
@@ -307,7 +342,7 @@ systems function flow_verify(fn: i64): bool
         end
         effect = flow_out[n]
         if flow_effectful(kind) then effect = effect+1 end
-        if flow_effectful(kind) or kind == 14 or kind == 18 or kind == 20 then
+        if flow_effectful(kind) or kind == 14 or kind == 18 or kind == 20 or kind == 23 then
             if flow_fall[n] ~= effect then return false end
         elseif flow_fall[n] ~= -1 then return false end
         if kind == 14 or kind == 15 or kind == 16 or kind == 18 then
@@ -320,7 +355,10 @@ systems function flow_verify(fn: i64): bool
     while n < flow_size do
         local kind: i32 = flow_kind[n]
         if kind == 14 or kind == 15 or kind == 16 or kind == 18 then
-            if flow_live[n] ~= flow_live[flow_arg[n]] then return false end
+            local target: i64 = flow_live[flow_arg[n]]
+            if kind == 16 then
+                if target >= locals_params and not flow_visible(flow_live[n], target) then return false end
+            elseif flow_live[n] ~= target then return false end
         end
         n = n+1
     end
@@ -342,7 +380,7 @@ systems function flow_emit(fn: i64)
         if kind == 11 then fast_poll()
         elseif kind == 16 then flow_fix[n] = x_jmp()
         elseif kind == 15 then x_go(flow_pc[arg])
-        else
+        elseif kind ~= 23 then
             d_mark(flow_at[n])
             fast_emit(flow_begin[n], limit)
             if kind == 12 then

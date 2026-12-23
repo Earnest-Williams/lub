@@ -23,7 +23,7 @@ systems function fast_allocate(first: i64, limit: i64)
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
         elseif use == 3 or use == 5 then
             fast_reg[n] = -3
-        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or ir_right[ir_end[n]] == n then
+        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
             fast_reg[n] = -2
         else
             r = 0
@@ -154,6 +154,8 @@ systems function fast_emit(first: i64, limit: i64)
             end
             m_addr(disp)
         elseif op == 10 then m_emit_try(ir_type[a])
+        elseif op == 17 or op == 19 then emit_negate(ir_type[n], ir_site[n])
+        elseif op == 18 then emit_complement(ir_type[n])
         elseif op == 11 then x_blob("\x48\x83\xf0\x01")
         elseif op == 4 then
             m_plus_offset(i64(m_field_off[ir_right[n]]))

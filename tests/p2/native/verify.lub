@@ -127,5 +127,40 @@ systems function main(): i32
     if flow_verify(0) then return 28 end
     ir_type[1] = 5
     if not flow_verify(0) then return 29 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    local_count = 2
+    local_type[0] = 1
+    local_type[1] = 1
+    function_result[0] = 1
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    cond = flow_start(14, 5)
+    ir_add(2, 3, 0, 1, 0)
+    flow_finish(cond)
+    local bind: i64 = flow_start(12, 1)
+    ir_add(2, 1, 0, 2, 0)
+    ir_add(17, 1, 0, 1, 0)
+    flow_finish(bind)
+    local leave: i64 = flow_start(23, 1)
+    flow_finish(leave)
+    done = flow_start(13, 0)
+    ir_add(1, 1, 0, 0, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 30 end
+    ir_left[3] = 1
+    if flow_verify(0) then return 31 end
+    ir_left[3] = 0
+    flow_arg[cond] = leave
+    if flow_verify(0) then return 32 end
+    flow_arg[cond] = done
+    flow_arg[leave] = 0
+    if flow_verify(0) then return 33 end
+    flow_arg[leave] = 1
+    ir_token[2] = -1
+    if flow_verify(0) then return 34 end
     return 0
 end

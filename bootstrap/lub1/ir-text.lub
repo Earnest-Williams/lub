@@ -20,6 +20,9 @@ systems function ir_print_op(code: i32)
     if code == 12 then send_all(2, " string") return end
     if code == 13 then send_all(2, " view.len") return end
     if code == 15 then send_all(2, " slice.chk") return end
+    if code == 17 then send_all(2, " neg.chk") return end
+    if code == 18 then send_all(2, " bnot") return end
+    if code == 19 then send_all(2, " fneg") return end
     if code == 16 then send_all(2, " static.view") return end
     if code == 14 then send_all(2, " index.chk") return end
     if code == 4 then send_all(2, " field.load") return end
@@ -59,6 +62,7 @@ systems function ir_print_flow(code: i32)
     if code == 18 then send_all(2, " cbr.true") return end
     if code == 19 then send_all(2, " write.literal") return end
     if code == 21 then send_all(2, " index.addr") return end
+    if code == 23 then send_all(2, " leave") return end
     if code == 22 then send_all(2, " index.store") return end
     if code == 20 then send_all(2, " next") return end
     if code == 17 then send_all(2, " static.store") return end

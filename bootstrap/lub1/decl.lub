@@ -39,7 +39,7 @@ end
 systems function lookup_local(at: i64): i64
     local n: i64 = 0
     while n < local_count do
-        if same_name(i64(local_tok[n]), at) then return n end
+        if local_tok[n] >= 0 and same_name(i64(local_tok[n]), at) then return n end
         n = n+1
     end
     return -1
