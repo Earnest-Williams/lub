@@ -209,6 +209,7 @@ systems function t_coerces(actual: i32, wanted: i32): bool
     if kind == 4 then
         return t_flag[wanted] == 1 and t_flag[actual] == 0 and t_nonnull(wanted) == actual
     end
+    if kind == 5 then return t_len[actual] & ~t_len[wanted] == 0 end
     return false
 end
 
@@ -226,6 +227,7 @@ systems function t_zeroable(ty: i32): bool
     if kind == 1 or kind == 4 then return t_flag[ty] & 1 ~= 0 end
     if kind == 2 then return true end
     if kind == 3 then return t_zeroable(t_elem[ty]) end
+    if kind == 5 then return false end
     if m_type_errors[ty] ~= 0 then return false end
     local idx: i64 = i64(m_type_begin[ty])
     local edge: i64 = idx+i64(m_type_fields[ty])

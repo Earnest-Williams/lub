@@ -1,9 +1,19 @@
 # Lub design
 
-**Status: design direction, agreed 4 December 2026.** Implementation has
-begun: the assembly seed `lub0` and the native compiler `lub1`, with its
-first M1 forms, exist ([bootstrap](../bootstrap/README.md),
-[M1 note](j6-m1.md)). The VM, the shell and everything after M1 do not.
+**Version 0.2, 23 December 2026.** Design direction agreed on
+4 December 2026; the [version history](#version-history) lists every
+change since. This document fixes the direction. The exact rules are in
+the [specifications](../README.md#design-and-specification), and recorded
+choices are in [`decisions/`](decisions/).
+
+**Where it stands.** Milestones 1 and 2 are met: the assembly seed `lub0`
+builds the native compiler `lub1`, which rebuilds itself byte for byte and
+compiles the M1 systems tier ([bootstrap](../bootstrap/README.md),
+[M1 note](j6-m1.md), [P2 back end](p2-native.md)). Milestone 3's gates run
+in Eidolon (steps J7 and J8 of the
+[convergence plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/lub-convergence.md)).
+The VM, staging, the shell and milestone 4 do not exist yet.
+
 Lub started as the self-hosting language for
 [Eidolon](https://github.com/Earnest-Williams/eidolon). The language and its
 toolchain live here; Eidolon's integration contract (build authority, the
@@ -237,3 +247,15 @@ the acceptance tests above.
 
 Interpreter-only operation, with no run-time code generation, remains a
 supported configuration.
+
+## Version history
+
+The version changes when this document's direction or a decision in it
+changes (minor), or when only its status or wording is corrected (patch).
+The specifications carry their own status lines.
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 0.1 | 4 December 2026 | Direction agreed: two tiers, the native bootstrap with no C or C++ tools, the four milestones. |
+| 0.1.1 | 7 December 2026 | Status text corrected after the seed and `lub1` existed. |
+| 0.2 | 23 December 2026 | Versioned. Status brought up to date: milestones 1 and 2 met, milestone 3 gates in Eidolon. Points to the specification index and the decisions recorded since (0001 values, 0002 target intrinsics, 0003 polls count down, 0004 IR and library profile). No change of direction. |

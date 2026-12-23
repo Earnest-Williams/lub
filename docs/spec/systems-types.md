@@ -294,8 +294,19 @@ run and that every systems function in the chunk may read and assign. Its
 initializer must be a compile-time constant: a literal, `true`, `false`,
 an array or struct literal of constants, or `{..zero}`. An array
 literal lists exactly `N` constants, each checked against the element
-type: `systems static digits: [4]u8 = {48, 49, 50, 51}`. (`lub1` takes
-array literals of integer and `bool` constants; struct statics come later.) The bytes of a
+type: `systems static digits: [4]u8 = {48, 49, 50, 51}`. A struct static
+uses a struct literal of constants, nested to any depth:
+
+```lua
+systems static origin: Box = Box{lo = Point{x = 0, y = 0}, hi = Point{..zero}, marks = {1, 2, 3}, next = nil}
+systems static path: [3]Point = {Point{x = 1, y = 1}, Point{..zero}, Point{x = -1, y = 2}}
+```
+
+The constants are integers, `true`/`false`, `nil` for `?*T` and `?fn`
+fields, and tags for error values. `..zero` and `{..zero}` follow the
+same rules as in code: a type without a zero value (a `*T`, an error
+value) must be given. Float constants in statics, views and pointers
+other than `nil` are not available yet. The bytes of a
 static are fixed by its type and initializer, so an image containing it is
 reproducible. Systems functions still cannot capture locals; statics are
 not upvalues. Thread-local storage and statics shared with the ordinary
@@ -682,8 +693,9 @@ that already holds `16777217` exactly, with the same result.
 - `[N]T` and `[]T`/`[]const T` of every scalar, pointer, function, record
   and array type, with checked indexing, `sub`, `view`, `#`, array
   literals and `{..zero}`, as locals, fields, parameters and results;
-  integer and `bool` statics of every width and static arrays of them,
-  initialised with an array literal of constants or `{..zero}`;
+  statics of every integer width, `bool`, error values, `?*T`, records
+  and arrays of them, initialised with literals of constants or
+  `{..zero}`;
 - `fn(...)` and `?fn(...)` values: function names as values, values in
   locals, fields, arrays and views, and indirect calls through them;
 - `zero(T)` for every type that has a zero value.
@@ -700,12 +712,14 @@ gives the exact `fmod` that `%` needs.
 Since 22 December 2026 a literal on the left of a binary operator takes
 the type of the right operand (see [Literals](#literals)), and error
 unions can be caught with `catch` (see
-[systems-errors.md](systems-errors.md#catching-errors)).
+[systems-errors.md](systems-errors.md#catching-errors)). Since 23 December
+it compiles struct statics, error-value types `error(A, B)` and block-scoped
+`defer`/`errdefer`.
 `tests/forms/check.py` runs a program for each, rebuilds it
 byte-identically, checks the trap site of a literal on the left, and
-checks 30 refusals.
+checks 61 refusals.
 
-Not yet: `fma`, float statics, struct statics and float hexadecimal literals, `unsafe`,
+Not yet: `fma`, float statics and float hexadecimal literals, `unsafe`,
 `view_from`, `@align` above 16, struct equality, and the IR. `tests/l8/check_systems.py`
 checks the reference tables, a hash table of records keyed by `u64` built
 through pointers and called through a table of function values, the
