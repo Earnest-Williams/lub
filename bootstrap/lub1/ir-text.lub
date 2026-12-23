@@ -217,6 +217,11 @@ systems function ir_versions(n: i64, limit: i64)
         end
         v = v+1
     end
+    if ssa_base[n] >= 0 then
+        send_all(2, "base")
+        ir_field(ssa_base[n])
+        send_all(2, "\n")
+    end
     if ssa_bind[n] >= 0 then
         send_all(2, "bind")
         ir_field(ssa_bind[n])

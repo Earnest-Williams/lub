@@ -1,0 +1,55 @@
+--!lub
+systems static left: [3]i64 = {11, 12, 13}
+systems static right: [3]i64 = {21, 22, 23}
+
+systems function twice(x: i64): i64
+    return x+x
+end
+
+systems function write(v: []i64, f: fn(i64): i64, other: bool)
+    local dst = v
+    if other then dst = right:view() end
+    dst[1] = f(20)
+end
+
+systems function advance(v: []const i64, n: usize): i64
+    local rest = v
+    local i: usize = 0
+    while i < n do
+        rest = rest:sub(1, #rest)
+        i = i+1
+    end
+    return rest[0]
+end
+
+systems function choose(other: bool): i64
+    local p = &left[0]
+    if other then p = &right[0] end
+    p.* = p.*+1
+    return p.*
+end
+
+systems function get(other: bool): i64
+    local p = &left[0]
+    if other then p = &right[0] end
+    return p.*
+end
+
+systems function main(): i32
+    write(left:view(), twice, true)
+    if left[1] ~= 12 or right[1] ~= 40 then return 1 end
+    write(left:view(), twice, false)
+    if left[1] ~= 40 then return 2 end
+    if advance(left:view(), 0) ~= 11 or advance(right:view(), 2) ~= 23 then return 3 end
+    if choose(true) ~= 22 or choose(false) ~= 12 then return 4 end
+    local v = left:view()
+    local a = &v
+    v = right:view()
+    if a.*[0] ~= 22 then return 5 end
+    local p = &left[0]
+    local q = &p
+    p = &right[0]
+    if q.*.* ~= 22 then return 6 end
+    if get(true) ~= 22 or get(false) ~= 12 then return 7 end
+    return 0
+end

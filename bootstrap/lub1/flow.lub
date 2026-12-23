@@ -736,16 +736,30 @@ systems function flow_verify(fn: i64): bool
     return effect == ir_effect and live == local_count
 end
 
-systems static ssa_scalar: [128]bool = {..zero}
+systems static ssa_promoted: [128]bool = {..zero}
 systems static ssa_param: [524288]bool = {..zero}
 systems static ssa_bind: [4096]i64 = {..zero}
 systems static ssa_use: [8192]i64 = {..zero}
+
+systems static ssa_base: [4096]i64 = {..zero}
+
+systems function ssa_type(ty: i32): bool
+    return ir_scalar(ty) or ir_view(ty) or t_pointer_like(ty)
+end
+
+systems function ssa_operand(v: i64): i64
+    local op: i32 = ir_op[v]
+    if op == 14 then return ir_right[v] end
+    if op == 1 or op == 15 or op == 24 then return ir_left[v] end
+    return -1
+end
 
 systems function ssa_version(n: i64, slot: i64): i64
     return n*256+slot
 end
 
 systems function ssa_inputs(n: i64, slot: i64): bool
+    if flow_kind[n] == 21 and flow_arg[n] == slot then return true end
     if n == 0 and slot < locals_params then return true end
     if flow_fall[n] >= 0 and (flow_kind[n] ~= 12 or flow_arg[n] ~= slot) and ssa_param[(n+1)*128+slot] then return true end
     if flow_taken[n] >= 0 and ssa_param[flow_arg[n]*128+slot] then return true end
@@ -753,7 +767,7 @@ systems function ssa_inputs(n: i64, slot: i64): bool
     local limit: i64 = ir_count
     if n+1 < flow_size then limit = flow_begin[n+1] end
     while v < limit do
-        if ir_op[v] == 1 and ir_left[v] == slot then return true end
+        if ssa_operand(v) == slot then return true end
         if ir_op[v] == 10 and ir_right[v] ~= 0 and ssa_param[ir_right[v]*128+slot] then return true end
         v = v+1
     end
@@ -763,24 +777,27 @@ end
 systems function ssa_lower()
     local s: i64 = 0
     while s < local_count do
-        ssa_scalar[s] = ir_scalar(local_type[s])
+        ssa_promoted[s] = ssa_type(local_type[s])
         s = s+1
     end
     local v: i64 = 0
     while v < ir_count do
-        if ir_op[v] == 22 then ssa_scalar[ir_left[v]] = false end
+        if ir_op[v] == 22 then ssa_promoted[ir_left[v]] = false end
         v = v+1
     end
     local n: i64 = 0
     v = 0
     while n < flow_size do
+        ssa_base[n] = -1
+        if flow_kind[n] == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then ssa_base[n] = ssa_version(n, flow_arg[n]) end
         ssa_bind[n] = -1
-        if flow_kind[n] == 12 and ssa_scalar[flow_arg[n]] then ssa_bind[n] = ssa_version(n, flow_arg[n])+128 end
+        if flow_kind[n] == 12 and ssa_promoted[flow_arg[n]] then ssa_bind[n] = ssa_version(n, flow_arg[n])+128 end
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
         while v < limit do
             ssa_use[v] = -1
-            if ir_op[v] == 1 and ssa_scalar[ir_left[v]] then ssa_use[v] = ssa_version(n, ir_left[v]) end
+            local slot: i64 = ssa_operand(v)
+            if slot >= 0 and ssa_promoted[slot] then ssa_use[v] = ssa_version(n, slot) end
             v = v+1
         end
         s = 0
@@ -798,7 +815,7 @@ systems function ssa_lower()
             n = n-1
             s = 0
             while s < local_count do
-                if ssa_scalar[s] and not ssa_param[n*128+s] and ssa_inputs(n, s) then
+                if ssa_promoted[s] and not ssa_param[n*128+s] and ssa_inputs(n, s) then
                     ssa_param[n*128+s] = true
                     changed = true
                 end
@@ -809,26 +826,41 @@ systems function ssa_lower()
 end
 
 systems function ssa_verify(): bool
+    local slot_index: i64 = 0
+    while slot_index < local_count do
+        if ssa_promoted[slot_index] then
+            if not ssa_type(local_type[slot_index]) then return false end
+        elseif ssa_type(local_type[slot_index]) then
+            local at: i64 = 0
+            while at < ir_count and (ir_op[at] ~= 22 or ir_left[at] ~= slot_index) do at = at+1 end
+            if at == ir_count then return false end
+        end
+        slot_index = slot_index+1
+    end
     local n: i64 = 0
     local v: i64 = 0
     while n < flow_size do
         local s: i64 = 0
         while s < local_count do
             if ssa_param[n*128+s] then
-                if not ssa_scalar[s] or not ir_scalar(local_type[s]) or not flow_visible(flow_live[n], s) then return false end
+                if not ssa_promoted[s] or not flow_visible(flow_live[n], s) then return false end
             end
-            if ssa_scalar[s] and ssa_inputs(n, s) ~= ssa_param[n*128+s] then return false end
+            if ssa_promoted[s] and ssa_inputs(n, s) ~= ssa_param[n*128+s] then return false end
             s = s+1
         end
-        if flow_kind[n] == 12 and ssa_scalar[flow_arg[n]] then
+        if flow_kind[n] == 12 and ssa_promoted[flow_arg[n]] then
             if ssa_bind[n] ~= ssa_version(n, flow_arg[n])+128 then return false end
         elseif ssa_bind[n] ~= -1 then return false end
+        if flow_kind[n] == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then
+            if ssa_base[n] ~= ssa_version(n, flow_arg[n]) then return false end
+        elseif ssa_base[n] ~= -1 then return false end
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
         while v < limit do
-            if ir_op[v] == 22 and ssa_scalar[ir_left[v]] then return false end
-            if ir_op[v] == 1 and ssa_scalar[ir_left[v]] then
-                if ssa_use[v] ~= ssa_version(n, ir_left[v]) then return false end
+            if ir_op[v] == 22 and ssa_promoted[ir_left[v]] then return false end
+            local slot: i64 = ssa_operand(v)
+            if slot >= 0 and ssa_promoted[slot] then
+                if ssa_use[v] ~= ssa_version(n, slot) then return false end
             elseif ssa_use[v] ~= -1 then return false end
             v = v+1
         end
@@ -888,6 +920,7 @@ systems function flow_emit(fn: i64)
                 x_push_rax()
             elseif kind == 25 then t_store(m_field_type[arg])
             elseif kind == 21 then
+                if ssa_base[n] >= 0 then arg = ssa_base[n]%128 end
                 fast_index(arg, i64(token_lo[flow_at[n]]))
                 x_push_rax()
             elseif kind == 22 then

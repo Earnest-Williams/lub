@@ -456,13 +456,19 @@ class Function:
                 source = entry_live[block.number]
                 dest = entry_live[target]
                 require((source[:len(dest)] if kind == 16 else source) == dest, 'skipped initialization')
-        self.verify_versions()
+        self.verify_versions(layouts)
 
-    def verify_versions(self):
-        scalar = {i for i, ty in enumerate(self.slots) if ty in SCALARS}
-        scalar.difference_update(a for b in self.blocks for _, op, _, a, *_ in b.values if op == 22)
+    def verify_versions(self, layouts):
+        promoted = {i for i, ty in enumerate(self.slots)
+                    if ty in SCALARS or ty in POINTERS or ty in CALLBACKS or ty in VIEWS
+                    or layouts.shapes.get(ty, (None,))[0] in (1, 2, 4)}
+
+        def operand(op, a, b):
+            return b if op == 14 else a if op in (1, 15, 24) else None
+
+        promoted.difference_update(a for b in self.blocks for _, op, _, a, *_ in b.values if op == 22)
         live = [set() for _ in self.blocks]
-        live[0].update(scalar.intersection(range(self.arity)))
+        live[0].update(promoted.intersection(range(self.arity)))
         changed = True
         while changed:
             changed = False
@@ -471,13 +477,16 @@ class Function:
                 kind, arg, _, fall, taken, _ = block.exit
                 inputs = live[n]
                 before = len(inputs)
+                if kind == 21 and arg in promoted:
+                    inputs.add(arg)
                 if fall >= 0:
                     inputs.update(live[n+1] - ({arg} if kind == 12 else set()))
                 if taken >= 0:
                     inputs.update(live[arg])
                 for _, op, _, a, b, *_ in block.values:
-                    if op == 1 and a in scalar:
-                        inputs.add(a)
+                    slot = operand(op, a, b)
+                    if slot in promoted:
+                        inputs.add(slot)
                     if op == 10 and b:
                         inputs.update(live[b])
                 changed |= len(inputs) != before
@@ -492,18 +501,21 @@ class Function:
                 return (target, *(versions[s] for s in sorted(live[target])))
 
             for v, op, _, a, b, *_ in block.values:
-                if op == 1 and a in scalar:
-                    rows.append(('use', v, versions[a]))
+                slot = operand(op, a, b)
+                if slot in promoted:
+                    rows.append(('use', v, versions[slot]))
                 if op == 10 and b:
                     rows.append(('unwind', v, *arguments(b)))
-            if kind == 12 and arg in scalar:
+            if kind == 21 and arg in promoted:
+                rows.append(('base', versions[arg]))
+            if kind == 12 and arg in promoted:
                 versions[arg] = n*256+128+arg
                 rows.append(('bind', versions[arg]))
             if fall >= 0:
                 rows.append(('fall', *arguments(n+1)))
             if taken >= 0:
                 rows.append(('taken', *arguments(arg)))
-            require(block.versions == rows, f'scalar SSA in block {n}')
+            require(block.versions == rows, f'local SSA in block {n}')
 
 
 def parse(text):
@@ -568,7 +580,7 @@ def parse(text):
         elif tag == 'block' and fn and block is None:
             number, token = map(int, fields)
             block = Block(number, token)
-        elif tag in ('param', 'bind', 'use', 'fall', 'taken', 'unwind') and block and not block.values:
+        elif tag in ('param', 'bind', 'base', 'use', 'fall', 'taken', 'unwind') and block and not block.values:
             block.versions.append((tag, *map(int, fields)))
         elif tag == 'value' and block:
             number, op, ty, *args = fields

@@ -35,10 +35,40 @@ def check(compiler, image, source, status=0, expected=b'', trap=None):
     return dump.decode()
 
 
+def rebind_cases(dump):
+    functions = {f.name: f for f in parse(dump)[1]}
+
+    def reject(fn, row):
+        section = dump.index(f'func {fn} ')
+        original = ' '.join(map(str, row)) + '\n'
+        offset = dump.index('\n' + original, section) + 1
+        stale = ' '.join(map(str, (*row[:-1], row[-1]-256))) + '\n'
+        try:
+            parse(dump[:offset] + stale + dump[offset+len(original):])
+        except ValueError as exc:
+            assert 'local SSA' in str(exc)
+        else:
+            raise AssertionError((fn, row))
+
+    for fn, op, slot in [('write', 24, 1), ('advance', 15, 2), ('advance', 14, 2), ('get', 1, 1)]:
+        block, value = next((b, v) for b in functions[fn].blocks for v in b.values
+                            if v[1] == op and v[4 if op == 14 else 3] == slot)
+        use = ('use', value[0], block.number*256+slot)
+        assert use in block.versions
+        reject(fn, use)
+    addr = next(b for b in functions['write'].blocks if b.exit[0] == 21)
+    base = ('base', addr.number*256+3)
+    assert base in addr.versions
+    reject('write', base)
+    join = next(b for b in functions['get'].blocks if b.exit[0] == 14)
+    reject('get', next(r for r in join.versions if r[0] == 'taken'))
+    assert {r[1] % 128 for b in functions['main'].blocks for r in b.versions if r[0] == 'bind'} == {1, 3}
+
+
 def version_cases(compiler, image, dump):
     functions = {f.name: f for f in parse(dump)[1]}
     alias = functions['alias']
-    assert not any(r[0] in ('param', 'use', 'bind') for b in alias.blocks for r in b.versions)
+    assert {r[-1] % 128 for b in alias.blocks for r in b.versions if r[0] in ('param', 'use', 'bind')} == {1}
     update = functions['update']
     assignment = next(b for b in update.blocks if any(r[0] == 'unwind' for r in b.versions))
     rows = {r[0]: r for r in assignment.versions}
@@ -54,7 +84,7 @@ def version_cases(compiler, image, dump):
         try:
             parse(dump.replace(original, edited, 1))
         except ValueError as exc:
-            assert 'scalar SSA' in str(exc)
+            assert 'local SSA' in str(exc)
         else:
             raise AssertionError(tag)
     locals_ = ''.join(f'local v{i}: i32 = {i}\n' for i in range(128))
@@ -583,6 +613,8 @@ def main():
                 view_cases(compiler, image, dump)
             if path.stem == 'void':
                 void_cases(compiler, image, dump)
+            if path.stem == 'rebind':
+                rebind_cases(dump)
             if path.stem == 'versions':
                 version_cases(compiler, image, dump)
             if path.stem == 'loop':

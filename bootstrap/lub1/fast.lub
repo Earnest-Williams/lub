@@ -101,7 +101,7 @@ systems function fast_emit(first: i64, limit: i64)
     while n < limit do
         local op: i32 = ir_op[n]
         local a: i64 = ir_left[n]
-        if op == 1 and ssa_use[n] >= 0 then a = ssa_use[n]%128 end
+        if op ~= 14 and ssa_use[n] >= 0 then a = ssa_use[n]%128 end
         if op == 1 and n+1 < limit and fast_reg[n] >= 0 and signed_kind(ir_type[n]) then
             x_byte(76)
             if ir_type[n] == 1 then x_byte(99) else x_byte(139) end
@@ -218,7 +218,9 @@ systems function fast_emit(first: i64, limit: i64)
             x_blob("\x48\x89\xf2")
             t_set_value()
         elseif op == 14 then
-            fast_index(ir_right[n], ir_site[n])
+            local base: i64 = ir_right[n]
+            if ssa_use[n] >= 0 then base = ssa_use[n]%128 end
+            fast_index(base, ir_site[n])
             m_load_value(ir_type[n])
             t_set_value()
         elseif op == 21 then m_modular_cast(ir_type[n])

@@ -98,17 +98,29 @@ checks and prints these records. It never executes imported IR.
 | callback | Signature number, result type number and parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
 | block | Block number and incoming effect parameter |
-| param | Incoming scalar version |
-| use | Load definition number and its incoming scalar version |
-| bind | New scalar version defined by the block's store |
-| fall, taken | Target block and scalar versions in target parameter order |
-| unwind | Try definition number, handler block and scalar versions in handler parameter order |
+| param | Incoming local version |
+| use | Definition number and incoming local version used by a load, index, slice or indirect call |
+| base | Incoming destination view version used by index.addr |
+| bind | New local version defined by the block's store |
+| fall, taken | Target block and local versions in target parameter order |
+| unwind | Try definition number, handler block and local versions in handler parameter order |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
 | endblock | Operation, argument, input effect, fallthrough token, taken token, source byte |
 | end | Ends one function |
 
-Scalar locals and parameters whose address is never taken have a
-block-local SSA version. For slot s in block b, the incoming version
+Scalars, pointers, callbacks and views have block-local SSA versions
+when the address of the local or parameter is never taken. A view's
+pointer and length travel together. Taking the address of the variable
+itself keeps the variable in memory. Taking a pointer to an element
+does not by itself expose the view descriptor.
+
+The checked destination of an indexed write reads its view in
+`index.addr`. The following `index.store` uses the saved address.
+The `base` record names the view version at the address check, even
+when the right hand side calls another function. Fixed arrays and
+static storage have no such version.
+
+For slot s in block b, the incoming version
 is 256b + s and a store defines 256b + 128 + s. The slot selects the
 type in the function header. The entry includes every eligible argument.
 Other blocks take only live inputs, in ascending slot order. The compiler
@@ -118,7 +130,7 @@ the right hand side carries the incoming versions to the handler.
 
 The native verifier checks scope, version identities and input requirements.
 The dump verifier reconstructs the sets and checks each argument list.
-The fast backend coalesces all versions of a scalar into one frame home.
+The fast backend coalesces all versions of a local into one frame home.
 It skips the write when the successor does not need the result. The
 expression still runs, including its calls, traps and effect tokens.
 The dump retains the original load and store records for these effects.
@@ -261,7 +273,7 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-SSA for pointers and views, general block arguments,
+General block arguments independent of local slots,
 the standalone version 1 module format, complete source spans,
 reverse-postorder numbering, check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a

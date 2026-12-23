@@ -303,5 +303,36 @@ systems function main(): i32
     ssa_lower()
     ssa_bind[binding] = ssa_use[1]
     if ssa_verify() then return 69 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    locals_params = 1
+    local_type[0] = 6
+    function_result[0] = 4
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local address: i64 = flow_start(21, 0)
+    ir_add(2, 5, 0, 0, 0)
+    flow_finish(address)
+    local write: i64 = flow_start(22, 0)
+    ir_add(2, 4, 0, 12, 0)
+    flow_finish(write)
+    done = flow_start(13, 0)
+    ir_add(2, 5, 0, 0, 0)
+    ir_add(14, 4, 0, 2, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 70 end
+    ssa_lower()
+    if not ssa_verify() or ssa_base[address] < 0 or ssa_use[3] < 0 then return 71 end
+    ssa_base[address] = ssa_use[3]
+    if ssa_verify() then return 72 end
+    ssa_lower()
+    ssa_use[3] = -1
+    if ssa_verify() then return 73 end
+    ssa_lower()
+    ssa_promoted[0] = false
+    if ssa_verify() then return 74 end
     return 0
 end
