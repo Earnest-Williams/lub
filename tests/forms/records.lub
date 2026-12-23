@@ -1,0 +1,61 @@
+--!lub
+struct Point
+    x: i32
+    y: i32
+end
+
+struct Box
+    lo: Point
+    hi: Point
+    tag: u8
+    on: bool
+    marks: [3]u16
+    next: ?*Box
+    why: error(Late)
+end
+
+@packed struct Tight
+    a: u8
+    b: u64
+end
+
+error Late Soon Never end
+
+systems static origin: Point = Point{x = 0, y = 0}
+systems static p: Point = Point{y = -5, x = 7}
+systems static box: Box = Box{lo = Point{x = 1, y = 2}, hi = Point{..zero}, tag = 200, on = true, marks = {1, 0, 65535}, next = nil, why = Late.Never}
+systems static half: Box = Box{tag = 9, why = Late.Soon, ..zero}
+systems static path: [3]Point = {Point{x = 1, y = 1}, Point{..zero}, Point{x = -1, y = 2147483647}}
+systems static grid: [2][2]i64 = {{1, 2}, {3, -4}}
+systems static none: [4]Point = {..zero}
+systems static tight: Tight = Tight{a = 255, b = 18446744073709551615}
+systems static last: error(Late) = Late.Soon
+systems static link: ?*Box = nil
+
+systems function area(q: Point): i64
+    return i64(q.x) * i64(q.y)
+end
+
+systems function main(): i32
+    if origin.x ~= 0 or p.x ~= 7 or p.y ~= -5 then return 1 end
+    if box.lo.y ~= 2 or box.hi.x ~= 0 or box.tag ~= 200 or not box.on then return 2 end
+    if box.marks[0] ~= 1 or box.marks[2] ~= 65535 or box.next ~= nil then return 3 end
+    if box.why ~= Late.Never or half.tag ~= 9 or half.lo.x ~= 0 then return 4 end
+    if path[0].x ~= 1 or path[2].y ~= 2147483647 or #path ~= 3 then return 5 end
+    if grid[1][1] ~= -4 or grid[0][1] ~= 2 then return 6 end
+    if none[3].y ~= 0 then return 7 end
+    if tight.a ~= 255 or tight.b ~= 18446744073709551615 then return 8 end
+    if last ~= Late.Soon then return 9 end
+    if area(p) ~= -35 then return 10 end
+    p.x = 3
+    box.lo = p
+    path[1] = Point{x = 4, y = 5}
+    last = Late.Never
+    link = &box
+    if box.lo.x ~= 3 or path[1].y ~= 5 or last ~= Late.Never then return 11 end
+    if must(link).tag ~= 200 then return 12 end
+    local copy: Box = box
+    copy.tag = 1
+    if box.tag ~= 200 then return 13 end
+    return 0
+end

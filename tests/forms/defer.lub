@@ -1,0 +1,131 @@
+--!lub
+error Fail Bad end
+
+systems static trail: [64]u8 = {..zero}
+systems static n: usize = 0
+
+systems function mark(c: u8)
+    trail[n] = c
+    n = n + 1
+end
+
+struct Pair
+    a: i64
+    b: i64
+end
+
+systems function simple(): i64
+    defer mark(65)
+    mark(66)
+    defer mark(67)
+    return 1
+end
+
+systems function nested(k: i64)
+    defer mark(97)
+    if k > 0 then
+        defer mark(98)
+        mark(99)
+    end
+    mark(100)
+end
+
+systems function loop()
+    local i: i64 = 0
+    while i < 3 do
+        defer mark(48 + u8(i))
+        i = i + 1
+        if i == 2 then
+            defer mark(120)
+            break
+        end
+    end
+    mark(121)
+end
+
+systems function work(k: i64): !Fail(i64)
+    defer mark(68)
+    errdefer mark(69)
+    if k == 0 then return error(Fail.Bad) end
+    return k * 2
+end
+
+systems function chain(k: i64): !Fail(i64)
+    errdefer mark(70)
+    defer mark(71)
+    local v = try work(k)
+    return v + 1
+end
+
+systems function passthrough(k: i64): !Fail(i64)
+    errdefer mark(72)
+    return work(k)
+end
+
+systems function value_first(): i64
+    local x: i64 = 5
+    defer x = 100
+    return x
+end
+
+systems function pair_first(): Pair
+    local p: Pair = Pair{a = 1, b = 2}
+    defer p.a = 50
+    return p
+end
+
+systems function view_first(): []const u8
+    local s: []const u8 = "abc"
+    defer s = "z"
+    return s
+end
+
+systems function guarded(k: i64): !Fail
+    defer if k > 5 then mark(90) end
+    errdefer work(k) catch e
+        mark(91)
+    end
+    if k == 7 then return error(Fail.Bad) end
+    return
+end
+
+systems function check(want: []const u8): bool
+    if n ~= #want then return false end
+    local i: usize = 0
+    while i < n do
+        if trail[i] ~= want[i] then return false end
+        i = i + 1
+    end
+    n = 0
+    return true
+end
+
+systems function main(): i32
+    if simple() ~= 1 or not check("BCA") then return 1 end
+    nested(1)
+    if not check("cbda") then return 2 end
+    nested(0)
+    if not check("da") then return 3 end
+    loop()
+    if not check("1x2y") then return 4 end
+    local r = work(3) catch e end
+    if r ~= 6 or not check("D") then return 5 end
+    local q = work(0) catch e end
+    if q ~= 0 or not check("ED") then return 6 end
+    local c = chain(0) catch e end
+    if not check("EDGF") then return 7 end
+    local d = chain(2) catch e end
+    if d ~= 5 or not check("DG") then return 8 end
+    local p1 = passthrough(0) catch e end
+    if not check("EDH") then return 9 end
+    local p2 = passthrough(4) catch e end
+    if p2 ~= 8 or not check("D") then return 10 end
+    if value_first() ~= 5 then return 11 end
+    local pf = pair_first()
+    if pf.a ~= 1 or pf.b ~= 2 then return 12 end
+    local vf = view_first()
+    if #vf ~= 3 or vf[2] ~= 99 then return 13 end
+    guarded(7) catch e end
+    if not check("DZ") then return 14 end
+    return 0
+end

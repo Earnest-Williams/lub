@@ -1,4 +1,4 @@
-"""lub1 forms: static array literals, literal typing on the left, and catch.
+"""lub1 forms: static literals, literal typing, catch, error values and defer.
 
 Runs the three programs in this directory with the Linux compiler (and,
 when given, the Eidolon-target compiler and the ELF admission tool),
@@ -14,7 +14,15 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-PROGRAMS = ("statics.lub", "literals.lub", "catch.lub", "catch_payloads.lub")
+PROGRAMS = (
+    "statics.lub",
+    "literals.lub",
+    "catch.lub",
+    "catch_payloads.lub",
+    "records.lub",
+    "error_values.lub",
+    "defer.lub",
+)
 REFUSAL = b"lub1: invalid or unsupported source at byte "
 TRAP = re.compile(rb"lub1: (\S+ overflow) '(.)' at byte (\d+)\n")
 
@@ -89,6 +97,61 @@ CATCH_REFUSALS: list[tuple[str, str]] = [
     ("uncaught union statement", "check(3)"),
     ("catch is reserved", "local catch: i64 = 1"),
     ("error value as an integer", 'local n = parse("") catch e local k: i64 = e end'),
+]
+
+
+RECORDS = (
+    "--!lub\n"
+    "error Late Soon end\n"
+    "error Other X end\n"
+    "struct Point\n    x: i32\n    y: i32\nend\n"
+    "struct Link\n    to: *Point\nend\n"
+    "struct Stamp\n    at: i64\n    why: error(Late)\nend\n"
+    "struct Real\n    r: f64\nend\n"
+)
+
+RECORD_REFUSALS: list[tuple[str, str]] = [
+    ("missing field", "systems static p: Point = Point{x = 1}"),
+    ("repeated field", "systems static p: Point = Point{x = 1, x = 2, y = 3}"),
+    ("unknown field", "systems static p: Point = Point{x = 1, z = 2}"),
+    ("wrong record name", "systems static p: Point = Link{to = nil}"),
+    ("bare braces for a record", "systems static p: Point = {..zero}"),
+    ("field out of range", "systems static p: Point = Point{x = 2147483648, y = 0}"),
+    ("non-null pointer field", "systems static l: Link = Link{to = nil}"),
+    ("zero leaves a pointer", "systems static l: Link = Link{..zero}"),
+    ("zero leaves an error", "systems static s: Stamp = Stamp{at = 1, ..zero}"),
+    ("float field", "systems static r: Real = Real{r = 1.0}"),
+    ("short record array", "systems static ps: [2]Point = {Point{x = 1, y = 2}}"),
+    ("tag outside the set", "systems static s: Stamp = Stamp{at = 1, why = Other.X}"),
+    ("trailing comma in a record", "systems static p: Point = Point{x = 1, y = 2,}"),
+    ("view static", 'systems static v: []const u8 = "abc"'),
+]
+
+ERROR_VALUE_REFUSALS: list[tuple[str, str]] = [
+    (
+        "narrowing to fewer sets",
+        "local w: error(ParseError, IoError) = IoError.Closed\n"
+        "    local n: error(ParseError) = w",
+    ),
+    ("repeated set", "local w: error(ParseError, ParseError) = ParseError.Empty"),
+    ("unknown set", "local w: error(Nope) = ParseError.Empty"),
+    ("empty set list", "local w: error() = ParseError.Empty"),
+    ("zero of an error value", "local w = zero(error(ParseError))"),
+    ("zeroed error array", "local w: [2]error(ParseError) = {..zero}"),
+    ("tag outside a typed value", "local w: error(ParseError) = IoError.Closed"),
+    ("integer into an error value", "local w: error(ParseError) = 1"),
+]
+
+DEFER_REFUSALS: list[tuple[str, str]] = [
+    ("return in a defer", "defer return 0"),
+    ("break in a defer", "while true do\n        defer break\n    end"),
+    ("local in a defer", "defer local k = 1"),
+    ("defer in a defer", "defer defer plain()"),
+    ("empty defer", "defer"),
+    ("errdefer without an error result", "errdefer plain()"),
+    ("try in a defer", 'defer try parse("")'),
+    ("uncaught union in a defer", "defer check(3)"),
+    ("return inside a deferred block", "defer if true then return 0 end"),
 ]
 
 
@@ -173,8 +236,32 @@ def check_refusals(compiler: Path) -> None:
         )
         if not refused(compiler, source):
             raise AssertionError(("catch", name))
-    total = len(STATIC_REFUSALS) + len(LITERAL_REFUSALS) + len(CATCH_REFUSALS)
-    print(f"forms: {total} ill-formed statics, literals and catch blocks refused")
+    for name, decl in RECORD_REFUSALS:
+        if not refused(compiler, RECORDS + decl + "\n" + main):
+            raise AssertionError(("record", name))
+    for name, body in ERROR_VALUE_REFUSALS + DEFER_REFUSALS:
+        source = (
+            ERRORS
+            + "systems function main(): i32\n    "
+            + body
+            + "\n    return 0\nend\n"
+        )
+        if not refused(compiler, source):
+            raise AssertionError(("error value or defer", name))
+    total = sum(
+        len(group)
+        for group in (
+            STATIC_REFUSALS,
+            LITERAL_REFUSALS,
+            CATCH_REFUSALS,
+            RECORD_REFUSALS,
+            ERROR_VALUE_REFUSALS,
+            DEFER_REFUSALS,
+        )
+    )
+    print(
+        f"forms: {total} ill-formed statics, literals, catch, error values and defers refused"
+    )
 
 
 def main() -> None:

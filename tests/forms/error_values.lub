@@ -1,0 +1,51 @@
+--!lub
+error ParseError Empty BadDigit end
+error IoError Closed end
+
+struct Failure
+    code: i64
+    why: error(ParseError, IoError)
+end
+
+systems function parse(s: []const u8): !ParseError(i64)
+    if #s == 0 then return error(ParseError.Empty) end
+    if s[0] < 48 then return error(ParseError.BadDigit) end
+    return i64(s[0] - 48)
+end
+
+systems function name(e: error(ParseError, IoError)): i64
+    if e == ParseError.Empty then return 1 end
+    if e == ParseError.BadDigit then return 2 end
+    if e == IoError.Closed then return 3 end
+    return 9
+end
+
+systems function first_error(s: []const u8): error(ParseError)
+    local n = parse(s) catch e
+        return e
+    end
+    return ParseError.Empty
+end
+
+systems function raise(e: error(ParseError)): !ParseError!IoError(i64)
+    return error(e)
+end
+
+systems function main(): i32
+    local a = first_error("!")
+    if name(a) ~= 2 then return 1 end
+    local f: Failure = Failure{code = 7, why = a}
+    if f.why ~= ParseError.BadDigit or f.code ~= 7 then return 2 end
+    f.why = IoError.Closed
+    if name(f.why) ~= 3 then return 3 end
+    local wide: error(ParseError, IoError) = a
+    if wide ~= a then return 4 end
+    local list: [2]error(ParseError, IoError) = {ParseError.Empty, IoError.Closed}
+    if name(list[0]) + name(list[1]) ~= 4 then return 5 end
+    local r = raise(a) catch e
+        if e ~= ParseError.BadDigit then return 6 end
+        r = 5
+    end
+    if r ~= 5 then return 7 end
+    return 0
+end
