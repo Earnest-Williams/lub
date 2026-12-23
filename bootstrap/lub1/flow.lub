@@ -736,6 +736,107 @@ systems function flow_verify(fn: i64): bool
     return effect == ir_effect and live == local_count
 end
 
+systems static ssa_scalar: [128]bool = {..zero}
+systems static ssa_param: [524288]bool = {..zero}
+systems static ssa_bind: [4096]i64 = {..zero}
+systems static ssa_use: [8192]i64 = {..zero}
+
+systems function ssa_version(n: i64, slot: i64): i64
+    return n*256+slot
+end
+
+systems function ssa_inputs(n: i64, slot: i64): bool
+    if n == 0 and slot < locals_params then return true end
+    if flow_fall[n] >= 0 and (flow_kind[n] ~= 12 or flow_arg[n] ~= slot) and ssa_param[(n+1)*128+slot] then return true end
+    if flow_taken[n] >= 0 and ssa_param[flow_arg[n]*128+slot] then return true end
+    local v: i64 = flow_begin[n]
+    local limit: i64 = ir_count
+    if n+1 < flow_size then limit = flow_begin[n+1] end
+    while v < limit do
+        if ir_op[v] == 1 and ir_left[v] == slot then return true end
+        if ir_op[v] == 10 and ir_right[v] ~= 0 and ssa_param[ir_right[v]*128+slot] then return true end
+        v = v+1
+    end
+    return false
+end
+
+systems function ssa_lower()
+    local s: i64 = 0
+    while s < local_count do
+        ssa_scalar[s] = ir_scalar(local_type[s])
+        s = s+1
+    end
+    local v: i64 = 0
+    while v < ir_count do
+        if ir_op[v] == 22 then ssa_scalar[ir_left[v]] = false end
+        v = v+1
+    end
+    local n: i64 = 0
+    v = 0
+    while n < flow_size do
+        ssa_bind[n] = -1
+        if flow_kind[n] == 12 and ssa_scalar[flow_arg[n]] then ssa_bind[n] = ssa_version(n, flow_arg[n])+128 end
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        while v < limit do
+            ssa_use[v] = -1
+            if ir_op[v] == 1 and ssa_scalar[ir_left[v]] then ssa_use[v] = ssa_version(n, ir_left[v]) end
+            v = v+1
+        end
+        s = 0
+        while s < local_count do
+            ssa_param[n*128+s] = false
+            s = s+1
+        end
+        n = n+1
+    end
+    local changed: bool = true
+    while changed do
+        changed = false
+        n = flow_size
+        while n > 0 do
+            n = n-1
+            s = 0
+            while s < local_count do
+                if ssa_scalar[s] and not ssa_param[n*128+s] and ssa_inputs(n, s) then
+                    ssa_param[n*128+s] = true
+                    changed = true
+                end
+                s = s+1
+            end
+        end
+    end
+end
+
+systems function ssa_verify(): bool
+    local n: i64 = 0
+    local v: i64 = 0
+    while n < flow_size do
+        local s: i64 = 0
+        while s < local_count do
+            if ssa_param[n*128+s] then
+                if not ssa_scalar[s] or not ir_scalar(local_type[s]) or not flow_visible(flow_live[n], s) then return false end
+            end
+            if ssa_scalar[s] and ssa_inputs(n, s) ~= ssa_param[n*128+s] then return false end
+            s = s+1
+        end
+        if flow_kind[n] == 12 and ssa_scalar[flow_arg[n]] then
+            if ssa_bind[n] ~= ssa_version(n, flow_arg[n])+128 then return false end
+        elseif ssa_bind[n] ~= -1 then return false end
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        while v < limit do
+            if ir_op[v] == 22 and ssa_scalar[ir_left[v]] then return false end
+            if ir_op[v] == 1 and ssa_scalar[ir_left[v]] then
+                if ssa_use[v] ~= ssa_version(n, ir_left[v]) then return false end
+            elseif ssa_use[v] ~= -1 then return false end
+            v = v+1
+        end
+        n = n+1
+    end
+    return true
+end
+
 systems function flow_emit(fn: i64)
     local frame: i64 = fast_entry(fn)
     local slots: i64 = local_count
@@ -776,6 +877,8 @@ systems function flow_emit(fn: i64)
                 end
                 if ty == 10 then
                     if arg == introduced then avx_bind_local(arg) else avx_set_local(arg) end
+                elseif ssa_bind[n] >= 0 then
+                    if ssa_param[(n+1)*128+arg] then x_store_slot(ssa_bind[n]%128, ty) end
                 else x_store_slot(arg, ty) end
                 if arg == introduced then introduced = introduced+1 end
             elseif kind == 27 then x_push_rax()

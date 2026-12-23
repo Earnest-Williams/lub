@@ -99,6 +99,7 @@ class Block:
     token: int
     values: list = field(default_factory=list)
     exit: tuple = ()
+    versions: list = field(default_factory=list)
 
 
 @dataclass
@@ -455,6 +456,54 @@ class Function:
                 source = entry_live[block.number]
                 dest = entry_live[target]
                 require((source[:len(dest)] if kind == 16 else source) == dest, 'skipped initialization')
+        self.verify_versions()
+
+    def verify_versions(self):
+        scalar = {i for i, ty in enumerate(self.slots) if ty in SCALARS}
+        scalar.difference_update(a for b in self.blocks for _, op, _, a, *_ in b.values if op == 22)
+        live = [set() for _ in self.blocks]
+        live[0].update(scalar.intersection(range(self.arity)))
+        changed = True
+        while changed:
+            changed = False
+            for block in reversed(self.blocks):
+                n = block.number
+                kind, arg, _, fall, taken, _ = block.exit
+                inputs = live[n]
+                before = len(inputs)
+                if fall >= 0:
+                    inputs.update(live[n+1] - ({arg} if kind == 12 else set()))
+                if taken >= 0:
+                    inputs.update(live[arg])
+                for _, op, _, a, b, *_ in block.values:
+                    if op == 1 and a in scalar:
+                        inputs.add(a)
+                    if op == 10 and b:
+                        inputs.update(live[b])
+                changed |= len(inputs) != before
+
+        for block in self.blocks:
+            n = block.number
+            kind, arg, _, fall, taken, _ = block.exit
+            versions = {s: n*256+s for s in sorted(live[n])}
+            rows = [('param', version) for version in versions.values()]
+
+            def arguments(target):
+                return (target, *(versions[s] for s in sorted(live[target])))
+
+            for v, op, _, a, b, *_ in block.values:
+                if op == 1 and a in scalar:
+                    rows.append(('use', v, versions[a]))
+                if op == 10 and b:
+                    rows.append(('unwind', v, *arguments(b)))
+            if kind == 12 and arg in scalar:
+                versions[arg] = n*256+128+arg
+                rows.append(('bind', versions[arg]))
+            if fall >= 0:
+                rows.append(('fall', *arguments(n+1)))
+            if taken >= 0:
+                rows.append(('taken', *arguments(arg)))
+            require(block.versions == rows, f'scalar SSA in block {n}')
 
 
 def parse(text):
@@ -519,6 +568,8 @@ def parse(text):
         elif tag == 'block' and fn and block is None:
             number, token = map(int, fields)
             block = Block(number, token)
+        elif tag in ('param', 'bind', 'use', 'fall', 'taken', 'unwind') and block and not block.values:
+            block.versions.append((tag, *map(int, fields)))
         elif tag == 'value' and block:
             number, op, ty, *args = fields
             block.values.append((int(number), OP_ID[op], TYPE_ID[ty], *map(int, args)))
@@ -559,6 +610,7 @@ def render(module):
         lines.append(('nopoll func' if f.nopoll else 'func', f.name, f.number, TYPES[f.result], f.arity, *(TYPES[t] for t in f.slots)))
         for b in f.blocks:
             lines.append(('block', b.number, b.token))
+            lines.extend(b.versions)
             for number, op, ty, *args in b.values:
                 lines.append(('value', number, OPS[op], TYPES[ty], *args))
             lines.append(('endblock', FLOW[b.exit[0]], *b.exit[1:]))

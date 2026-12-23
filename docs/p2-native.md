@@ -98,9 +98,31 @@ checks and prints these records. It never executes imported IR.
 | callback | Signature number, result type number and parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
 | block | Block number and incoming effect parameter |
+| param | Incoming scalar version |
+| use | Load definition number and its incoming scalar version |
+| bind | New scalar version defined by the block's store |
+| fall, taken | Target block and scalar versions in target parameter order |
+| unwind | Try definition number, handler block and scalar versions in handler parameter order |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
 | endblock | Operation, argument, input effect, fallthrough token, taken token, source byte |
 | end | Ends one function |
+
+Scalar locals and parameters whose address is never taken have a
+block-local SSA version. For slot s in block b, the incoming version
+is 256b + s and a store defines 256b + 128 + s. The slot selects the
+type in the function header. The entry includes every eligible argument.
+Other blocks take only live inputs, in ascending slot order. The compiler
+propagates demand backwards through loops until the sets stop changing.
+An assignment forwards its new version on success. An unwind edge from
+the right hand side carries the incoming versions to the handler.
+
+The native verifier checks scope, version identities and input requirements.
+The dump verifier reconstructs the sets and checks each argument list.
+The fast backend coalesces all versions of a scalar into one frame home.
+It skips the write when the successor does not need the result. The
+expression still runs, including its calls, traps and effect tokens.
+The dump retains the original load and store records for these effects.
+Address-taken locals remain in memory throughout the function.
 
 An ordered operation defines the next effect number. Each new block
 starts with a fresh parameter. The fallthrough target is the next
@@ -239,7 +261,7 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-Locals still use memory homes across blocks. General SSA block arguments,
+SSA for pointers and views, general block arguments,
 the standalone version 1 module format, complete source spans,
 reverse-postorder numbering, check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a

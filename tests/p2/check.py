@@ -35,6 +35,36 @@ def check(compiler, image, source, status=0, expected=b'', trap=None):
     return dump.decode()
 
 
+def version_cases(compiler, image, dump):
+    functions = {f.name: f for f in parse(dump)[1]}
+    alias = functions['alias']
+    assert not any(r[0] in ('param', 'use', 'bind') for b in alias.blocks for r in b.versions)
+    update = functions['update']
+    assignment = next(b for b in update.blocks if any(r[0] == 'unwind' for r in b.versions))
+    rows = {r[0]: r for r in assignment.versions}
+    old, new = rows['unwind'][-1], rows['bind'][1]
+    assert old != new and rows['fall'][-1] == new and old % 128 == new % 128 == 1
+    for tag, replacement in [('unwind', new), ('fall', old), ('use', new),
+                             ('bind', old), ('param', new), ('taken', new)]:
+        row = rows[tag] if tag in rows else next(r for b in update.blocks for r in b.versions
+                                                if r[0] == tag and len(r) > 2)
+        original = ' '.join(map(str, row)) + '\n'
+        edited = ' '.join(map(str, (*row[:-1], replacement))) + '\n'
+        assert original in dump and original != edited
+        try:
+            parse(dump.replace(original, edited, 1))
+        except ValueError as exc:
+            assert 'scalar SSA' in str(exc)
+        else:
+            raise AssertionError(tag)
+    locals_ = ''.join(f'local v{i}: i32 = {i}\n' for i in range(128))
+    wide = '--!lub\nsystems function main(): i32\n' + locals_ + 'return v127-v0 end\n'
+    check(compiler, image, wide.encode(), 127)
+    source = b'--!lub\nsystems function main(): i32 local x: i32 = 99 x = 0 return x end\n'
+    check(compiler, image, source)
+    assert run(['objdump', '-d', image])[0].count(b'mov    %rax,-0x10(%rbp)') == 1
+
+
 def malformed(dump):
     lines = dump.splitlines()
     for prefix, field, replacement in [
@@ -553,8 +583,13 @@ def main():
                 view_cases(compiler, image, dump)
             if path.stem == 'void':
                 void_cases(compiler, image, dump)
+            if path.stem == 'versions':
+                version_cases(compiler, image, dump)
             if path.stem == 'loop':
                 malformed(dump)
+                back = next(b for b in parse(dump)[1][0].blocks if b.exit[0] == 15)
+                edge = next(r for r in back.versions if r[0] == 'taken')
+                assert edge[2:] == tuple(back.number*256+s for s in range(3))
             if path.stem == 'direct':
                 asm = run(['objdump', '-d', image])[0]
                 assert b'add    %r8d,%eax' in asm and b'cmp    %rax,%r8' in asm

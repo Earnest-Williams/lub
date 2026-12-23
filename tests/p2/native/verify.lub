@@ -275,5 +275,33 @@ systems function main(): i32
     if not ir_verify(0, 3, 0, 3, false) then return 63 end
     ir_token[2] = -1
     if ir_verify(0, 3, 0, 3, false) then return 64 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    local_count = 1
+    locals_params = 0
+    local_type[0] = 1
+    function_result[0] = 1
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local binding: i64 = flow_start(12, 0)
+    ir_add(2, 1, 0, 42, 0)
+    flow_finish(binding)
+    done = flow_start(13, 0)
+    ir_add(1, 1, 0, 0, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 65 end
+    ssa_lower()
+    if not ssa_verify() then return 66 end
+    ssa_use[1] = ssa_bind[binding]
+    if ssa_verify() then return 67 end
+    ssa_lower()
+    ssa_param[done*128] = false
+    if ssa_verify() then return 68 end
+    ssa_lower()
+    ssa_bind[binding] = ssa_use[1]
+    if ssa_verify() then return 69 end
     return 0
 end

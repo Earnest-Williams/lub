@@ -60,6 +60,7 @@ end
 systems function ir_add(op: i32, ty: i32, site: i64, left: i64, right: i64): i32
     local n: i64 = ir_count
     if n >= i64(#ir_op) then return -1 end
+    ssa_use[n] = -1
     ir_op[n] = op
     ir_type[n] = ty
     ir_site[n] = site

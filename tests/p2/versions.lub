@@ -1,0 +1,45 @@
+--!lub
+error Failure Bad end
+systems static seen: i64 = 0
+
+systems function mark(x: i64): i64
+    seen = x
+    return x
+end
+
+systems function read(k: i64): !Failure(i64)
+    if k == 0 then return error(Failure.Bad) end
+    return k
+end
+
+systems function update(k: i64): !Failure(i64)
+    local x: i64 = 9
+    errdefer mark(x)
+    x = try read(k)
+    return x
+end
+
+systems function dead(): i64
+    local x: i64 = mark(17)
+    x = 21
+    return x
+end
+
+systems function alias(): i64
+    local x: i64 = 12
+    local p = &x
+    x = 42
+    return p.*
+end
+
+systems function main(): i32
+    local bad = update(0) catch e
+        if e ~= Failure.Bad then return 1 end
+    end
+    if bad ~= 0 or seen ~= 9 then return 2 end
+    local good = update(7) catch e return 3 end
+    if good ~= 7 or seen ~= 9 then return 4 end
+    if dead() ~= 21 or seen ~= 17 then return 5 end
+    if alias() ~= 42 then return 6 end
+    return 0
+end

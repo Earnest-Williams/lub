@@ -180,6 +180,58 @@ systems function ir_requested(): bool
     return source_size >= 15 and same_text(0, 15, "--!lub\n--!dump\n")
 end
 
+systems function ir_arguments(n: i64, target: i64, normal: bool)
+    ir_field(target)
+    local s: i64 = 0
+    while s < local_count do
+        if ssa_param[target*128+s] then
+            if normal and ssa_bind[n] >= 0 and flow_arg[n] == s then ir_field(ssa_bind[n])
+            else ir_field(ssa_version(n, s)) end
+        end
+        s = s+1
+    end
+    send_all(2, "\n")
+end
+
+systems function ir_versions(n: i64, limit: i64)
+    local s: i64 = 0
+    while s < local_count do
+        if ssa_param[n*128+s] then
+            send_all(2, "param")
+            ir_field(ssa_version(n, s))
+            send_all(2, "\n")
+        end
+        s = s+1
+    end
+    local v: i64 = flow_begin[n]
+    while v < limit do
+        if ssa_use[v] >= 0 then
+            send_all(2, "use")
+            ir_field(v)
+            ir_field(ssa_use[v])
+            send_all(2, "\n")
+        elseif ir_op[v] == 10 and ir_right[v] ~= 0 then
+            send_all(2, "unwind")
+            ir_field(v)
+            ir_arguments(n, ir_right[v], false)
+        end
+        v = v+1
+    end
+    if ssa_bind[n] >= 0 then
+        send_all(2, "bind")
+        ir_field(ssa_bind[n])
+        send_all(2, "\n")
+    end
+    if flow_fall[n] >= 0 then
+        send_all(2, "fall")
+        ir_arguments(n, n+1, true)
+    end
+    if flow_taken[n] >= 0 then
+        send_all(2, "taken")
+        ir_arguments(n, flow_arg[n], false)
+    end
+end
+
 systems function ir_dump(fn: i64)
     if not ir_requested() then return end
     ir_layouts()
@@ -206,6 +258,7 @@ systems function ir_dump(fn: i64)
         ir_field(n)
         ir_field(flow_in[n])
         send_all(2, "\n")
+        ir_versions(n, limit)
         while i < limit do
             send_all(2, "value")
             ir_field(i)

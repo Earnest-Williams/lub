@@ -331,6 +331,8 @@ systems function compile_proc(fn: i64)
     locals_params = i64(function_arity[fn])
     if flow_lower(fn) then
         if not flow_verify(fn) then ir_failed("function", i64(function_pos[fn])) end
+        ssa_lower()
+        if not ssa_verify() then ir_failed("scalar SSA", i64(function_pos[fn])) end
         ir_dump(fn)
         flow_emit(fn)
         need(13)
