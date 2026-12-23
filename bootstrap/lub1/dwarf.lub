@@ -9,13 +9,16 @@ systems static d_ep_count: i64 = 0
 systems static d_ep_pc: [1048576]i32 = {..zero}
 systems static d_source_at: i64 = 0
 systems static d_source_line: i64 = 1
-systems static d_section: [9]i32 = {..zero}
-systems static d_section_end: [9]i32 = {..zero}
-systems static d_section_name: [9]i32 = {..zero}
+systems static d_section: [10]i32 = {..zero}
+systems static d_section_end: [10]i32 = {..zero}
+systems static d_section_name: [10]i32 = {..zero}
 systems static d_sym_name: [4096]i32 = {..zero}
 systems static d_reloc_count: i64 = 0
 systems static d_reloc_at: [32768]i32 = {..zero}
 systems static d_reloc_pc: [32768]i32 = {..zero}
+systems static d_check_words: [1572864]i32 = {..zero}
+systems static d_checks: i64 = 0
+systems static d_sections: i64 = 9
 systems static d_shoff: i64 = 0
 
 systems function d_line(at: i64): i64
@@ -303,6 +306,17 @@ systems function d_build()
     d_lines()
     d_frames()
     d_symbols()
+    if d_checks > 0 then
+        d_sections = 10
+        d_start_section(9)
+        d_nul("fixed-index-v1")
+        local word: i64 = 0
+        while word < d_checks do
+            d_word(i64(d_check_words[word]), 4)
+            word = word+1
+        end
+        d_end_section(9)
+    end
     d_start_section(8)
     add_constant_byte(0)
     d_section_word(1, ".text")
@@ -313,11 +327,12 @@ systems function d_build()
     d_section_word(6, ".strtab")
     d_section_word(7, ".symtab")
     d_section_word(8, ".shstrtab")
+    if d_checks > 0 then d_section_word(9, ".debug_lub_checks") end
     d_end_section(8)
     d_align(8)
     d_shoff = constants_size
     local idx: i64 = 0
-    while idx < 9*8 do
+    while idx < d_sections*8 do
         d_word(0, 8)
         idx = idx+1
     end
@@ -362,4 +377,5 @@ systems function d_fix()
     d_section_header(6, 3, 0, 0)
     d_section_header(7, 2, 0, 0)
     d_section_header(8, 3, 0, 0)
+    if d_checks > 0 then d_section_header(9, 1, 0, 0) end
 end

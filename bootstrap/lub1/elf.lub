@@ -67,7 +67,7 @@ systems function output_elf()
     if m_mode then
         fields(40, elf_header_len+d_shoff, 8)
         fields(58, 64, 2)
-        fields(60, 9, 2)
+        fields(60, d_sections, 2)
         fields(62, 8, 2)
     end
     load_header(64, 4, 0, elf_ro_end, elf_ro_end)

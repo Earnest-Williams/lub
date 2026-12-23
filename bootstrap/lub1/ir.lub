@@ -995,7 +995,7 @@ systems function ir_attempt(wanted: i32): i32
         return -1
     end
     if not ir_verify(0, ir_count, 0, ir_effect, false) then ir_failed("expression", saved) end
-    fast_emit(0, ir_count)
+    fast_emit(0, ir_count, false)
     return ty
 end
 

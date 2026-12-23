@@ -2,12 +2,13 @@ import argparse
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 import re
+import struct
 import subprocess
 import sys
 
 from p2_declarations import TABLES, declaration, validate
 from p2_effects import Contracts, callback_attributes
-from p2_ir import ORDERED_EXITS, Block, decode, render, require, verify
+from p2_ir import OPS, ORDERED_EXITS, Block, decode, render, require, verify
 
 
 DIRECTIVES = b'--!dump\n--!sites\n'
@@ -114,6 +115,68 @@ def float_bits(row, printing):
     return ' '.join(fields)
 
 
+def check_log(layouts, functions):
+    def extent(slot):
+        if slot < 0:
+            entry = layouts[slot]
+            if len(entry) == 2:
+                return entry[1]
+            ty = entry[0]
+        else:
+            ty = fn.slots[slot]
+        shape = layouts.shapes.get(ty)
+        return shape[2] if shape and shape[0] == 3 else 0
+
+    def prove(op, index, length, span):
+        operand = values[index]
+        if operand[1] == 38:
+            operand = values[operand[4]]
+            op += 256
+        if operand[1] == 2 and 0 <= operand[3] < length:
+            return fn.number, op, *span, operand[3], length
+
+    for fn in functions:
+        for block in fn.blocks:
+            values = {row[0]: row for row in block.values}
+            for (_, op, _, a, b, _, _), span in zip(block.values, block.spans):
+                if op == 14:
+                    yield prove(op, a, extent(b), span)
+                elif op in (32, 72):
+                    ty = values[a][2]
+                    if op == 72:
+                        ty = layouts.pointer(ty)[0]
+                    yield prove(op, b, layouts.shape(ty, 3)[1], span)
+                else:
+                    yield None
+            kind, slot = block.exit[:2]
+            yield prove(kind, block.values[-1][0], extent(slot), block.spans[-1]) if kind == 21 else None
+
+
+def debug_checks(image):
+    require(len(image) >= 64 and image.startswith(b'\x7fELF\x02\x01'), 'ELF64 header')
+    table, = struct.unpack_from('<Q', image, 40)
+    width, count, strings = struct.unpack_from('<HHH', image, 58)
+    require(width == 64 and 0 < strings < count and table+count*width <= len(image), 'section table')
+    names, size = struct.unpack_from('<QQ', image, table+strings*width+24)
+    require(names+size <= len(image), 'section names')
+    records = None
+    for i in range(count):
+        name, kind, flags, _, offset, length = struct.unpack_from('<IIQQQQ', image, table+i*width)
+        if image.startswith(b'.debug_lub_checks\0', names+name, names+size):
+            require(records is None and kind == 1 and flags == 0 and offset+length <= len(image), 'check section')
+            data = image[offset:offset+length]
+            tag, _, payload = data.partition(b'\0')
+            require(tag == b'fixed-index-v1' and payload and len(payload) % 24 == 0, 'check log format')
+            records = list(struct.iter_unpack('<6I', payload))
+    return records or []
+
+
+def verify_checks(image, ir, delta):
+    expected = [(fn, op, lo+delta, hi+delta, bound, length)
+                for fn, op, lo, hi, bound, length in filter(None, check_log(*ir))]
+    require(debug_checks(image) == expected, 'native check log')
+
+
 @dataclass
 class Module:
     header: str
@@ -148,12 +211,15 @@ class Module:
         declarations = validate(self.ir, self.declarations)
         permutations = iter(orders)
         annotations = Contracts(self.ir).annotations(ordered)
+        checks = check_log(layouts, ordered)
         ranges = iter(span for f in ordered for b in f.blocks for span in b.spans)
         for row in render((layouts, ordered)).splitlines():
             if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
                 out.extend(declarations)
                 declarations = []
+            entry = None
             if row.startswith(('value ', 'endblock ')):
+                entry = next(checks)
                 body, site = float_bits(row, True).rsplit(' ', 1)
                 start = int(site)
                 lo, hi = next(ranges)
@@ -164,6 +230,13 @@ class Module:
             elif row.startswith(('func ', 'nopoll func ')):
                 row += next(annotations)
             out.append(row)
+            if entry:
+                _, code, lo, hi, bound, length = entry
+                op = code % 256
+                name = 'index.addr' if op == 21 else OPS[op]
+                reason = 'mask' if code >= 256 else 'constant'
+                out.append(f'check-log {name} span {self.position(lo)}-{self.position(hi)}'
+                           f' pass fixed-index-v1 reason {reason} {bound} < extent {length}')
             if row.startswith(('func ', 'nopoll func ')):
                 out.append('layout ' + ' '.join(map(str, next(permutations))))
         return '\n'.join(out)+'\n'
@@ -191,6 +264,8 @@ def read(text):
     orders = []
     declarations = []
     for row in rows:
+        if row.startswith('check-log '):
+            continue
         if row.partition(' ')[0] in TABLES:
             declarations.append(declaration(row))
             continue
@@ -262,6 +337,7 @@ def emit(compiler, source):
     ir = decode('\n'.join(adjusted))
     attach_spans(ir[1], ranges)
     module = Module(header, len(source), lines, ends, verify(ir), tuple(declarations))
+    verify_checks(result.stdout, module.ir, delta)
     require(Contracts(module.ir).summaries() == summaries, 'native call summaries')
     require(render(read(module.print()).ir) == render(module.ir), 'module round trip')
     return module
@@ -269,11 +345,15 @@ def emit(compiler, source):
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
+    cli.add_argument('--check-elf', help='compare check logs with an ELF compiled from the original source')
     cli.add_argument('--compiler', help='emit from Lub source instead of verifying a module')
     args = cli.parse_args()
     try:
         data = sys.stdin.buffer.read()
         module = emit(args.compiler, data) if args.compiler else read(data.decode())
+        if args.check_elf:
+            with open(args.check_elf, 'rb') as binary:
+                verify_checks(binary.read(), module.ir, 0)
         sys.stdout.buffer.write(module.print().encode())
     except (ValueError, KeyError, IndexError, RecursionError, OSError, subprocess.TimeoutExpired) as exc:
         sys.exit(f'invalid P2 module: {exc}')

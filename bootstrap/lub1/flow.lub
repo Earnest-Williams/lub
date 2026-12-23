@@ -1060,7 +1060,7 @@ systems function flow_emit(fn: i64)
             end
         else
             d_mark(flow_at[n])
-            fast_emit(flow_begin[n], limit)
+            fast_emit(flow_begin[n], limit, true)
             if kind == 12 then
                 local ty: i32 = ir_type[limit-1]
                 if m_is_aggregate(ty) then
@@ -1087,7 +1087,8 @@ systems function flow_emit(fn: i64)
                 x_push_rax()
             elseif kind == 21 then
                 if ssa_base[n] >= 0 then arg = i64(ssa_home[ssa_base[n]]) end
-                fast_index(arg, i64(token_lo[flow_at[n]]))
+                local proven: bool = fast_proven(21, limit-1, fast_extent(arg), flow_span_lo[n], flow_span_hi[n])
+                fast_index(arg, i64(token_lo[flow_at[n]]), proven)
                 x_push_rax()
             elseif kind == 17 then
                 x_push_rax()

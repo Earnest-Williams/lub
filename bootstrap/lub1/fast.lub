@@ -77,25 +77,56 @@ systems function fast_binary(op: i32, ty: i32, src: i64, site: i64): bool
     return true
 end
 
-systems function fast_index(slot: i64, site: i64)
+systems function fast_extent(slot: i64): i64
+    if slot < 0 then
+        local idx: i64 = -1-slot
+        if t_is(static_type[idx], 3) then return t_len[static_type[idx]] end
+        return i64(static_len[idx])
+    end
+    if t_is(local_type[slot], 3) then return t_len[local_type[slot]] end
+    return 0
+end
+
+systems function fast_proven(kind: i64, index: i64, extent: i64, lo: i32, hi: i32): bool
+    if not m_mode or extent <= 0 or extent > 2147483647 then return false end
+    local op: i64 = kind
+    local value: i64 = index
+    if ir_op[index] == 38 then
+        value = ir_right[index]
+        op = op+256
+    end
+    if ir_op[value] ~= 2 or not integer_kind(ir_type[value]) then return false end
+    local bound: i64 = ir_left[value]
+    if bound < 0 or bound >= extent then return false end
+    if hi <= lo or d_checks+6 > i64(#d_check_words) then day_limit() end
+    d_check_words[d_checks] = i32(active_function)
+    d_check_words[d_checks+1] = i32(op)
+    d_check_words[d_checks+2] = lo
+    d_check_words[d_checks+3] = hi
+    d_check_words[d_checks+4] = i32(bound)
+    d_check_words[d_checks+5] = i32(extent)
+    d_checks = d_checks+6
+    return true
+end
+
+systems function fast_index(slot: i64, site: i64, proven: bool)
     x_blob("\x48\x89\xc1")
     x_array(slot, i32(slot))
-    if slot < 0 and t_is(static_type[-1-slot], 3) then
-        x_byte(186)
-        x_word(t_len[static_type[-1-slot]])
-    elseif slot >= 0 and t_is(local_type[slot], 3) then
-        x_byte(186)
-        x_word(t_len[local_type[slot]])
+    if not proven then
+        if (slot < 0 and t_is(static_type[-1-slot], 3)) or (slot >= 0 and t_is(local_type[slot], 3)) then
+            x_byte(186)
+            x_word(fast_extent(slot))
+        end
+        x_blob("\x48\x39\xd1")
+        x_trap_if(3, "index out of bounds", "", site)
     end
-    x_blob("\x48\x39\xd1")
-    x_trap_if(3, "index out of bounds", "", site)
     t_scale(m_width(ir_element(slot)))
 end
 
 systems static fast_vector: [8192]i64 = {..zero}
 systems static fast_temp: [8192]bool = {..zero}
 
-systems function fast_emit(first: i64, limit: i64)
+systems function fast_emit(first: i64, limit: i64, verified: bool)
     fast_allocate(first, limit)
     local n: i64 = first
     while n < limit do
@@ -148,16 +179,22 @@ systems function fast_emit(first: i64, limit: i64)
         elseif op == 30 then t_set_value()
         elseif op == 32 or op == 72 or op == 73 then
             x_blob("\x48\x89\xc1")
+            local proven: bool = false
             if op == 73 then x_pop_low(2)
             else
                 local src: i32 = ir_type[a]
                 if op == 72 then src = t_elem[src] end
-                x_byte(186)
-                x_word(t_len[src])
+                proven = verified and fast_proven(i64(op), ir_right[n], t_len[src], ir_span_lo[n], ir_span_hi[n])
+                if not proven then
+                    x_byte(186)
+                    x_word(t_len[src])
+                end
             end
             x_pop_low(0)
-            x_blob("\x48\x39\xd1")
-            x_trap_if(3, "index out of bounds", "", ir_site[n])
+            if not proven then
+                x_blob("\x48\x39\xd1")
+                x_trap_if(3, "index out of bounds", "", ir_site[n])
+            end
             if op == 32 then
                 t_scale(m_width(ir_type[n]))
                 m_load_value(ir_type[n])
@@ -220,7 +257,8 @@ systems function fast_emit(first: i64, limit: i64)
         elseif op == 14 then
             local base: i64 = ir_right[n]
             if ssa_use[n] >= 0 then base = i64(ssa_home[ssa_use[n]]) end
-            fast_index(base, ir_site[n])
+            local proven: bool = verified and fast_proven(14, a, fast_extent(base), ir_span_lo[n], ir_span_hi[n])
+            fast_index(base, ir_site[n], proven)
             m_load_value(ir_type[n])
             t_set_value()
         elseif op == 21 then m_modular_cast(ir_type[n])

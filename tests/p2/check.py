@@ -161,6 +161,87 @@ end
         reject_module(floats.replace(f' {bits} ', ' 0x80 ', 1))
 
 
+def check_removal(seed, compiler, image):
+    root = ROOT / 'bootstrap/lub1'
+    units = (root / 'manifest').read_text().splitlines()
+    sources = [(root / ('linux.lub' if u == '@platform' else u)).read_bytes() for u in units]
+    fast = sources[units.index('fast.lub')]
+    start = fast.index(b'\n', fast.index(b'systems function fast_proven('))
+    stop = fast.index(b'\nend\n', start)
+    sources[units.index('fast.lub')] = fast[:start] + b'\n    return false' + fast[stop:]
+    baseline = image.with_name('retain')
+    baseline.write_bytes(run([seed], b''.join(sources))[0])
+    baseline.chmod(0o700)
+
+    def compare(source, count, status=0):
+        module = p2_module.emit(compiler, source)
+        text = module.print()
+        assert text.count('check-log ') == count
+        outputs = []
+        code = []
+        for build in (baseline, compiler):
+            binary, err = run([build], source)
+            assert not err
+            if build == compiler:
+                p2_module.verify_checks(binary, module.ir, 0)
+            else:
+                assert not p2_module.debug_checks(binary)
+            image.write_bytes(binary)
+            image.chmod(0o700)
+            outputs.append(run([image], status=status))
+            raw = image.with_suffix('.text')
+            run(['objcopy', '-O', 'binary', '--only-section=.text', image, raw])
+            code.append(raw.read_bytes())
+        assert outputs[0] == outputs[1]
+        branch = bytes.fromhex('48 39 d1 0f 82')
+        assert code[0].count(branch) - code[1].count(branch) == count
+        if status:
+            assert outputs[1] == (b'', b'lub1: index out of bounds at byte %d\n' % source.rindex(b'['))
+        if not count:
+            assert code[0] == code[1]
+        return text
+
+    source = b'''--!lub
+systems static a: [4]i32 = {10, 20, 30, 40}
+systems static hits: i32 = 0
+systems function next(): i32
+    hits = hits+1
+    return -1
+end
+systems function main(): i32
+    a[0] = a[next() & 3]
+    local b: [2]i32 = {1, 2}
+    b[1] = a[3]
+    return a[0]+b[1]+hits-81
+end
+'''
+    text = compare(source, 6)
+    row = 'check-log index.chk span 9:12-9:25 pass fixed-index-v1 reason mask 3 < extent 4'
+    assert row in text
+    for replacement in ('', row+'\n'+row, row.replace('mask', 'constant'), row.replace('3 <', '2 <'),
+                        row.replace('extent 4', 'extent 5'), row.replace('9:25', '9:24')):
+        reject_module(text.replace(row+'\n', replacement+'\n' if replacement else ''))
+    command = [sys.executable, '-B', ROOT / 'tools/p2_module.py', '--check-elf', image]
+    assert run(command, text.encode()) == (text.encode(), b'')
+    damaged = bytearray(image.read_bytes())
+    tag = b'fixed-index-v1\0'
+    damaged[damaged.index(tag)+len(tag)+16] ^= 1
+    image.write_bytes(damaged)
+    assert b'native check log' in run(command, text.encode(), status=1)[1]
+
+    prefix = b'--!lub\nsystems static a: [4]i32 = {..zero}\nsystems function main(): i32\n'
+    for statement in (b'return a[-1]', b'return a[4]', b'local i: i32 = -1 return a[i & 4]',
+                      b'local i: i32 = 4 return a[i]', b'local v = a:sub(0, 0) return v[0]',
+                      b'a[4] = 1+2147483647 return 0'):
+        compare(prefix+statement+b'\nend\n', 0, 134)
+    compare(prefix+b'local v = a:view() return v[0]\nend\n', 0)
+    compare(prefix+b'local i: i32 = 1 return a[i & 7]\nend\n', 0)
+    compare(prefix+b'local i: i32 = 2 a[i & 3] = 0 return a[i]\nend\n', 1)
+    places = compare((ROOT / 'tests/p2/places.lub').read_bytes(), 4)
+    assert 'check-log ptr.index.chk ' in places and 'check-log array.index.chk ' in places
+    print('P2 fixed-index check logs, machine-code removals, retained traps and forged records passed')
+
+
 def span_cases(compiler):
     def slices(source):
         module = p2_module.read(module_case(compiler, source))
@@ -799,6 +880,7 @@ def main():
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
         module_cases(compiler)
         span_cases(compiler)
+        check_removal(seed, compiler, image)
         declaration_cases(compiler)
         effect_cases(compiler, image)
         for path in fixtures + forms + systems:

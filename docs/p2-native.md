@@ -392,6 +392,50 @@ range before accessing memory. An ordered `avx.addr.chk` checks a
 writable destination before the store value is evaluated. Both emitters
 use the same YMM allocator and post-emission liveness check.
 
+## Verified bounds checks and the check log
+
+After whole-function IR and SSA verification, the native emitter can
+omit the unsigned bounds comparison and its trap path for a fixed-size
+array. The `fixed-index-v1` pass handles `index.chk`, `index.addr`,
+`array.index.chk` and `ptr.index.chk`. It reads the extent from the
+declaration or array type. For index `k` or `x & k` it requires a direct
+integer constant `k` with `0 <= k < extent`. The latter expression can
+set only bits present in the nonnegative mask, so its value is at most
+`k`. Calls and other effects in `x` still execute. A write still computes
+its destination before evaluating its right-hand side.
+
+Dynamic views, unknown indices, negative constants and bounds at or
+above the extent retain their checks. Stack checks, polls, arithmetic
+traps, effect links, S3 and expression-only fallback are unchanged.
+The ordinary dump describes the verified input to emission. The
+canonical module adds a record immediately after each affected row.
+
+```text
+check-log index.chk span 9:12-9:25 pass fixed-index-v1 reason mask 3 < extent 4
+```
+
+The reader reconstructs the log from the IR and requires an exact match.
+Module emission also compares those facts with the compiler's ELF log,
+accounting for the inserted directives. To check a separately compiled
+image against the original source, run
+
+```sh
+"$work/lub" <tests/p2/places.lub >"$work/image"
+python3 -B tools/p2_module.py --compiler "$work/lub" --check-elf "$work/image" <tests/p2/places.lub
+```
+
+This comparison checks the log only. The P2 gate also builds a test
+compiler that retains every comparison, counts the changed bounds
+branches in the two text sections and compares execution and trap bytes.
+
+When any checks were removed, `.debug_lub_checks` contains the NUL-terminated
+ASCII pass name `fixed-index-v1` followed by six little-endian 32-bit
+unsigned words per removal, in native emission order. The words are the
+function number, operation code, original half-open byte start and end,
+upper bound and extent. The codes are 14, 21, 32 and 72 respectively in
+the order listed above. Bit 8 marks a mask proof. The compiler reserves
+262,144 records and reports a capacity error on overflow.
+
 ## Remaining work against the IR specification
 
 The gate measures whole-function coverage for its input corpus. The
@@ -400,6 +444,6 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Check logs and check removal remain open.
+Loop ranges and repeated dynamic checks remain outside the fixed-index pass.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.
