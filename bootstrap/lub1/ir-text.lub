@@ -180,28 +180,30 @@ systems function ir_requested(): bool
     return source_size >= 15 and same_text(0, 15, "--!lub\n--!dump\n")
 end
 
-systems function ir_arguments(n: i64, target: i64, normal: bool)
+systems function ir_arguments(edge: i64, target: i64)
     ir_field(target)
-    local s: i64 = 0
-    while s < local_count do
-        if ssa_param[target*128+s] then
-            if normal and ssa_bind[n] >= 0 and flow_arg[n] == s then ir_field(ssa_bind[n])
-            else ir_field(ssa_version(n, s)) end
-        end
-        s = s+1
+    local pos: i64 = 0
+    while pos < i64(ssa_arity[edge]) do
+        ir_field(i64(ssa_args[edge*129+pos]))
+        pos = pos+1
     end
     send_all(2, "\n")
 end
 
 systems function ir_versions(n: i64, limit: i64)
-    local s: i64 = 0
-    while s < local_count do
-        if ssa_param[n*128+s] then
-            send_all(2, "param")
-            ir_field(ssa_version(n, s))
-            send_all(2, "\n")
+    local id: i64 = ssa_first[n]
+    while id < ssa_end[n] do
+        send_all(2, "param")
+        ir_field(id)
+        if ssa_home[id] == 128 then
+            ir_field(-ir_layout_id(-ssa_ty[id]))
+            ir_field(-1)
+        else
+            ir_field(ir_layout_id(ssa_ty[id]))
+            ir_field(i64(ssa_home[id]))
         end
-        s = s+1
+        send_all(2, "\n")
+        id = id+1
     end
     local v: i64 = flow_begin[n]
     while v < limit do
@@ -211,9 +213,13 @@ systems function ir_versions(n: i64, limit: i64)
             ir_field(ssa_use[v])
             send_all(2, "\n")
         elseif ir_op[v] == 10 and ir_right[v] ~= 0 then
+            send_all(2, "error")
+            ir_field(v)
+            ir_field(ssa_error[v])
+            send_all(2, "\n")
             send_all(2, "unwind")
             ir_field(v)
-            ir_arguments(n, ir_right[v], false)
+            ir_arguments(8192+v, ir_right[v])
         end
         v = v+1
     end
@@ -227,13 +233,19 @@ systems function ir_versions(n: i64, limit: i64)
         ir_field(ssa_bind[n])
         send_all(2, "\n")
     end
+    if ssa_address[n] >= 0 then
+        send_all(2, "address")
+        ir_field(ssa_address[n])
+        ir_field(-ir_layout_id(-ssa_ty[ssa_address[n]]))
+        send_all(2, "\n")
+    end
     if flow_fall[n] >= 0 then
         send_all(2, "fall")
-        ir_arguments(n, n+1, true)
+        ir_arguments(n, n+1)
     end
     if flow_taken[n] >= 0 then
         send_all(2, "taken")
-        ir_arguments(n, flow_arg[n], false)
+        ir_arguments(4096+n, flow_arg[n])
     end
 end
 

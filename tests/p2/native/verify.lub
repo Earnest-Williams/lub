@@ -334,5 +334,32 @@ systems function main(): i32
     ssa_lower()
     ssa_promoted[0] = false
     if ssa_verify() then return 74 end
+    ssa_lower()
+    if ssa_extra[write] < 0 or ssa_ty[ssa_extra[write]] ~= -4 then return 75 end
+    ssa_arity[address] = 1
+    if ssa_verify() then return 76 end
+    ssa_lower()
+    ssa_args[address*129+1] = i32(ssa_base[address])
+    if ssa_verify() then return 77 end
+    ssa_lower()
+    ssa_ty[ssa_extra[write]] = -1
+    if ssa_verify() then return 78 end
+    ssa_first[1] = 2
+    ssa_end[1] = 4
+    ssa_define(0, 128, 1)
+    ssa_define(1, 128, 2)
+    ssa_define(2, 128, 2)
+    ssa_define(3, 128, 1)
+    ssa_arity[0] = 2
+    ssa_args[0] = 1
+    ssa_args[1] = 0
+    if not ssa_matches(0, 1, 0, 2, -1) then return 79 end
+    ssa_args[0] = 0
+    if ssa_matches(0, 1, 0, 2, -1) then return 80 end
+    ssa_args[0] = 2
+    if ssa_matches(0, 1, 0, 2, -1) then return 81 end
+    ssa_args[0] = 1
+    ssa_arity[0] = 3
+    if ssa_matches(0, 1, 0, 2, -1) then return 82 end
     return 0
 end

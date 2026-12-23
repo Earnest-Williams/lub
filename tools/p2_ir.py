@@ -491,11 +491,20 @@ class Function:
                         inputs.update(live[b])
                 changed |= len(inputs) != before
 
+        next_id = 0
         for block in self.blocks:
             n = block.number
             kind, arg, _, fall, taken, _ = block.exit
-            versions = {s: n*256+s for s in sorted(live[n])}
-            rows = [('param', version) for version in versions.values()]
+            versions = {}
+            rows = []
+            for slot in sorted(live[n]):
+                versions[slot] = next_id
+                rows.append(('param', next_id, self.slots[slot], slot))
+                next_id += 1
+            if kind in (22, 25, 28) or (block.values and block.values[0][1] == 87):
+                ty = -block.values[-1][2] if kind in (22, 25, 28) else 0
+                rows.append(('param', next_id, ty, -1))
+                next_id += 1
 
             def arguments(target):
                 return (target, *(versions[s] for s in sorted(live[target])))
@@ -505,13 +514,20 @@ class Function:
                 if slot in promoted:
                     rows.append(('use', v, versions[slot]))
                 if op == 10 and b:
-                    rows.append(('unwind', v, *arguments(b)))
+                    rows.append(('error', v, next_id))
+                    rows.append(('unwind', v, *arguments(b), next_id))
+                    next_id += 1
             if kind == 21 and arg in promoted:
                 rows.append(('base', versions[arg]))
             if kind == 12 and arg in promoted:
-                versions[arg] = n*256+128+arg
-                rows.append(('bind', versions[arg]))
-            if fall >= 0:
+                versions[arg] = next_id
+                rows.append(('bind', next_id))
+                next_id += 1
+            if kind in (21, 24, 27):
+                rows.append(('address', next_id, -self.blocks[n+1].values[-1][2]))
+                rows.append(('fall', *arguments(n+1), next_id))
+                next_id += 1
+            elif fall >= 0:
                 rows.append(('fall', *arguments(n+1)))
             if taken >= 0:
                 rows.append(('taken', *arguments(arg)))
@@ -580,7 +596,7 @@ def parse(text):
         elif tag == 'block' and fn and block is None:
             number, token = map(int, fields)
             block = Block(number, token)
-        elif tag in ('param', 'bind', 'base', 'use', 'fall', 'taken', 'unwind') and block and not block.values:
+        elif tag in ('param', 'address', 'error', 'bind', 'base', 'use', 'fall', 'taken', 'unwind') and block and not block.values:
             block.versions.append((tag, *map(int, fields)))
         elif tag == 'value' and block:
             number, op, ty, *args = fields

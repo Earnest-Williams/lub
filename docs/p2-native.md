@@ -98,12 +98,14 @@ checks and prints these records. It never executes imported IR.
 | callback | Signature number, result type number and parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
 | block | Block number and incoming effect parameter |
-| param | Incoming local version |
+| param | Value ID, type number and frame home (−1 for no local) |
 | use | Definition number and incoming local version used by a load, index, slice or indirect call |
 | base | Incoming destination view version used by index.addr |
-| bind | New local version defined by the block's store |
-| fall, taken | Target block and local versions in target parameter order |
-| unwind | Try definition number, handler block and local versions in handler parameter order |
+| bind | Result ID defined by the block's assignment |
+| address | Destination ID and address type after a successful address check |
+| error | Try definition number and error ID available only on its unwind edge |
+| fall, taken | Target block and argument IDs in target parameter order |
+| unwind | Try definition number, handler block and argument IDs in handler parameter order |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
 | endblock | Operation, argument, input effect, fallthrough token, taken token, source byte |
 | end | Ends one function |
@@ -120,16 +122,35 @@ The `base` record names the view version at the address check, even
 when the right hand side calls another function. Fixed arrays and
 static storage have no such version.
 
-For slot s in block b, the incoming version
-is 256b + s and a store defines 256b + 128 + s. The slot selects the
-type in the function header. The entry includes every eligible argument.
-Other blocks take only live inputs, in ascending slot order. The compiler
-propagates demand backwards through loops until the sets stop changing.
-An assignment forwards its new version on success. An unwind edge from
-the right hand side carries the incoming versions to the handler.
+Block parameters and outgoing definitions have dense function-wide IDs,
+separate from expression and effect numbering. Allocation proceeds in
+block order, parameters first, then any error results in expression
+order, then the terminator result. A home is optional placement metadata.
+The backend reads the successor parameter's home to materialize an
+assignment. It never decodes a slot number from a value ID.
 
-The native verifier checks scope, version identities and input requirements.
-The dump verifier reconstructs the sets and checks each argument list.
+The native compiler stores a separate argument list for every fallthrough,
+taken branch and handled try. Arguments match parameters by position.
+The edge verifier checks arity, types and availability independently of
+local slots. Only the sender's parameters and the result available on
+that edge may be passed. The lowering verifier additionally checks that
+each source binding reaches the intended destination. The text verifier
+rebuilds the expected lists from the expression and control flow records.
+
+Positive type numbers use the layout IDs from the function header.
+A negative number denotes a destination address for the corresponding
+positive type. Zero identifies the error code carried in EAX. Neither
+kind needs a local. The backend saves a checked destination on the
+machine stack across the right hand side and uses the receiving
+parameter's pointee type for the store. An unwind bypasses this store
+and sends its own error ID with the pre-assignment values.
+
+The entry includes every eligible argument. Backwards liveness determines
+which local values other blocks need. The current lowering emits these
+in home order, followed by the destination address or handler code when
+present. Each edge has capacity for 129 data arguments alongside its
+effect token. The 128-local limit is unchanged.
+
 The fast backend coalesces all versions of a local into one frame home.
 It skips the write when the successor does not need the result. The
 expression still runs, including its calls, traps and effect tokens.
@@ -273,8 +294,7 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-General block arguments independent of local slots,
-the standalone version 1 module format, complete source spans,
+The standalone version 1 module format, complete source spans,
 reverse-postorder numbering, check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

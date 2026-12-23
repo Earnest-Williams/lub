@@ -754,8 +754,103 @@ systems function ssa_operand(v: i64): i64
     return -1
 end
 
+systems static ssa_first: [4096]i64 = {..zero}
+systems static ssa_end: [4096]i64 = {..zero}
+systems static ssa_home: [540672]u8 = {..zero}
+systems static ssa_ty: [540672]i32 = {..zero}
+systems static ssa_extra: [4096]i64 = {..zero}
+systems static ssa_address: [4096]i64 = {..zero}
+systems static ssa_error: [8192]i64 = {..zero}
+systems static ssa_arity: [16384]i32 = {..zero}
+systems static ssa_args: [2113536]i32 = {..zero}
+
 systems function ssa_version(n: i64, slot: i64): i64
-    return n*256+slot
+    local id: i64 = ssa_first[n]
+    while id < ssa_end[n] do
+        if i64(ssa_home[id]) == slot then return id end
+        id = id+1
+    end
+    return -1
+end
+
+systems function ssa_destination(n: i64): i32
+    local k: i32 = flow_kind[n]
+    local a: i64 = flow_arg[n]
+    if k == 21 or k == 22 then return -ir_element(a) end
+    if k == 24 or k == 25 then return -m_field_type[a] end
+    if k == 27 or k == 28 then return -i32(a) end
+    return 0
+end
+
+systems function ssa_define(id: i64, home: i64, ty: i32)
+    ssa_home[id] = u8(home)
+    ssa_ty[id] = ty
+end
+
+systems function ssa_matches(edge: i64, target: i64, first: i64, limit: i64, result: i64): bool
+    if edge < 0 or edge >= i64(#ssa_arity) or target < 0 or target >= flow_size then return false end
+    if ssa_first[target] < 0 or ssa_end[target] > i64(#ssa_ty) then return false end
+    local start: i64 = ssa_first[target]
+    local count: i64 = ssa_end[target]-start
+    if count < 0 or count > 129 or i64(ssa_arity[edge]) ~= count then return false end
+    local pos: i64 = 0
+    while pos < count do
+        local value: i64 = i64(ssa_args[edge*129+pos])
+        if value < 0 or value >= i64(#ssa_ty) then return false end
+        if value ~= result and (value < first or value >= limit) then return false end
+        if ssa_ty[value] ~= ssa_ty[start+pos] then return false end
+        pos = pos+1
+    end
+    return true
+end
+
+systems function ssa_edge(n: i64, target: i64, edge: i64, extra: i64, build: bool): bool
+    local first: i64 = ssa_first[target]
+    local count: i64 = ssa_end[target]-first
+    if build then ssa_arity[edge] = i32(count) end
+    local result: i64 = extra
+    if edge == n and ssa_bind[n] >= 0 then result = ssa_bind[n] end
+    if not build and not ssa_matches(edge, target, ssa_first[n], ssa_end[n], result) then return false end
+    local pos: i64 = 0
+    local src: i64 = ssa_first[n]
+    while pos < count do
+        local param: i64 = first+pos
+        local home: i64 = i64(ssa_home[param])
+        local value: i64 = extra
+        if home < 128 then
+            if edge == n and ssa_bind[n] >= 0 and flow_arg[n] == home then value = ssa_bind[n]
+            else
+                while src < ssa_end[n] and i64(ssa_home[src]) < home do src = src+1 end
+                if src >= ssa_end[n] or i64(ssa_home[src]) ~= home then return false end
+                value = src
+            end
+        end
+        if value < 0 or ssa_ty[value] ~= ssa_ty[param] then return false end
+        local at: i64 = edge*129+pos
+        if build then ssa_args[at] = i32(value) end
+        if i64(ssa_args[at]) ~= value then return false end
+        pos = pos+1
+    end
+    return true
+end
+
+systems function ssa_edges(build: bool): bool
+    local n: i64 = 0
+    local v: i64 = 0
+    while n < flow_size do
+        if flow_fall[n] >= 0 and not ssa_edge(n, n+1, n, ssa_address[n], build) then return false end
+        if flow_taken[n] >= 0 and not ssa_edge(n, flow_arg[n], 4096+n, -1, build) then return false end
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        while v < limit do
+            if ir_op[v] == 10 and ir_right[v] ~= 0 then
+                if not ssa_edge(n, ir_right[v], 8192+v, ssa_error[v], build) then return false end
+            end
+            v = v+1
+        end
+        n = n+1
+    end
+    return true
 end
 
 systems function ssa_inputs(n: i64, slot: i64): bool
@@ -788,18 +883,6 @@ systems function ssa_lower()
     local n: i64 = 0
     v = 0
     while n < flow_size do
-        ssa_base[n] = -1
-        if flow_kind[n] == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then ssa_base[n] = ssa_version(n, flow_arg[n]) end
-        ssa_bind[n] = -1
-        if flow_kind[n] == 12 and ssa_promoted[flow_arg[n]] then ssa_bind[n] = ssa_version(n, flow_arg[n])+128 end
-        local limit: i64 = ir_count
-        if n+1 < flow_size then limit = flow_begin[n+1] end
-        while v < limit do
-            ssa_use[v] = -1
-            local slot: i64 = ssa_operand(v)
-            if slot >= 0 and ssa_promoted[slot] then ssa_use[v] = ssa_version(n, slot) end
-            v = v+1
-        end
         s = 0
         while s < local_count do
             ssa_param[n*128+s] = false
@@ -823,6 +906,57 @@ systems function ssa_lower()
             end
         end
     end
+    local id: i64 = 0
+    n = 0
+    v = 0
+    while n < flow_size do
+        ssa_first[n] = id
+        s = 0
+        while s < local_count do
+            if ssa_param[n*128+s] then
+                ssa_define(id, s, local_type[s])
+                id = id+1
+            end
+            s = s+1
+        end
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        local k: i32 = flow_kind[n]
+        ssa_extra[n] = -1
+        if k == 22 or k == 25 or k == 28 or (v < limit and ir_op[v] == 87) then
+            ssa_extra[n] = id
+            ssa_define(id, 128, ssa_destination(n))
+            id = id+1
+        end
+        ssa_end[n] = id
+        ssa_base[n] = -1
+        if k == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then ssa_base[n] = ssa_version(n, flow_arg[n]) end
+        while v < limit do
+            ssa_use[v] = -1
+            local slot: i64 = ssa_operand(v)
+            if slot >= 0 and ssa_promoted[slot] then ssa_use[v] = ssa_version(n, slot) end
+            ssa_error[v] = -1
+            if ir_op[v] == 10 and ir_right[v] ~= 0 then
+                ssa_error[v] = id
+                ssa_define(id, 128, 0)
+                id = id+1
+            end
+            v = v+1
+        end
+        ssa_bind[n] = -1
+        ssa_address[n] = -1
+        if k == 12 and ssa_promoted[flow_arg[n]] then
+            ssa_bind[n] = id
+            ssa_define(id, 128, local_type[flow_arg[n]])
+            id = id+1
+        elseif k == 21 or k == 24 or k == 27 then
+            ssa_address[n] = id
+            ssa_define(id, 128, ssa_destination(n))
+            id = id+1
+        end
+        n = n+1
+    end
+    if not ssa_edges(true) then ir_failed("block arguments", 0) end
 end
 
 systems function ssa_verify(): bool
@@ -837,36 +971,55 @@ systems function ssa_verify(): bool
         end
         slot_index = slot_index+1
     end
+    local id: i64 = 0
     local n: i64 = 0
     local v: i64 = 0
     while n < flow_size do
+        if ssa_first[n] ~= id then return false end
         local s: i64 = 0
         while s < local_count do
             if ssa_param[n*128+s] then
+                if i64(ssa_home[id]) ~= s or ssa_ty[id] ~= local_type[s] then return false end
+                id = id+1
                 if not ssa_promoted[s] or not flow_visible(flow_live[n], s) then return false end
             end
             if ssa_promoted[s] and ssa_inputs(n, s) ~= ssa_param[n*128+s] then return false end
             s = s+1
         end
-        if flow_kind[n] == 12 and ssa_promoted[flow_arg[n]] then
-            if ssa_bind[n] ~= ssa_version(n, flow_arg[n])+128 then return false end
-        elseif ssa_bind[n] ~= -1 then return false end
-        if flow_kind[n] == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then
-            if ssa_base[n] ~= ssa_version(n, flow_arg[n]) then return false end
-        elseif ssa_base[n] ~= -1 then return false end
+        local k: i32 = flow_kind[n]
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
+        if k == 22 or k == 25 or k == 28 or (v < limit and ir_op[v] == 87) then
+            if ssa_extra[n] ~= id or ssa_home[id] ~= 128 or ssa_ty[id] ~= ssa_destination(n) then return false end
+            id = id+1
+        elseif ssa_extra[n] ~= -1 then return false end
+        if ssa_end[n] ~= id then return false end
+        if k == 21 and flow_arg[n] >= 0 and ssa_promoted[flow_arg[n]] then
+            if ssa_base[n] ~= ssa_version(n, flow_arg[n]) then return false end
+        elseif ssa_base[n] ~= -1 then return false end
         while v < limit do
             if ir_op[v] == 22 and ssa_promoted[ir_left[v]] then return false end
             local slot: i64 = ssa_operand(v)
             if slot >= 0 and ssa_promoted[slot] then
                 if ssa_use[v] ~= ssa_version(n, slot) then return false end
             elseif ssa_use[v] ~= -1 then return false end
+            if ir_op[v] == 10 and ir_right[v] ~= 0 then
+                if ssa_error[v] ~= id or ssa_home[id] ~= 128 or ssa_ty[id] ~= 0 then return false end
+                id = id+1
+            elseif ssa_error[v] ~= -1 then return false end
             v = v+1
         end
+        if k == 12 and ssa_promoted[flow_arg[n]] then
+            if ssa_bind[n] ~= id or ssa_home[id] ~= 128 or ssa_ty[id] ~= local_type[flow_arg[n]] then return false end
+            id = id+1
+        elseif ssa_bind[n] ~= -1 then return false end
+        if k == 21 or k == 24 or k == 27 then
+            if ssa_address[n] ~= id or ssa_home[id] ~= 128 or ssa_ty[id] ~= ssa_destination(n) then return false end
+            id = id+1
+        elseif ssa_address[n] ~= -1 then return false end
         n = n+1
     end
-    return true
+    return ssa_edges(false)
 end
 
 systems function flow_emit(fn: i64)
@@ -910,21 +1063,24 @@ systems function flow_emit(fn: i64)
                 if ty == 10 then
                     if arg == introduced then avx_bind_local(arg) else avx_set_local(arg) end
                 elseif ssa_bind[n] >= 0 then
-                    if ssa_param[(n+1)*128+arg] then x_store_slot(ssa_bind[n]%128, ty) end
+                    local pos: i64 = 0
+                    while pos < i64(ssa_arity[n]) do
+                        if i64(ssa_args[n*129+pos]) == ssa_bind[n] then
+                            x_store_slot(i64(ssa_home[ssa_first[n+1]+pos]), ty)
+                        end
+                        pos = pos+1
+                    end
                 else x_store_slot(arg, ty) end
                 if arg == introduced then introduced = introduced+1 end
             elseif kind == 27 then x_push_rax()
-            elseif kind == 28 then t_store(i32(arg))
+            elseif kind == 28 or kind == 25 or kind == 22 then t_store(-ssa_ty[ssa_extra[n]])
             elseif kind == 24 then
                 m_plus_offset(i64(m_field_off[arg]))
                 x_push_rax()
-            elseif kind == 25 then t_store(m_field_type[arg])
             elseif kind == 21 then
-                if ssa_base[n] >= 0 then arg = ssa_base[n]%128 end
+                if ssa_base[n] >= 0 then arg = i64(ssa_home[ssa_base[n]]) end
                 fast_index(arg, i64(token_lo[flow_at[n]]))
                 x_push_rax()
-            elseif kind == 22 then
-                t_store(ir_element(arg))
             elseif kind == 17 then
                 x_push_rax()
                 x_data_rax(i64(static_data[arg]))

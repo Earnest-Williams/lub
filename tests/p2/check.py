@@ -38,11 +38,14 @@ def check(compiler, image, source, status=0, expected=b'', trap=None):
 def rebind_cases(dump):
     functions = {f.name: f for f in parse(dump)[1]}
 
+    def parameter(block, slot):
+        return next(r[1] for r in block.versions if r[0] == 'param' and r[3] == slot)
+
     def reject(fn, row):
         section = dump.index(f'func {fn} ')
         original = ' '.join(map(str, row)) + '\n'
         offset = dump.index('\n' + original, section) + 1
-        stale = ' '.join(map(str, (*row[:-1], row[-1]-256))) + '\n'
+        stale = ' '.join(map(str, (*row[:-1], row[-1]-1))) + '\n'
         try:
             parse(dump[:offset] + stale + dump[offset+len(original):])
         except ValueError as exc:
@@ -53,28 +56,41 @@ def rebind_cases(dump):
     for fn, op, slot in [('write', 24, 1), ('advance', 15, 2), ('advance', 14, 2), ('get', 1, 1)]:
         block, value = next((b, v) for b in functions[fn].blocks for v in b.values
                             if v[1] == op and v[4 if op == 14 else 3] == slot)
-        use = ('use', value[0], block.number*256+slot)
+        use = ('use', value[0], parameter(block, slot))
         assert use in block.versions
         reject(fn, use)
     addr = next(b for b in functions['write'].blocks if b.exit[0] == 21)
-    base = ('base', addr.number*256+3)
+    base = ('base', parameter(addr, 3))
     assert base in addr.versions
     reject('write', base)
+    address = next(r for r in addr.versions if r[0] == 'address')
+    fall = next(r for r in addr.versions if r[0] == 'fall')
+    assert address[2] == -2 and fall[-1] == address[1]
+    store = functions['write'].blocks[fall[1]]
+    dest = next(r for r in store.versions if r[0] == 'param' and r[-1] == -1)
+    assert dest[2] == address[2] and dest[1] != address[1]
+    reject('write', address)
+    reject('write', fall)
+    reject('write', dest)
     join = next(b for b in functions['get'].blocks if b.exit[0] == 14)
     reject('get', next(r for r in join.versions if r[0] == 'taken'))
-    assert {r[1] % 128 for b in functions['main'].blocks for r in b.versions if r[0] == 'bind'} == {1, 3}
+    assert {b.exit[1] for b in functions['main'].blocks for r in b.versions if r[0] == 'bind'} == {1, 3}
 
 
 def version_cases(compiler, image, dump):
     functions = {f.name: f for f in parse(dump)[1]}
     alias = functions['alias']
-    assert {r[-1] % 128 for b in alias.blocks for r in b.versions if r[0] in ('param', 'use', 'bind')} == {1}
+    assert {b.exit[1] for b in alias.blocks for r in b.versions if r[0] == 'bind'} == {1}
     update = functions['update']
     assignment = next(b for b in update.blocks if any(r[0] == 'unwind' for r in b.versions))
     rows = {r[0]: r for r in assignment.versions}
-    old, new = rows['unwind'][-1], rows['bind'][1]
-    assert old != new and rows['fall'][-1] == new and old % 128 == new % 128 == 1
-    for tag, replacement in [('unwind', new), ('fall', old), ('use', new),
+    old, new = rows['unwind'][-2], rows['bind'][1]
+    assert rows['unwind'][-1] == rows['error'][-1]
+    handler = update.blocks[rows['unwind'][2]]
+    assert any(r[0] == 'param' and r[2:] == (0, -1) for r in handler.versions)
+    assert ('param', old, 2, 1) in assignment.versions
+    assert old != new and rows['fall'][-1] == new
+    for tag, replacement in [('unwind', new), ('error', old), ('fall', old), ('use', new),
                              ('bind', old), ('param', new), ('taken', new)]:
         row = rows[tag] if tag in rows else next(r for b in update.blocks for r in b.versions
                                                 if r[0] == tag and len(r) > 2)
@@ -90,6 +106,11 @@ def version_cases(compiler, image, dump):
     locals_ = ''.join(f'local v{i}: i32 = {i}\n' for i in range(128))
     wide = '--!lub\nsystems function main(): i32\n' + locals_ + 'return v127-v0 end\n'
     check(compiler, image, wide.encode(), 127)
+    values = '+'.join(f'v{i}' for i in range(128))
+    full = ('--!lub\nsystems static a: [1]i32 = {0}\nsystems function main(): i32\n'
+            + locals_ + f'a[0] = {values}\nreturn a[0]-8128 end\n')
+    trace = check(compiler, image, full.encode())
+    assert max(len(line.split())-2 for line in trace.splitlines() if line.startswith('fall ')) == 129
     source = b'--!lub\nsystems function main(): i32 local x: i32 = 99 x = 0 return x end\n'
     check(compiler, image, source)
     assert run(['objdump', '-d', image])[0].count(b'mov    %rax,-0x10(%rbp)') == 1
@@ -621,7 +642,7 @@ def main():
                 malformed(dump)
                 back = next(b for b in parse(dump)[1][0].blocks if b.exit[0] == 15)
                 edge = next(r for r in back.versions if r[0] == 'taken')
-                assert edge[2:] == tuple(back.number*256+s for s in range(3))
+                assert edge[2:] == tuple(r[1] for r in back.versions if r[0] == 'param')
             if path.stem == 'direct':
                 asm = run(['objdump', '-d', image])[0]
                 assert b'add    %r8d,%eax' in asm and b'cmp    %rax,%r8' in asm
