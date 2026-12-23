@@ -92,5 +92,40 @@ systems function main(): i32
     if not flow_verify(0) then return 22 end
     ir_add(2, 1, 0, 0, 0)
     if flow_verify(0) then return 23 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    locals_params = 1
+    local_count = 1
+    local_type[0] = t_view(2, false)
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    cond = flow_start(14, 5)
+    ir_add(2, 3, 0, 1, 0)
+    flow_finish(cond)
+    local dst: i64 = flow_start(21, 0)
+    ir_add(2, 5, 0, 0, 0)
+    flow_finish(dst)
+    local put: i64 = flow_start(22, 0)
+    ir_add(2, 2, 0, 42, 0)
+    flow_finish(put)
+    done = flow_start(13, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 24 end
+    flow_arg[cond] = put
+    if flow_verify(0) then return 25 end
+    flow_arg[cond] = done
+    local_type[0] = t_view(2, true)
+    if flow_verify(0) then return 26 end
+    local_type[0] = t_view(2, false)
+    ir_type[2] = 1
+    if flow_verify(0) then return 27 end
+    ir_type[2] = 2
+    ir_type[1] = 3
+    if flow_verify(0) then return 28 end
+    ir_type[1] = 5
+    if not flow_verify(0) then return 29 end
     return 0
 end

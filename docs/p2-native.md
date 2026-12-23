@@ -96,16 +96,37 @@ An `elseif` starts another condition at the same nesting depth. A false
 condition enters the next arm. Normal exits from taken arms branch to
 the shared continuation. A `break` still targets the enclosing loop.
 
+## Scalar array views
+
+The verified path accepts scalar views, including read-only arguments,
+and `:view()` on static scalar arrays. The dump keeps `bytes` and
+`const.bytes` for byte views. For other elements, `view.N` and
+`const.view.N` use the scalar type number N. In record layout rows the
+corresponding type numbers are 4096 + N and 4128 + N.
+
+`static.view` names the static and its length. `slice.chk` names the view
+slot and the upper bound. It consumes the last two operands in source
+order and checks the half-open interval before scaling by the element
+width. `index.chk` checks and reads an element. The ordered terminators
+`index.addr` and `index.store` form a pair. The destination is checked
+before evaluating the right-hand side. Its address stays on the stack
+until the store, including across calls. Both verifiers reject an edge
+that enters the store directly or a pair that targets a read-only view.
+
+The P2 gate extracts eleven functions from `systems/array.lub` and
+requires a complete dump for the combined program. The full array
+oracle remains a separate test and can still use the direct compiler.
+
 ## Remaining work against the IR specification
 
-This path covers scalar arithmetic, checked casts, direct calls, byte
-view lengths and checked reads, declaration-order record construction,
+This path covers scalar arithmetic, checked casts, direct calls, scalar
+view lengths, slices, checked reads and writes, declaration-order record construction,
 field reads, checked results and propagation, scalar statics, simple
 locals, branches including `elseif`, loops, breaks, literal writes,
 void functions and direct calls to them. It still uses
 memory homes for locals across blocks. General SSA block arguments,
 arbitrary control flow, pointer and vector operations, indirect calls,
-general array and view operations, discarded non-void calls and other unsupported
+local array construction, non-scalar views, discarded non-void calls and other unsupported
 forms need further lowering. The dump is not yet the standalone
 version 1 module syntax with complete module data, source spans,
 reverse-postorder numbering and check logs. No check removal is

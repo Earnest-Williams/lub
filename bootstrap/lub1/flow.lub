@@ -23,7 +23,7 @@ systems function flow_start(kind: i32, arg: i64): i64
 end
 
 systems function flow_effectful(kind: i32): bool
-    return kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19
+    return kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19 or kind == 21 or kind == 22
 end
 
 systems function flow_finish(n: i64)
@@ -184,6 +184,16 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if result ~= 0 then return false end
                 flow_kind[n] = 20
                 flow_finish(n)
+            elseif slot >= 0 and ir_view(local_type[slot]) and eat(91) then
+                if t_const(local_type[slot]) then return false end
+                flow_kind[n] = 21
+                flow_arg[n] = slot
+                flow_at[n] = cursor-1
+                if not integer_kind(flow_value(0)) or not eat(93) or not eat(61) then return false end
+                flow_finish(n)
+                local store: i64 = flow_start(22, slot)
+                if flow_value(t_view_elem(local_type[slot])) < 0 then return false end
+                flow_finish(store)
             elseif not eat(61) then return false
             elseif slot < 0 then
                 local index: i64 = -i64(lookup_global(at))-1
@@ -252,12 +262,12 @@ systems function flow_verify(fn: i64): bool
         if flow_in[n] ~= effect or first > limit or limit > ir_count then return false end
         if kind == 14 or kind == 16 or kind == 18 then
             if arg <= n or arg >= flow_size then return false end
-            if not function_nopoll[fn] and flow_kind[arg] == 15 then return false end
+            if flow_kind[arg] == 22 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
         end
         flow_live[n] = live
         local v: i64 = first
         while v < limit do
-            if ir_op[v] == 1 and ir_left[v] >= live then return false end
+            if (ir_op[v] == 1 or ir_op[v] == 15) and ir_left[v] >= live then return false end
             if ir_op[v] == 14 and ir_right[v] >= live then return false end
             v = v+1
         end
@@ -265,12 +275,17 @@ systems function flow_verify(fn: i64): bool
             if first ~= limit or arg ~= 0 or effect ~= flow_out[n] then return false end
         elseif kind == 20 then
             if arg ~= 0 or not ir_verify(first, limit, effect, flow_out[n], true) then return false end
-        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 then
+        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 or kind == 21 or kind == 22 then
             if not ir_verify(first, limit, effect, flow_out[n], false) then return false end
             local ty: i32 = ir_type[limit-1]
             if kind == 12 then
                 if arg < locals_params or arg > live or arg >= local_count or local_type[arg] ~= ty then return false end
                 if arg == live then live = live+1 end
+            elseif kind == 21 or kind == 22 then
+                if arg < 0 or arg >= live or not ir_view(local_type[arg]) or t_const(local_type[arg]) then return false end
+                if kind == 21 then
+                    if not integer_kind(ty) or flow_kind[n+1] ~= 22 or flow_arg[n+1] ~= arg then return false end
+                elseif flow_kind[n-1] ~= 21 or ty ~= t_view_elem(local_type[arg]) then return false end
             elseif kind == 19 then
                 if function_nopoll[fn] or ty ~= 1 or arg < 0 or arg >= token_count or token_kind[arg] ~= 3 then return false end
             elseif kind == 17 then
@@ -338,6 +353,11 @@ systems function flow_emit(fn: i64)
                     m_addr(disp)
                 end
                 x_store_slot(arg, ty)
+            elseif kind == 21 then
+                fast_index(arg, i64(token_lo[flow_at[n]]))
+                x_push_rax()
+            elseif kind == 22 then
+                t_store(t_view_elem(local_type[arg]))
             elseif kind == 17 then
                 x_push_rax()
                 x_data_rax(i64(static_data[arg]))

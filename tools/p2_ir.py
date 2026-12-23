@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
+OPS = {15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
        124: 'or', 126: 'xor', 134: 'shl.chk', 135: 'shr.chk',
@@ -12,13 +12,27 @@ OPS = {12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.
        131: 'cmp.ne', 60: 'cmp.lt', 62: 'cmp.gt', 132: 'cmp.le', 133: 'cmp.ge'}
 OPS.update({299: 'fadd', 301: 'fsub', 298: 'fmul', 303: 'fdivf', 395: 'ffloordiv', 293: 'ffmod', 386: 'fcmp.oeq', 387: 'fcmp.une', 316: 'fcmp.olt', 318: 'fcmp.ogt', 388: 'fcmp.ole', 389: 'fcmp.oge'})
 FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
-        14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next'}
+        14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next',
+        21: 'index.addr', 22: 'index.store'}
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
+INTEGERS = {1, 2, 4, 5, 9, 11, 12, 13, 14, 15}
+VIEWS = {6: 4, 7: 4}
+MUTABLE = {6}
+for elem in (INTEGERS | {3, 16, 17}) - {4}:
+    MUTABLE.add(4096 + elem)
+    for offset, prefix in ((4096, 'view.'), (4128, 'const.view.')):
+        TYPES[offset + elem] = prefix + str(elem)
+        VIEWS[offset + elem] = elem
 TYPE_ID = {v: k for k, v in TYPES.items()}
 OP_ID = {v: k for k, v in OPS.items()}
 FLOW_ID = {v: k for k, v in FLOW.items()}
+
+
+def accepts(actual, wanted):
+    return actual == wanted or (wanted in VIEWS and wanted not in MUTABLE
+                                and VIEWS.get(actual) == VIEWS[wanted])
 
 
 def require(ok, reason):
@@ -51,9 +65,12 @@ class Function:
                 and (self.nopoll or self.blocks[1].exit[0] == 11) and self.blocks[-1].exit[0] == 13,
                 'entry stack.check, poll or final return')
         effect = 0
+        live = self.arity
+        entry_live = []
         types = []
         for index, block in enumerate(self.blocks):
             require((block.number, block.token) == (index, effect), 'block parameter')
+            entry_live.append(live)
             stack = []
             void_call = False
             for number, op, ty, a, b, token, site in block.values:
@@ -64,28 +81,35 @@ class Function:
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
                 if op == 1:
-                    require(0 <= a < len(self.slots) and self.slots[a] == ty and b == 0, 'load')
+                    require(0 <= a < live and self.slots[a] == ty and b == 0, 'load')
                 elif op == 2:
-                    require(b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
+                    require(ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
                 elif op == 12:
                     require(ty == 7 and a >= 0 and b >= 0, 'string')
                 elif op in (13, 14):
                     require(stack and stack.pop() == a, 'view operand')
                     if op == 13:
-                        require(ty == 5 and types[a] in (6, 7) and b == 0, 'length')
+                        require(ty == 5 and types[a] in VIEWS and b == 0, 'length')
                     else:
-                        require(ty == 4 and 0 <= b < len(self.slots) and self.slots[b] in (6, 7)
-                                and types[a] < 16 and types[a] not in (3, 6, 7), 'index')
+                        require(0 <= b < live and VIEWS.get(self.slots[b]) == ty
+                                and types[a] in INTEGERS, 'index')
+                elif op == 15:
+                    require(0 <= a < live and self.slots[a] == ty and ty in VIEWS, 'slice source')
+                    require(len(stack) >= 2 and stack[-1] == b and types[b] in INTEGERS
+                            and types[stack[-2]] in INTEGERS, 'slice bounds')
+                    del stack[-2:]
+                elif op == 16:
+                    require(ty in MUTABLE and a >= 0 and 0 < b < 2**31, 'static view')
                 elif op in (7, 9):
-                    require(a >= 0 and b == 0 and (op == 7 or ty >= 128 and a > 0), 'static or tag')
+                    require(ty not in VIEWS and a >= 0 and b == 0 and (op == 7 or ty >= 128 and a > 0), 'static or tag')
                 elif op in (6, 8, 10, 11):
                     require(stack and stack.pop() == a and b == 0, 'unary operand')
                     if op == 11:
                         require(ty == types[a] == 3, 'boolean')
                     elif op == 8:
-                        require(ty >= 128, 'success type')
+                        require(128 <= ty < 4096, 'success type')
                     elif op == 10:
-                        require(types[a] >= 128 and self.result >= 128, 'propagation')
+                        require(128 <= types[a] < 4096 and 128 <= self.result < 4096, 'propagation')
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
@@ -101,11 +125,14 @@ class Function:
                         require(ty in layouts and layouts[ty][3] == a and
                                 layouts[ty][4::4] == args, 'record fields')
                     else:
-                        require(a in signatures and signatures[a][:2] == (ty, args) and (not self.nopoll or signatures[a][2]), 'call signature')
+                        require(a in signatures and signatures[a][0] == ty and
+                                len(signatures[a][1]) == len(args) and
+                                all(accepts(x, y) for x, y in zip(args, signatures[a][1])) and
+                                (not self.nopoll or signatures[a][2]), 'call signature')
                 else:
                     require(len(stack) >= 2 and stack[-2:] == [a, b], 'SSA operands')
                     del stack[-2:]
-                    require((op >= 256) == (types[a] in (16, 17)) and
+                    require(types[a] not in VIEWS and types[b] not in VIEWS and (op >= 256) == (types[a] in (16, 17)) and
                             (types[a] != 3 or op in (130, 131)) and
                             (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
@@ -116,14 +143,24 @@ class Function:
             kind, arg, token, fall, taken, site = block.exit
             require(kind in FLOW and token == effect and site >= 0, 'terminator token')
             require(void_call == (kind == 20), 'void call terminator')
-            needs_value = kind in (12, 14, 17, 18, 19) or (kind == 13 and self.result != 0)
+            needs_value = kind in (12, 14, 17, 18, 19, 21, 22) or (kind == 13 and self.result != 0)
             require(len(stack) == int(needs_value), 'unused or missing value')
             if kind == 10:
                 require(index == 0 and arg == 0, 'stack.check')
             elif kind == 11:
                 require(not self.nopoll and arg == 0 and (index == 1 or self.blocks[index+1].exit[0] == 15), 'poll')
             elif kind == 12:
-                require(self.arity <= arg < len(self.slots) and types[-1] == self.slots[arg], 'store')
+                require(self.arity <= arg <= live and arg < len(self.slots)
+                        and types[-1] == self.slots[arg], 'store')
+                live += arg == live
+            elif kind in (21, 22):
+                require(0 <= arg < live and self.slots[arg] in MUTABLE, 'writable view')
+                if kind == 21:
+                    require(types[-1] in INTEGERS and self.blocks[index+1].exit[:2] == (22, arg),
+                            'checked destination')
+                else:
+                    require(self.blocks[index-1].exit[:2] == (21, arg)
+                            and types[-1] == VIEWS[self.slots[arg]], 'indexed store')
             elif kind == 19:
                 require(not self.nopoll and arg >= 0 and types[-1] == 1, 'write')
             elif kind == 17:
@@ -136,13 +173,19 @@ class Function:
                 require(1 <= arg < index and (self.nopoll or self.blocks[index-1].exit[0] == 11)
                         and self.blocks[arg].exit[0] in (14, 18), 'unpolled back edge')
             else:
-                require(index < arg < len(self.blocks) and (self.nopoll or self.blocks[arg].exit[0] != 15)
+                require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] != 22
+                        and (self.nopoll or self.blocks[arg].exit[0] != 15)
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
-            ordered = kind in (10, 11, 12, 17, 19)
+            ordered = kind in (10, 11, 12, 17, 19, 21, 22)
             effect += ordered
             require(fall == (effect if ordered or kind in (14, 18, 20) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
             effect += 1
+        require(live == len(self.slots), 'unused slots')
+        for block in self.blocks:
+            kind, target = block.exit[:2]
+            if kind in (14, 15, 16, 18):
+                require(entry_live[block.number] == entry_live[target], 'skipped initialization')
 
 
 def parse(text):

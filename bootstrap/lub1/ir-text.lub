@@ -19,6 +19,8 @@ systems function ir_print_op(code: i32)
     if code == 11 then send_all(2, " not") return end
     if code == 12 then send_all(2, " string") return end
     if code == 13 then send_all(2, " view.len") return end
+    if code == 15 then send_all(2, " slice.chk") return end
+    if code == 16 then send_all(2, " static.view") return end
     if code == 14 then send_all(2, " index.chk") return end
     if code == 4 then send_all(2, " field.load") return end
     if code == 5 then send_all(2, " construct") return end
@@ -56,6 +58,8 @@ systems function ir_print_flow(code: i32)
     if code == 15 then send_all(2, " back") return end
     if code == 18 then send_all(2, " cbr.true") return end
     if code == 19 then send_all(2, " write.literal") return end
+    if code == 21 then send_all(2, " index.addr") return end
+    if code == 22 then send_all(2, " index.store") return end
     if code == 20 then send_all(2, " next") return end
     if code == 17 then send_all(2, " static.store") return end
     if code == 16 then send_all(2, " br") return end
@@ -63,6 +67,11 @@ systems function ir_print_flow(code: i32)
 end
 
 systems function ir_print_type(code: i32)
+    if t_is(code, 2) then
+        if t_const(code) then send_all(2, " const.view.") else send_all(2, " view.") end
+        ir_number(i64(t_elem[code]))
+        return
+    end
     if code == 0 then send_all(2, " void") return end
     if ir_record_type(code) or ir_union(code) then
         send_all(2, " record.")
@@ -174,7 +183,11 @@ systems function ir_layouts()
             local limit: i64 = member+i64(m_type_fields[ty])
             while member < limit do
                 local item: i32 = m_field_type[member]
-                ir_field(i64(item))
+                if ir_view(item) and item >= 128 then
+                    local id: i64 = 4096+i64(t_elem[item])
+                    if t_const(item) then id = id+32 end
+                    ir_field(id)
+                else ir_field(i64(item)) end
                 ir_field(i64(m_field_off[member]))
                 ir_field(m_width(item))
                 ir_field(m_alignment(item))

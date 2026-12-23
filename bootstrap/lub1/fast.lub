@@ -19,7 +19,9 @@ systems function fast_allocate(first: i64, limit: i64)
     while n+1 < limit do
         fast_reg[n] = -1
         local use: i32 = ir_op[ir_end[n]]
-        if use == 3 or use == 5 then
+        if use == 15 then
+            if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
+        elseif use == 3 or use == 5 then
             fast_reg[n] = -3
         elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or ir_right[ir_end[n]] == n then
             fast_reg[n] = -2
@@ -72,6 +74,14 @@ systems function fast_binary(op: i32, ty: i32, src: i64, site: i64): bool
     return true
 end
 
+systems function fast_index(slot: i64, site: i64)
+    x_blob("\x48\x89\xc1")
+    x_load_slot(slot, local_type[slot])
+    x_blob("\x48\x39\xd1")
+    x_trap_if(3, "index out of bounds", "", site)
+    t_scale(m_width(t_view_elem(local_type[slot])))
+end
+
 systems function fast_emit(first: i64, limit: i64)
     fast_allocate(first, limit)
     local n: i64 = first
@@ -99,12 +109,23 @@ systems function fast_emit(first: i64, limit: i64)
             x_word(ir_right[n])
         elseif op == 13 then
             x_blob("\x48\x89\xd0")
+        elseif op == 16 then
+            x_array(-1, -1-i32(a))
+        elseif op == 15 then
+            x_blob("\x48\x89\xc6")
+            x_pop_low(1)
+            x_load_slot(a, ir_type[n])
+            x_blob("\x48\x39\xce")
+            x_trap_if(2, "index out of bounds", "", ir_site[n])
+            x_blob("\x48\x39\xd6")
+            x_trap_if(7, "index out of bounds", "", ir_site[n])
+            x_blob("\x48\x29\xce")
+            t_scale(m_width(t_view_elem(ir_type[n])))
+            x_blob("\x48\x89\xf2")
+            t_set_value()
         elseif op == 14 then
-            x_blob("\x48\x89\xc1")
-            x_load_slot(ir_right[n], 7)
-            x_blob("\x48\x39\xd1")
-            x_trap_if(3, "index out of bounds", "", ir_site[n])
-            x_blob("\x0f\xb6\x04\x08")
+            fast_index(ir_right[n], ir_site[n])
+            x_load_mem(ir_type[n])
             t_set_value()
         elseif op == 6 then
             local to: i32 = ir_type[n]

@@ -97,6 +97,89 @@ def void_cases(compiler, image, dump):
           134, trap=b'zero divisor')
 
 
+def kernel_views():
+    library = (ROOT / 'systems/array.lub').read_text()
+    names = ('bit', 'bytes', 'equal_length', 'contains', 'iota', 'reverse',
+             'rotate', 'cat', 'where', 'compress', 'copy_index')
+    functions = []
+    for name in names:
+        start = library.index('systems function array_' + name + '(')
+        functions.append(library[start:library.index('\nend\n', start)+5])
+    return ('--!lub\n' + ''.join(functions) + """
+systems static data: [4]i64 = {10, 20, 30, 40}
+systems static dest: [8]i64 = {..zero}
+systems static flags_in: [1]u8 = {10}
+systems static ids: [4]usize = {..zero}
+systems static saved: [4]usize = {..zero}
+systems function main(): i32
+    local a = data:view()
+    local b = dest:view()
+    local i = ids:view()
+    local j = saved:view()
+    array_equal_length(a, b:sub(0, 4))
+    array_iota(4, i)
+    array_copy_index(i, j)
+    if j[3] ~= 3 or j[1] ~= 1 then return 1 end
+    array_reverse(a, b)
+    if b[0] ~= 40 or b[3] ~= 10 then return 2 end
+    array_rotate(-1, a, b)
+    if b[0] ~= 40 or b[1] ~= 10 then return 3 end
+    if array_cat(a, a, b) ~= 8 or b[7] ~= 40 then return 4 end
+    if array_where(flags_in:view(), 4, i:sub(0, 1)) ~= 2 or i[0] ~= 0 then return 5 end
+    if array_where(flags_in:view(), 4, i) ~= 2 or i[0] ~= 1 or i[1] ~= 3 then return 6 end
+    if array_compress(flags_in:view(), a, b) ~= 2 then return 7 end
+    if b[0] ~= 20 or b[1] ~= 40 or b[2] ~= 30 then return 8 end
+    if not array_contains(a, 30) then return 9 end
+    return 0
+end
+""").encode()
+
+
+def view_cases(compiler, image, dump):
+    _, functions = parse(dump)
+    copy = next(f for f in functions if f.name == 'copy')
+    branch = next(b for b in copy.blocks if b.exit[0] == 14)
+    store = next(b.number for b in copy.blocks if b.exit[0] == 22)
+    for old, new in (
+        (f'endblock cbr {branch.exit[1]} ', f'endblock cbr {store} '),
+        ('index.store 1', 'index.store 0'), ('index.addr 1', 'index.addr 0'),
+        ('index.chk i64', 'index.chk u8'), ('slice.chk view.2', 'slice.chk const.view.2'),
+        ('static.view view.2', 'static.view const.view.2'),
+        ('const.view.2 view.2', 'const.view.2 const.view.2'),
+    ):
+        assert old in dump
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    base = b'--!lub\nsystems static a: [3]i16 = {3,-2,9}\nsystems function main(): i32 local v = a:view() '
+    for statement in (b'v[-1] = 1//0', b'v[3] = 1//0', b'local x = v[3]',
+                      b'local x = v:sub(2,1)', b'local x = v:sub(0,4)', b'local x = v:sub(-1,1)'):
+        check(compiler, image, base + statement + b' return 0 end\n', 134, trap=b'index out of bounds')
+    for ty, value in [('i8', '-7'), ('i16', '-300'), ('u16', '60000'), ('i32', '-99999'),
+                      ('u32', '4000000000'), ('u64', '9999999999'), ('bool', 'true')]:
+        check(compiler, image, f"""--!lub
+systems static a: [3]{ty} = {{..zero}}
+systems function get(): {ty} return {value} end
+systems function main(): i32
+    local v = a:view()
+    local s = v:sub(1, 3)
+    s[0] = get()
+    if v[1] ~= {value} or v[0] == {value} or v[2] == {value} then return 1 end
+    return 0
+end
+""".encode())
+    for body in ('v[0] = 1', 'local w = v:sub(0, 1) w[0] = 1', 'set(v)', 'local x = v[true]'):
+        src = f"""--!lub
+systems function set(x: []i64) x[0] = 1 end
+systems function bad(v: []const i64) {body} end
+systems function main(): i32 return 0 end
+"""
+        out, err = run([compiler], src.encode(), status=1)
+        assert not out and b'invalid' in err
+
+
 def generated():
     rng = Random(20261221)
 
@@ -229,6 +312,8 @@ def main():
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'views':
+                view_cases(compiler, image, dump)
             if path.stem == 'void':
                 void_cases(compiler, image, dump)
             if path.stem == 'loop':
@@ -273,6 +358,13 @@ systems function main(): i32
     return result+1
 end
 """.encode())
+        kernels = kernel_views()
+        trace = check(compiler, image, kernels)
+        assert trace.count('func array_') == 11
+        for target in (eidolon, vector):
+            data = kernels.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
+            binary, dump = run([target], data)
+            assert dump.decode() == trace and (binary, dump) == run([target], data)
         check(compiler, image, pressure())
         asm = run(['objdump', '-d', image])[0]
         for reg in range(8, 12):
@@ -288,7 +380,7 @@ end
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
+        print('P2 native fixtures, 11 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
               'trap order and malformed dumps passed')
 
 
