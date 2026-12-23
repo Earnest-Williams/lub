@@ -23,7 +23,7 @@ systems function fast_allocate(first: i64, limit: i64)
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
         elseif use == 3 or use == 5 then
             fast_reg[n] = -3
-        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
+        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or use == 21 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
             fast_reg[n] = -2
         else
             r = 0
@@ -127,6 +127,7 @@ systems function fast_emit(first: i64, limit: i64)
             fast_index(ir_right[n], ir_site[n])
             x_load_mem(ir_type[n])
             t_set_value()
+        elseif op == 21 then m_modular_cast(ir_type[n])
         elseif op == 6 then
             local to: i32 = ir_type[n]
             local from: i32 = ir_type[a]
@@ -136,7 +137,7 @@ systems function fast_emit(first: i64, limit: i64)
         elseif op == 7 then
             x_data_rax(i64(static_data[a]))
             x_load_mem(ir_type[n])
-        elseif op == 8 or op == 9 then
+        elseif op == 8 or op == 9 or op == 20 then
             local ty: i32 = ir_type[n]
             local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
             if op == 8 then
@@ -148,7 +149,7 @@ systems function fast_emit(first: i64, limit: i64)
                 if is_view_ty(m_type_payload[ty]) then x_pop_low(2) end
                 x_pop_low(0)
                 m_store_field(disp+i64(m_type_value_off[ty]), m_type_payload[ty])
-            else
+            elseif op == 9 then
                 x_imm(a)
                 m_store_field(disp, 1)
             end

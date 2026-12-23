@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
+OPS = {20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
        124: 'or', 126: 'xor', 134: 'shl.chk', 135: 'shr.chk',
@@ -17,6 +17,8 @@ FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
+VOID_RESULTS = {8192 + i: f'result.void.{i}' for i in range(128, 4096)}
+TYPES.update(VOID_RESULTS)
 INTEGERS = {1, 2, 4, 5, 9, 11, 12, 13, 14, 15}
 VIEWS = {6: 4, 7: 4}
 MUTABLE = {6}
@@ -73,18 +75,18 @@ class Function:
             require((block.number, block.token) == (index, effect), 'block parameter')
             entry_live.append(tuple(active))
             stack = []
-            void_call = False
+            void_statement = False
             for number, op, ty, a, b, token, site in block.values:
-                require(not void_call and (ty != 0 or op == 3), 'void call position')
+                require(not void_statement and (ty != 0 or op in (3, 10)), 'void statement position')
                 require(number == len(types) and ty in TYPES and site >= 0, 'definition')
                 name = OPS[op]
-                ordered = name.endswith('.chk') or op == 1 or 3 <= op <= 10
+                ordered = name.endswith('.chk') or op in (1, 20) or 3 <= op <= 10
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
                 if op == 1:
                     require(a in active and self.slots[a] == ty and b == 0, 'load')
                 elif op == 2:
-                    require(ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
+                    require(ty < 128 and ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
                 elif op == 12:
                     require(ty == 7 and a >= 0 and b >= 0, 'string')
                 elif op in (13, 14):
@@ -101,18 +103,23 @@ class Function:
                     del stack[-2:]
                 elif op == 16:
                     require(ty in MUTABLE and a >= 0 and 0 < b < 2**31, 'static view')
+                elif op == 20:
+                    require(ty in VOID_RESULTS and a == b == 0, 'empty success')
                 elif op in (7, 9):
                     require(ty not in VIEWS and a >= 0 and b == 0 and (op == 7 or ty >= 128 and a > 0), 'static or tag')
-                elif op in (6, 8, 10, 11, 17, 18, 19):
+                elif op in (6, 8, 10, 11, 17, 18, 19, 21):
                     require(stack and stack.pop() == a and b == 0, 'unary operand')
-                    if op in (17, 18, 19):
+                    if op == 21:
+                        require(ty in INTEGERS and types[a] in INTEGERS, 'modular cast')
+                    elif op in (17, 18, 19):
                         require(ty == types[a] and ty in ((16, 17) if op == 19 else INTEGERS), 'numeric unary')
                     elif op == 11:
                         require(ty == types[a] == 3, 'boolean')
                     elif op == 8:
                         require(128 <= ty < 4096, 'success type')
                     elif op == 10:
-                        require(128 <= types[a] < 4096 and 128 <= self.result < 4096, 'propagation')
+                        require((types[a] in VOID_RESULTS if ty == 0 else 128 <= types[a] < 4096)
+                                and (128 <= self.result < 4096 or self.result in VOID_RESULTS), 'propagation')
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
@@ -139,13 +146,13 @@ class Function:
                             (types[a] != 3 or op in (130, 131)) and
                             (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
-                void_call = ty == 0
-                if not void_call:
+                void_statement = ty == 0
+                if not void_statement:
                     stack.append(number)
                 types.append(ty)
             kind, arg, token, fall, taken, site = block.exit
             require(kind in FLOW and token == effect and site >= 0, 'terminator token')
-            require(void_call == (kind == 20), 'void call terminator')
+            require(void_statement == (kind == 20), 'void statement terminator')
             needs_value = kind in (12, 14, 17, 18, 19, 21, 22) or (kind == 13 and self.result != 0)
             require(len(stack) == int(needs_value), 'unused or missing value')
             if kind == 10:

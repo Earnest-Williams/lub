@@ -140,6 +140,8 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if eat(157) then
                     local tag: i64 = m_tag(m_type_errors[ret])
                     if ir_add(9, ret, i64(token_lo[at]), tag, 0) < 0 then return false end
+                elseif m_type_payload[ret] == 0 then
+                    if ir_add(20, ret, i64(token_lo[at]), 0, 0) < 0 then return false end
                 else
                     local payload: i32 = m_type_payload[ret]
                     if not ir_value_type(payload) or flow_value(payload) < 0 then return false end
@@ -148,6 +150,13 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             elseif ret ~= 0 and flow_value(ret) < 0 then return false end
             flow_finish(n)
             return ends_block()
+        elseif eat(158) then
+            ir_record = true
+            local input: i32 = ir_primary(0)
+            ir_record = false
+            if ir_try(input, at, true) ~= 0 then return false end
+            flow_kind[n] = 20
+            flow_finish(n)
         elseif eat(22) then
             if enclosing < 0 or not ends_block() then return false end
             flow_kind[n] = 16

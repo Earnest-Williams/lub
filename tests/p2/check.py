@@ -100,10 +100,10 @@ def void_cases(compiler, image, dump):
 def kernel_views():
     library = (ROOT / 'systems/array.lub').read_text()
     names = ('bit', 'set_bit', 'bytes', 'smaller', 'equal_length', 'contains', 'iota', 'reverse',
-             'rotate', 'take', 'drop', 'cat', 'min', 'max', 'where', 'compress', 'replicate',
+             'rotate', 'take', 'drop', 'cat', 'total_value', 'min', 'max', 'where', 'compress', 'replicate',
              'merge_i64', 'f64_before', 'merge_f64', 'copy_index', 'grade_by', 'grade_f64_by',
-             'grade', 'grade_down', 'grade_f64', 'grade_down_f64', 'index_of', 'member',
-             'unique_mask', 'unique', 'filter_by', 'intersect', 'without', 'union', 'key')
+             'grade', 'grade_down', 'grade_f64', 'grade_down_f64', 'interval_index', 'index_of', 'member',
+             'unique_mask', 'unique', 'filter_by', 'intersect', 'without', 'union', 'key', 'group_count')
     functions = []
     for name in names:
         start = library.index('systems function array_' + name + '(')
@@ -115,6 +115,14 @@ systems static flags_in: [1]u8 = {10}
 systems static ids: [4]usize = {..zero}
 systems static saved: [4]usize = {..zero}
 systems static keys_in: [4]i64 = {3, -1, 3, 2}
+systems static observed: i64 = 0
+systems function exercise(bounds: []const i64, groups: []const usize): !ArrayError
+    try array_interval_index(bounds, keys_in:view(), dest:view())
+    try array_group_count(groups, 2, saved:view())
+    local n = try array_total_value(ArrayTotal{hi = -1, lo = -1 as u64})
+    observed = n
+    return
+end
 systems function main(): i32
     local a = data:view()
     local b = dest:view()
@@ -147,6 +155,17 @@ systems function main(): i32
     if flags[0] ~= 245 then return 13 end
     if array_take(-5, a, b) ~= 5 or b[0] ~= 0 or b[4] ~= 40 then return 14 end
     if array_drop(-1, a, b) ~= 3 or b[0] ~= 10 or b[2] ~= 30 then return 15 end
+    local bad_bounds = exercise(keys, i)
+    if b[0] ~= 10 or observed ~= 0 then return 16 end
+    local bad_group = exercise(a, i)
+    if b[0] ~= -1 or observed ~= 0 then return 17 end
+    i[0] = 1
+    i[1] = 0
+    i[2] = 1
+    i[3] = 1
+    local good = exercise(keys:sub(1, 3), i)
+    if observed ~= -1 or j[0] ~= 1 or j[1] ~= 3 then return 18 end
+    if b[0] ~= 1 or b[1] ~= 0 or b[2] ~= 1 or b[3] ~= 0 then return 19 end
     return 0
 end
 """).encode()
@@ -195,6 +214,43 @@ systems function main(): i32 return 0 end
 """
         out, err = run([compiler], src.encode(), status=1)
         assert not out and b'invalid' in err
+
+
+def result_cases(compiler, image, dump):
+    assert dump.count(' try void ') == 2 and dump.count(' ok.void ') == 3
+    for old, new in [('ok.void result.void.', 'ok.void record.'), ('try void ', 'try i32 '),
+                     ('try void 1 0', 'try void 1 1'), ('cast.wrap u8', 'cast.wrap f32'),
+                     ('cast.wrap i8', 'conv.chk i8'), ('endblock next ', 'endblock ret ')]:
+        assert old in dump
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    prefix = b'--!lub\nerror E Bad end\nerror F Other end\nsystems function empty(): !E return end\n'
+    for declaration in (b'bad(): !F try empty() return end', b'bad(): !E return 1 end',
+                        b'bad(): !E local x = try empty() return end',
+                        b'bad(): !E(i32) return end', b'bad(): !E try full() return end',
+                        b'bad() local x = true as u8 end', b'bad() local x = 1 as f64 end'):
+        src = (prefix + b'systems function full(): !E(i32) return 1 end\nsystems function ' +
+               declaration + b'\nsystems function main(): i32 return 0 end\n')
+        out, err = run([compiler], src, status=1)
+        assert not out and b'invalid' in err, (declaration, err)
+    check(compiler, image, b'--!lub\nsystems function main(): i32 local x = u8(511) return 0 end\n',
+          134, trap=b'conversion range')
+    for signed in ('i', 'u'):
+        for width in ('8', '16', '32', '64', 'size'):
+            ty = signed + width
+            bits = 64 if width == 'size' else int(width)
+            expected = -1 if signed == 'i' else (1 << bits)-1
+            check(compiler, image, f"""--!lub
+systems function main(): i32
+    local x: {ty} = -1 as {ty}
+    if x ~= {expected} then return 1 end
+    if x as u8 ~= 255 then return 2 end
+    return 0
+end
+""".encode())
 
 
 def scope_cases(compiler, image, dump):
@@ -352,6 +408,8 @@ def main():
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'results':
+                result_cases(compiler, image, dump)
             if path.stem == 'scopes':
                 scope_cases(compiler, image, dump)
             if path.stem == 'views':
@@ -402,7 +460,7 @@ end
 """.encode())
         kernels = kernel_views()
         trace = check(compiler, image, kernels)
-        assert trace.count('func array_') == 36
+        assert trace.count('func array_') == 39
         for target in (eidolon, vector):
             data = kernels.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
             binary, dump = run([target], data)
@@ -422,7 +480,7 @@ end
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, 36 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
+        print('P2 native fixtures, 39 array kernels, typed views, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
               'trap order and malformed dumps passed')
 
 

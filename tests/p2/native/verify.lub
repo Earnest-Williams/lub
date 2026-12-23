@@ -162,5 +162,31 @@ systems function main(): i32
     flow_arg[leave] = 1
     ir_token[2] = -1
     if flow_verify(0) then return 34 end
+    ir_count = 0
+    ir_effect = 0
+    m_type_count = 130
+    m_type_errors[128] = 1
+    m_type_errors[129] = 3
+    function_result[0] = 129
+    ir_add(20, 128, 0, 0, 0)
+    if not ir_verify(0, 1, 0, 1, false) then return 35 end
+    m_type_payload[128] = 1
+    if ir_verify(0, 1, 0, 1, false) then return 36 end
+    m_type_payload[128] = 0
+    ir_add(10, 0, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 2, true) then return 37 end
+    if ir_verify(0, 2, 0, 2, false) then return 38 end
+    m_type_errors[129] = 2
+    if ir_verify(0, 2, 0, 2, true) then return 39 end
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 2, 0, -1, 0)
+    ir_add(21, 4, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 0, false) then return 40 end
+    ir_type[1] = 16
+    if ir_verify(0, 2, 0, 0, false) then return 41 end
+    ir_type[1] = 4
+    ir_type[0] = 17
+    if ir_verify(0, 2, 0, 0, false) then return 42 end
     return 0
 end

@@ -20,6 +20,8 @@ systems function ir_print_op(code: i32)
     if code == 12 then send_all(2, " string") return end
     if code == 13 then send_all(2, " view.len") return end
     if code == 15 then send_all(2, " slice.chk") return end
+    if code == 20 then send_all(2, " ok.void") return end
+    if code == 21 then send_all(2, " cast.wrap") return end
     if code == 17 then send_all(2, " neg.chk") return end
     if code == 18 then send_all(2, " bnot") return end
     if code == 19 then send_all(2, " fneg") return end
@@ -78,7 +80,8 @@ systems function ir_print_type(code: i32)
     end
     if code == 0 then send_all(2, " void") return end
     if ir_record_type(code) or ir_union(code) then
-        send_all(2, " record.")
+        if ir_union(code) and m_type_payload[code] == 0 then send_all(2, " result.void.")
+        else send_all(2, " record.") end
         ir_number(i64(code))
         return
     end
