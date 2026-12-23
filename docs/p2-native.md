@@ -105,6 +105,39 @@ share their starting offset with the next entry. Float constants use
 eight or sixteen hexadecimal digits after `0x` for the exact binary32
 or binary64 representation, including the sign of zero.
 
+### Calling conventions and effects
+
+Canonical function headers, callback types, function addresses and calls
+carry `abi=sysv`, a logical signature ID and an effect set. The signature
+ID selects the result and argument types. Functions with different
+effects can share this type list. A direct call takes its effects from
+the named function. Calls through parameters and computed values use
+the function value's contract. The reserved `lub` convention is rejected.
+
+The native diagnostic pass tracks direct callers in a bitmap and propagates
+each effect backwards until no new caller acquires it. This handles forward
+references and recursive groups. The module tool independently reconstructs
+the graph and checks the native summaries. The standalone reader derives
+the annotations again and requires exact agreement on every row.
+
+| Operation | Printed effect |
+| --- | --- |
+| `sys_read` | `{read}` |
+| `sys_write` or `write.literal` | `{write}` |
+| `sys_exit` | `{unknown}` because the profile has no termination effect |
+| In-memory mutation alone | `{}` |
+
+`unknown` subsumes all other effects. Every function can trap. The printed
+set omits this implicit effect. An empty set still requires ordered call
+tokens and stack checks. The analysis includes all lowered operations,
+including those in unreachable blocks.
+
+The current source syntax provides only unannotated callback types, which
+permit no external effects beyond the implicit trap. Module verification
+rejects binding a function that performs external I/O, even transitively,
+to such a type. Ordinary compilation and the compact dump keep their
+existing behavior. Source-level effect checking belongs to P6.
+
 ## Current representation
 
 - `ir.lub` stores typed expression trees in evaluation order. Numbers
@@ -357,8 +390,7 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The diagnostic module retains the native operation vocabulary. Explicit
-call conventions and effect sets, whole-expression spans, check logs and
-check removal remain open.
+The diagnostic module retains the native operation vocabulary.
+Whole-expression spans, check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

@@ -249,6 +249,83 @@ systems function ir_versions(n: i64, limit: i64)
     end
 end
 
+systems static ir_callers: [262144]i64 = {..zero}
+systems static ir_effects: [4096]i64 = {..zero}
+systems static ir_queue: [4096]i32 = {..zero}
+
+systems function ir_propagate(bit: i64)
+    local head: i64 = 0
+    local tail: i64 = 0
+    local i: i64 = 0
+    while i < function_count do
+        if ir_effects[i] & bit ~= 0 then
+            ir_queue[tail] = i32(i)
+            tail = tail+1
+        end
+        i = i+1
+    end
+    while head < tail do
+        local callee: i64 = i64(ir_queue[head])
+        head = head+1
+        local base: i64 = 0
+        while base < function_count do
+            local callers: i64 = ir_callers[callee*64+(base >> 6)]
+            if callers ~= 0 then
+                i = base
+                while i < base+64 and i < function_count do
+                    if callers & (1 << (i-base)) ~= 0 and ir_effects[i] & bit == 0 then
+                        ir_effects[i] = ir_effects[i] | bit
+                        ir_queue[tail] = i32(i)
+                        tail = tail+1
+                    end
+                    i = i+1
+                end
+            end
+            base = base+64
+        end
+    end
+end
+
+systems function ir_summaries(fn: i64)
+    if source_size < 24 or not same_text(15, 24, "--!sites\n") then return end
+    local i: i64 = 0
+    while i < ir_count do
+        local a: i64 = ir_left[i]
+        if ir_op[i] == 3 then
+            local word: i64 = a*64+(fn >> 6)
+            ir_callers[word] = ir_callers[word] | (1 << (fn & 63))
+        elseif ir_op[i] == 85 then
+            if a == -1 then ir_effects[fn] = ir_effects[fn] | 1
+            elseif a == -2 then ir_effects[fn] = ir_effects[fn] | 2
+            else ir_effects[fn] = ir_effects[fn] | 4 end
+        end
+        i = i+1
+    end
+    i = 0
+    while i < flow_size do
+        if flow_kind[i] == 19 then ir_effects[fn] = ir_effects[fn] | 2 end
+        i = i+1
+    end
+    if fn+1 ~= function_count then return end
+    ir_propagate(1)
+    ir_propagate(2)
+    ir_propagate(4)
+    i = 0
+    while i < function_count do
+        send_all(2, "summary")
+        ir_field(i)
+        ir_field(ir_layout_id(function_sig[i]))
+        send_all(2, " sysv ")
+        if ir_effects[i] & 4 ~= 0 then send_all(2, "{unknown}")
+        elseif ir_effects[i] == 3 then send_all(2, "{read,write}")
+        elseif ir_effects[i] == 2 then send_all(2, "{write}")
+        elseif ir_effects[i] == 1 then send_all(2, "{read}")
+        else send_all(2, "{}") end
+        send_all(2, "\n")
+        i = i+1
+    end
+end
+
 systems function ir_dump(fn: i64)
     if not ir_requested() then return end
     ir_sites()
@@ -301,6 +378,7 @@ systems function ir_dump(fn: i64)
         n = n+1
     end
     send_all(2, "end\n")
+    ir_summaries(fn)
 end
 
 systems static ir_printed_layouts: bool = false

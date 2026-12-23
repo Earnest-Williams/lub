@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from p2_declarations import TABLES, declaration, validate
+from p2_effects import Contracts, callback_attributes
 from p2_ir import ORDERED_EXITS, Block, decode, parse, render, require, verify
 
 
@@ -146,6 +147,7 @@ class Module:
         out = [self.header, 'lines ' + ' '.join(map(str, [self.size, *self.lines]))]
         declarations = validate(self.ir, self.declarations)
         permutations = iter(orders)
+        annotations = Contracts(self.ir).annotations(ordered)
         for row in render((layouts, ordered)).splitlines():
             if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
                 out.extend(declarations)
@@ -153,7 +155,11 @@ class Module:
             if row.startswith(('value ', 'endblock ')):
                 body, site = float_bits(row, True).rsplit(' ', 1)
                 start = int(site)
-                row = f'{body} span {self.position(start)}-{self.position(self.ends[start])}'
+                row = f'{body}{next(annotations)} span {self.position(start)}-{self.position(self.ends[start])}'
+            elif row.startswith('callback '):
+                row += callback_attributes(row)
+            elif row.startswith(('func ', 'nopoll func ')):
+                row += next(annotations)
             out.append(row)
             if row.startswith(('func ', 'nopoll func ')):
                 out.append('layout ' + ' '.join(map(str, next(permutations))))
@@ -177,11 +183,14 @@ def read(text):
         if row.startswith('layout '):
             orders.append(list(map(int, row.split()[1:])))
             continue
+        if row.startswith(('func ', 'nopoll func ', 'callback ')):
+            row = row.partition(' abi=')[0]
         if row.startswith(('value ', 'endblock ')):
             body, span = row.split(' span ')
             start, end = map(module.offset, span.split('-'))
             require((start < end or start == end == module.size)
                     and module.ends.setdefault(start, end) == end, 'token range')
+            body = body.partition(' abi=')[0]
             row = f'{float_bits(body, False)} {start}'
         native.append(row)
     previous = 0
@@ -213,7 +222,11 @@ def emit(compiler, source):
     lines = [0, *(i+1 for i, byte in enumerate(source) if byte == 10)]
     adjusted = []
     declarations = []
+    summaries = []
     for row in body.splitlines():
+        if row.startswith('summary '):
+            summaries.append(row)
+            continue
         if row.partition(' ')[0] in TABLES:
             declarations.append(declaration(row))
             continue
@@ -222,6 +235,7 @@ def emit(compiler, source):
             row = f'{prefix} {int(site)-delta}'
         adjusted.append(row)
     module = Module(header, len(source), lines, ends, parse('\n'.join(adjusted)), tuple(declarations))
+    require(Contracts(module.ir).summaries() == summaries, 'native call summaries')
     require(render(read(module.print()).ir) == render(module.ir), 'module round trip')
     return module
 

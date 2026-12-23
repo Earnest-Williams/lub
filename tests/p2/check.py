@@ -53,6 +53,70 @@ def reject_module(text):
     raise AssertionError(text[:300])
 
 
+def effect_cases(compiler, image):
+    source = b'''--!lub
+systems static bytes: [1]u8 = {0}
+systems function left(n: i32)
+    if n == 0 then sys_read(0, bytes:view()) return end
+    right(n-1)
+end
+systems function right(n: i32)
+    if n == 0 then sys_write(1, "x") return end
+    left(n-1)
+end
+systems function stop()
+    left(1)
+    sys_exit(1)
+end
+systems function main(): i32
+    left(1)
+    return 0
+end
+'''
+    check(compiler, image, source, expected=b'x')
+    text = module_case(compiler, source)
+    for name in ('left', 'right', 'main'):
+        assert re.search(rf'^func {name} .* effects=\{{read,write\}}$', text, re.M)
+    assert re.search(r'^func stop .* effects=\{unknown\}$', text, re.M)
+    for tag, effect in [('sys_read', 'read'), ('sys_write', 'write'), ('sys_exit', 'unknown')]:
+        assert f'signature={tag} effects={{{effect}}}' in text
+    for pattern, old, new in [
+            ('func main ', 'effects={read,write}', 'effects={read}'),
+            (' call void ', 'effects={read,write}', 'effects={write}'),
+            (' call void ', 'abi=sysv', 'abi=lub'),
+            ('signature=sys_exit', '{unknown}', '{}'),
+            ('signature=sys_read', 'sys_read', 'sys_write'),
+            ('func left ', ' abi=sysv', '')]:
+        row = next(line for line in text.splitlines() if pattern in line)
+        assert old in row
+        reject_module(text.replace(row, row.replace(old, new)))
+    chain = ''.join(f'systems function relay{i}() relay{i+1}() end\n' for i in range(129))
+    chain += 'systems function relay129() sys_write(1, "ok") end\nsystems function main(): i32 relay0() return 0 end\n'
+    wide = module_case(compiler, b'--!lub\n'+chain.encode())
+    assert len(re.findall(r'^func .* effects=\{write\}$', wide, re.M)) == 131
+    for stem, op in [('callbacks', 'call.indirect'), ('places', 'call.value')]:
+        module = module_case(compiler, (ROOT / f'tests/p2/{stem}.lub').read_bytes())
+        for pattern in ('callback ', f' {op} ', ' func.addr '):
+            line = next(row for row in module.splitlines() if pattern in row)
+            assert ' abi=sysv signature=callback.' in line and ' effects={}' in line
+            for old, new in [('abi=sysv', 'abi=lub'), ('signature=callback.', 'signature=callback.9'),
+                             ('effects={}', 'effects={read}')]:
+                reject_module(module.replace(line, line.replace(old, new)))
+    bad = b'''--!lub
+systems function write(n: i32): i32 sys_write(1, "x") return n end
+systems function wrap(n: i32): i32 return write(n) end
+systems function apply(f: fn(i32): i32): i32 return f(1) end
+systems function main(): i32 return apply(wrap) end
+'''
+    check(compiler, image, bad, 1, b'x')
+    try:
+        p2_module.emit(compiler, bad)
+    except ValueError as exc:
+        assert 'effectful function' in str(exc)
+    else:
+        raise AssertionError('undeclared callback effect')
+
+
 def declaration_cases(compiler):
     source = br'''--!lub
 systems static total: i32 = 7
@@ -684,6 +748,7 @@ def main():
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
         module_cases(compiler)
         declaration_cases(compiler)
+        effect_cases(compiler, image)
         for path in fixtures + forms + systems:
             source = path.read_bytes()
             module = module_case(compiler, source)
