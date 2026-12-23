@@ -58,6 +58,8 @@ systems function word_kind(at: i64, edge: i64): i32
         if same_text(at, edge, "f64") then return 176 end
         if same_text(at, edge, "bitcast") then return 177 end
         if same_text(at, edge, "catch") then return 178 end
+        if same_text(at, edge, "defer") then return 180 end
+        if same_text(at, edge, "errdefer") then return 181 end
     end
     if same_text(at, edge, "systems") then return 10 end
     if same_text(at, edge, "function") then return 11 end
@@ -265,6 +267,7 @@ end
 systems function read_type(): i32
     if m_mode then avx_restrict_type() end
     if m_mode and peek() == 164 then return m_read_union() end
+    if m_mode and peek() == 157 then return m_read_error_type() end
     if m_mode then
         local derived: i32 = t_read_type()
         if derived ~= 0 then return derived end

@@ -83,43 +83,126 @@ systems function declaration_static(): i64
         need(93)
     end
     local ty: i32 = read_type()
-    if (ty == 5 or ty >= 6) and not (m_mode and t_scalar_integer(ty)) then invalid() end
+    local scalar: bool = ty < 5 or (m_mode and t_scalar_integer(ty))
+    if not scalar and (not m_mode or is_view_ty(ty) or ty == 10) then invalid() end
+    if m_is_aggregate(ty) and m_type_errors[ty] ~= 0 then invalid() end
+    local whole: i32 = ty
+    if m_mode and count ~= 0 then whole = t_array(ty, count) end
+    if not scalar then
+        ty = whole
+        count = 0
+    end
     need(61)
+    local unit: i64 = 0
+    local width: i64 = 0
+    if scalar then
+        unit = scalar_width(ty)
+        width = unit
+        if count ~= 0 then width = unit*count end
+    else
+        unit = m_alignment(ty)
+        width = m_width(ty)
+    end
+    data_size = raw_align(data_size, unit)
+    local place: i64 = data_size
     local initial: i64 = 0
-    static_first[idx] = 0
-    if count ~= 0 then
+    if scalar and count == 0 then
+        initial = static_constant(ty)
+    elseif not m_mode then
         need(123)
-        if eat(140) then
-            need(31)
-        else
-            if not m_mode then invalid() end
-            if static_value_count+count > 262144 then day_limit() end
-            static_first[idx] = static_value_count+1
-            local k: i64 = 0
-            while k < count do
-                if k > 0 then need(44) end
-                static_values[static_value_count] = static_constant(ty)
-                static_value_count = static_value_count+1
-                k = k+1
-            end
-        end
+        need(140)
+        need(31)
         need(125)
     else
-        initial = static_constant(ty)
+        static_fill(whole, place)
     end
     static_tok[idx] = i32(at)
     static_type[idx] = ty
     static_len[idx] = i32(count)
     static_init[idx] = initial
-    local size_bytes: i64 = scalar_width(ty)
-    data_size = raw_align(data_size, size_bytes)
-    static_data[idx] = i32(data_size)
-    if count == 0 then count = 1 end
-    data_size = data_size+size_bytes*count
+    static_data[idx] = i32(place)
+    data_size = place+width
     if data_size > 1073741824 then day_limit() end
     static_count = static_count+1
     symbols[bucket] = i32(-idx-1)
     return cursor
+end
+
+systems function static_store(place: i64, ty: i32, value: i64)
+    if value == 0 then return end
+    if init_count >= 262144 then day_limit() end
+    init_off[init_count] = place
+    init_ty[init_count] = ty
+    init_val[init_count] = value
+    init_count = init_count+1
+end
+
+systems function static_fill(ty: i32, place: i64)
+    if eat(123) then
+        if eat(140) then
+            need(31)
+            need(125)
+            if not t_is(ty, 3) or not t_zeroable(ty) then invalid() end
+            return
+        end
+        if not t_is(ty, 3) then invalid() end
+        local elem: i32 = t_elem[ty]
+        local step: i64 = m_width(elem)
+        local k: i64 = 0
+        while k < t_len[ty] do
+            if k > 0 then need(44) end
+            static_fill(elem, place+k*step)
+            k = k+1
+        end
+        need(125)
+        return
+    end
+    if t_is(ty, 3) then invalid() end
+    if m_is_aggregate(ty) then
+        static_record(ty, place)
+    elseif t_is(ty, 5) then
+        if peek() ~= 1 then invalid() end
+        static_store(place, ty, m_tag_read(t_len[ty]))
+    elseif peek() == 167 then
+        if not t_nullable(ty) then invalid() end
+        cursor = cursor+1
+    elseif ty < 5 or t_scalar_integer(ty) then
+        static_store(place, ty, static_constant(ty))
+    else
+        invalid()
+    end
+end
+
+systems function static_record(ty: i32, place: i64)
+    if m_type_errors[ty] ~= 0 or m_name_type(name_token()) ~= ty then invalid() end
+    need(123)
+    local stamp: i64 = static_stamp+1
+    static_stamp = stamp
+    local first: i64 = i64(m_type_begin[ty])
+    local edge: i64 = first+i64(m_type_fields[ty])
+    local items: i64 = 0
+    local rest: bool = false
+    while not eat(125) do
+        if items > 0 then need(44) end
+        if eat(140) then
+            need(31)
+            need(125)
+            rest = true
+            break
+        end
+        local field: i64 = m_members(first, edge, name_token())
+        if field < 0 or static_seen[field] == stamp then invalid() end
+        static_seen[field] = stamp
+        need(61)
+        static_fill(m_field_type[field], place+i64(m_field_off[field]))
+        items = items+1
+    end
+    if not rest and items ~= edge-first then invalid() end
+    local idx: i64 = first
+    while idx < edge do
+        if static_seen[idx] ~= stamp and not t_zeroable(m_field_type[idx]) then invalid() end
+        idx = idx+1
+    end
 end
 
 systems function declaration_func(start_at: i64): i64
@@ -200,21 +283,14 @@ systems function compile_initializers()
             x_imm(initial)
             x_store_mem(static_type[idx])
         end
-        if static_first[idx] ~= 0 then
-            local first: i64 = static_first[idx]-1
-            local width: i64 = scalar_width(static_type[idx])
-            local k: i64 = 0
-            while k < i64(static_len[idx]) do
-                local value: i64 = static_values[first+k]
-                if value ~= 0 then
-                    x_data_rax(i64(static_data[idx])+k*width)
-                    x_blob("\x48\x89\xc1")
-                    x_imm(value)
-                    x_store_mem(static_type[idx])
-                end
-                k = k+1
-            end
-        end
+        idx = idx+1
+    end
+    idx = 0
+    while idx < init_count do
+        x_data_rax(init_off[idx])
+        x_blob("\x48\x89\xc1")
+        x_imm(init_val[idx])
+        x_store_mem(init_ty[idx])
         idx = idx+1
     end
     x_byte(195)

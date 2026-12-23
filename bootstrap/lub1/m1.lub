@@ -173,6 +173,21 @@ systems function m_read_union(): i32
     return ty
 end
 
+systems function m_read_error_type(): i32
+    need(157)
+    need(40)
+    local mask_bits: i64 = 0
+    local first: bool = true
+    while first or eat(44) do
+        first = false
+        local group: i64 = m_error_group(name_token())
+        if group < 0 or mask_bits & (1 << group) ~= 0 then invalid() end
+        mask_bits = mask_bits | (1 << group)
+    end
+    need(41)
+    return m_error_value(mask_bits)
+end
+
 systems function m_read_error()
     local at: i64 = name_token()
     if m_error_group(at) >= 0 or m_name_type(at) ~= 0 then invalid() end
@@ -206,6 +221,18 @@ systems function m_collect_names()
         end
         idx = idx+1
     end
+    idx = 0
+    while idx < token_count do
+        if token_kind[idx] == 157 and token_kind[idx+1] == 1 then
+            cursor = idx+1
+            m_read_error()
+            token_aux[idx] = i32(cursor)
+            idx = cursor
+        else
+            idx = idx+1
+        end
+    end
+    cursor = 0
 end
 
 systems function m_register_declarations()
@@ -261,8 +288,7 @@ systems function m_register_declarations()
         elseif packed_flag or explicit_align ~= 0 then
             invalid()
         elseif eat(157) and peek() == 1 then
-            m_read_error()
-            token_aux[at] = i32(cursor)
+            cursor = i64(token_aux[at])
         else
             cursor = at+1
         end
@@ -834,6 +860,12 @@ systems function m_field_value(ty: i32): i32
 end
 
 systems function m_error_ret(ty: i32)
+    if defer_count > 0 then
+        local hold: i64 = m_alloc(8, 8)
+        m_reg_mem(137, 0, hold)
+        defer_unwind(0, 1, 0)
+        m_reg_mem(139, 0, hold)
+    end
     x_push_rax()
     local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
     m_mem_zero(disp, m_width_words(ty)*8)
@@ -849,6 +881,7 @@ systems function m_compile_try(): i32
 end
 
 systems function m_emit_try(expr_ty: i32): i32
+    if in_defer > 0 then invalid() end
     local current: i32 = function_result[active_function]
     if not m_is_aggregate(current) or not m_is_aggregate(expr_ty) then invalid() end
     if m_type_errors[expr_ty] == 0 or m_type_errors[expr_ty] & ~m_type_errors[current] ~= 0 then invalid() end
@@ -929,7 +962,7 @@ systems function m_compile_return(ty: i32)
         if payload ~= 0 then
             local actual: i32 = compile_prec(1, payload)
             if actual == ty then
-                m_return_abi(ty)
+                m_leave(ty, 2)
                 return
             end
             fit_type(actual, payload)
@@ -938,6 +971,26 @@ systems function m_compile_return(ty: i32)
         m_addr(disp)
     elseif ty ~= 0 then
         compile_expr(ty)
+    end
+    m_leave(ty, 0)
+end
+
+systems function m_leave(ty: i32, mode: i64)
+    if defer_count > 0 then
+        local hold: i64 = 0
+        if ty ~= 0 then
+            local bytes: i64 = m_width(ty)
+            if bytes < 8 then bytes = 8 end
+            hold = m_alloc(bytes, m_alignment(ty))
+            m_save_value(hold, ty)
+        end
+        defer_unwind(0, mode, hold)
+        if m_is_aggregate(ty) then
+            m_addr(hold)
+        elseif ty ~= 0 then
+            m_reg_mem(139, 0, hold)
+            if is_view_ty(ty) then m_reg_mem(139, 2, hold+8) end
+        end
     end
     m_return_abi(ty)
 end

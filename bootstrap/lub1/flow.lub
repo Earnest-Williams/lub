@@ -336,7 +336,7 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             elseif not eat(61) then return false
             elseif slot < 0 then
                 local index: i64 = -i64(lookup_global(at))-1
-                if index < 0 or static_len[index] ~= 0 or flow_value(static_type[index]) < 0 then return false end
+                if index < 0 or static_len[index] ~= 0 or m_is_aggregate(static_type[index]) or not ir_scalar(static_type[index]) or flow_value(static_type[index]) < 0 then return false end
                 flow_kind[n] = 17
                 flow_arg[n] = index
                 flow_finish(n)

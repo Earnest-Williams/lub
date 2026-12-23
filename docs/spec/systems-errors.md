@@ -1,8 +1,9 @@
 # Systems-tier errors
 
 **Status: draft for M1, 5 December 2026.** `lub1` implements error
-unions, `try`, `return error(...)` and `catch` (22 December 2026);
-`defer` and `errdefer` are not yet implemented. This
+unions, `try`, `return error(...)`, `catch`, error-value types, `defer`
+and `errdefer` (23 December 2026). The ordinary-tier crossing is not
+implemented. This
 specification covers the error model for the systems tier that milestone M1
 needs: error unions, `try`, `errdefer`, and the interaction with ordinary-tier
 errors. The semantics are meant to be exact. The **syntax is provisional** and
@@ -126,8 +127,33 @@ end
 - `return error(e)` re-raises a caught error. The function's result sets
   must include every set of `e`'s type, even if the block has already
   ruled some tags out.
-- `local f = e` copies an error value. Error-value types cannot be written
-  in source, so they cannot be parameter, field or result types.
+- `local f = e` copies an error value.
+
+## Error values
+
+`error(A, B)` is the type of an error value from sets `A` and `B`; the
+sets are named once each, in any order. It can be a local, parameter,
+result, field, array element or static:
+
+```lua
+systems function describe(e: error(ParseError, IoError)): []const u8
+  if e == IoError.Closed then return "closed" end
+  return "bad input"
+end
+```
+
+- The `e` of a `catch` has the type of its union's sets, so it can be
+  passed on as it is.
+- A value of `error(A)` converts implicitly to `error(A, B)`. The reverse
+  is refused, even after a comparison has ruled tags out.
+- A tag `Set.Tag` takes its type from its context; with none, it has the
+  type of its own set alone.
+- Error values have no zero value: `zero(error(A))`, `{..zero}` arrays of
+  them and `..zero` over an error field are refused. Integers do not
+  convert to them.
+- In the ABI an error value is passed and stored as a `u64` holding the
+  tag's number, which is not otherwise specified and must not be relied
+  on outside one image.
 
 ## `defer` and `errdefer`
 
@@ -144,15 +170,31 @@ systems function process(path: []const u8): !IoError ( i32 )
 end
 ```
 
-- `defer stmt` schedules `stmt` to run when the current function returns,
-  whether by a normal `return` or by an error return. Registered defers run
-  in reverse registration order (last-in, first-out).
-- `errdefer stmt` is the same, but runs only when the function returns an
-  error. It does not run on a successful return.
+- `defer stmt` schedules one statement to run when the enclosing block
+  is left: by falling off its end, by `return` (which leaves every
+  enclosing block of the function), or by `break` (which leaves every
+  block inside the loop). Defers run in reverse registration order
+  (last-in, first-out), innermost block first. A defer inside a loop body
+  runs at the end of every iteration that reached it. *(Block scope, as
+  in Zig; Earnest chose it on 23 December 2026.)*
+- `errdefer stmt` is the same, but runs only when the block is left by
+  an error return: `return error(...)`, `try` propagating, or returning
+  an error union whose value is an error. Falling off a block or `break`
+  never runs an `errdefer`. It is refused in a function whose result is
+  not an error union.
+- The statement is evaluated when it runs, not when it is registered:
+  `defer mark(i)` uses `i` as it is at the exit.
+- A `return` value is evaluated before any defer runs, and a defer
+  cannot change it: after `local x = 5; defer x = 100; return x` the
+  result is `5`.
+- The deferred statement may be any single statement except `local`,
+  `defer`, `errdefer` and `return`. It may contain blocks (`if`, `while`,
+  a `catch` statement) and a `break` of a loop inside it, but not a
+  `break` out of it, a `return` or a `try` anywhere: cleanup cannot leave
+  the cleanup. A deferred call whose result is an error union must catch
+  it.
 - Both may appear anywhere a statement may appear. They do not affect the
   control-flow graph for the purpose of "every path returns a value".
-- A `defer` or `errdefer` that itself returns an error is a compile-time
-  error in M1. Cleanup must not fail, or the failure must be a trap.
 - When an ordinary-tier error (Lua `error`) crosses systems frames, every
   systems frame on the stack runs its `defer`s (but not its `errdefer`s)
   before the ordinary error continues to unwind. This uses the stack maps
@@ -194,8 +236,6 @@ function (to be specified with the minimal systems library).
 
 - Payload-carrying errors.
 - Pattern-matching on error sets (`catch` compares tags one at a time).
-- Writing an error-value type, so error values cannot be passed to or
-  returned from functions.
 - Inferring error sets (every error union is written out).
 - Error sets as first-class values.
 
@@ -203,7 +243,8 @@ function (to be specified with the minimal systems library).
 
 1. **Error unions modelled on Zig** (`!E (T)`, `try`, `errdefer`). *(resolved for M1)*
 2. **Systems errors are normal returns**, with explicitly registered cleanup.
-3. **`defer` runs on a return; `errdefer` only on an error return.** Neither runs on a trap.
+3. **`defer` runs when its block is left; `errdefer` only when it is left by an
+   error return.** Neither runs on a trap. *(block scope decided 23 December 2026)*
 4. **Ordinary errors run systems `defer`s** when crossing the boundary, using
    unwind information.
 5. **Errors are tags only** in M1; payloads later.
@@ -211,3 +252,5 @@ function (to be specified with the minimal systems library).
 7. **`catch` binds a block, not an expression.** The block runs only on an
    error, after the bound local is zeroed; Earnest chose this Lua-shaped form
    on 22 December 2026. *(decided)*
+8. **Error-value types are written `error(A, B)`**, mirroring the value
+   form `error(A.Tag)`. *(decided 23 December 2026)*

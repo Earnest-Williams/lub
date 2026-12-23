@@ -260,6 +260,7 @@ systems function ir_atom(wanted: i32): i32
         if not (integer_kind(from) or float_kind(from)) or not eat(41) then return -1 end
         return ir_add(6, target, i64(token_lo[at]), ir_count-1, 0)
     end
+    if peek() == 158 and (defer_count > 0 or in_defer > 0) then return -1 end
     if peek() == 158 or peek() == 152 then
         local negate: bool = peek() == 152
         cursor = cursor+1

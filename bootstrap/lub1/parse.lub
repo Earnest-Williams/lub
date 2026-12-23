@@ -76,10 +76,13 @@ systems function compile_while()
     x_test_rax()
     local stop: i64 = x_jump(4)
     local saved: i64 = break_head
+    local saved_defers: i64 = loop_defers
     break_head = 0
+    loop_defers = defer_count
     loop_depth = loop_depth+1
     nested_block()
     loop_depth = loop_depth-1
+    loop_defers = saved_defers
     need(13)
     fast_poll()
     x_go(back)
@@ -190,48 +193,112 @@ systems function emit_return()
     x_blob("\xc9\xc3")
 end
 
-systems function compile_block(): bool
-    while not ends_block() do
-        local at: i64 = cursor
-        d_mark(at)
-        if eat(21) then
-            local ty: i32 = function_result[active_function]
-            if m_mode then m_compile_return(ty)
-            else
-                if ty ~= 0 then compile_expr(ty) end
-                emit_return()
-            end
-            if not ends_block() then invalid() end
-            return true
-        elseif eat(22) then
-            if loop_depth == 0 or not ends_block() then invalid() end
-            break_head = x_chain(break_head)
-            return false
-        elseif eat(14) then
-            compile_arms()
-        elseif eat(18) then
-            compile_while()
-        elseif eat(20) then
-            compile_local()
-        elseif avx_token(at) == 3 then
-            avx_intrinsic(at, 3, true)
-        elseif m_mode and eat(158) then
-            if m_compile_try() ~= 0 then invalid() end
+systems function compile_statement(): i32
+    local at: i64 = cursor
+    d_mark(at)
+    if eat(21) then
+        if in_defer > 0 then invalid() end
+        local ty: i32 = function_result[active_function]
+        if m_mode then m_compile_return(ty)
         else
-            local kind: i32 = peek()
-            if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
-            cursor = cursor+1
-            if m_mode and kind == 1 and t_plain_statement(at) then
-                t_statement(at)
-            elseif eat(40) then
-                compile_call(at, true)
-            else
-                if kind ~= 1 then invalid() end
-                compile_assignment(at)
-            end
+            if ty ~= 0 then compile_expr(ty) end
+            emit_return()
+        end
+        if not ends_block() then invalid() end
+        return 1
+    elseif eat(22) then
+        if loop_depth == 0 or not ends_block() then invalid() end
+        if in_defer > 0 and loop_depth <= defer_loops then invalid() end
+        defer_unwind(loop_defers, 0, 0)
+        break_head = x_chain(break_head)
+        return 2
+    elseif eat(14) then
+        compile_arms()
+    elseif eat(18) then
+        compile_while()
+    elseif eat(20) then
+        compile_local()
+    elseif avx_token(at) == 3 then
+        avx_intrinsic(at, 3, true)
+    elseif m_mode and eat(158) then
+        if in_defer > 0 then invalid() end
+        if m_compile_try() ~= 0 then invalid() end
+    elseif m_mode and (peek() == 180 or peek() == 181) then
+        local on_error: bool = peek() == 181
+        cursor = cursor+1
+        defer_register(on_error)
+    else
+        local kind: i32 = peek()
+        if kind ~= 1 and (kind < 32 or kind > 34) then invalid() end
+        cursor = cursor+1
+        if m_mode and kind == 1 and t_plain_statement(at) then
+            t_statement(at)
+        elseif eat(40) then
+            compile_call(at, true)
+        else
+            if kind ~= 1 then invalid() end
+            compile_assignment(at)
         end
     end
-    return false
+    return 0
+end
+
+systems function compile_block(): bool
+    local first_defer: i64 = defer_count
+    local how: i32 = 0
+    while how == 0 and not ends_block() do
+        how = compile_statement()
+    end
+    defer_unwind(first_defer, 0, 0)
+    defer_count = first_defer
+    return how == 1
+end
+
+systems function defer_register(on_error: bool)
+    if in_defer > 0 or defer_count >= 256 then invalid() end
+    if peek() == 20 or peek() == 21 or peek() == 22 or ends_block() then invalid() end
+    if on_error then
+        local result: i32 = function_result[active_function]
+        if not m_is_aggregate(result) or m_type_errors[result] == 0 then invalid() end
+    end
+    local at: i64 = cursor
+    local over: i64 = x_jmp()
+    defer_compile(at)
+    x_bind(over)
+    defer_tok[defer_count] = at
+    defer_err[defer_count] = on_error
+    defer_count = defer_count+1
+end
+
+systems function defer_compile(at: i64)
+    local saved_loops: i64 = defer_loops
+    defer_loops = loop_depth
+    in_defer = in_defer+1
+    cursor = at
+    if compile_statement() ~= 0 then invalid() end
+    in_defer = in_defer-1
+    defer_loops = saved_loops
+end
+
+systems function defer_unwind(low: i64, mode: i64, hold: i64)
+    local resume: i64 = cursor
+    local idx: i64 = defer_count-1
+    while idx >= low do
+        if not defer_err[idx] or mode ~= 0 then
+            local skip: i64 = -1
+            if defer_err[idx] and mode == 2 then
+                x_byte(131)
+                x_byte(189)
+                x_word(hold)
+                x_byte(0)
+                skip = x_jump(4)
+            end
+            defer_compile(defer_tok[idx])
+            if skip >= 0 then x_bind(skip) end
+        end
+        idx = idx-1
+    end
+    cursor = resume
 end
 
 systems function s3_incoming(fn: i64)
