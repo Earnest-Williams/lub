@@ -221,7 +221,20 @@ systems function main(): i32 return 0 end
         assert not out and b'invalid' in err
 
 
-def callback_cases(compiler, dump):
+def callback_cases(compiler, image, dump):
+    local_pointer = b"""--!lub
+struct Box n: i32 end
+systems function main(): i32
+    local b = Box{n = 42}
+    local p: *Box = &b
+    return p.n - 42
+end
+"""
+    binary, err = run([compiler], local_pointer)
+    assert not err
+    image.write_bytes(binary)
+    image.chmod(0o700)
+    assert run([image]) == (b'', b'')
     _, functions = parse(dump)
     update = next(f for f in functions if f.name == 'update')
     branch = next(b for b in update.blocks if b.exit[0] == 14)
@@ -449,7 +462,7 @@ def main():
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
             if path.stem == 'callbacks':
-                callback_cases(compiler, dump)
+                callback_cases(compiler, image, dump)
             if path.stem == 'results':
                 result_cases(compiler, image, dump)
             if path.stem == 'scopes':

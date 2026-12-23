@@ -260,7 +260,7 @@ systems function ir_atom(wanted: i32): i32
         if slot < locals_params and ir_callback(local_type[slot]) and eat(40) then
             return ir_call(-1-slot, cursor-1)
         end
-        if not ir_value_type(local_type[slot]) and not ir_record_pointer(local_type[slot]) then return -1 end
+        if not ir_value_type(local_type[slot]) and (slot >= locals_params or not ir_record_pointer(local_type[slot])) then return -1 end
         return ir_fields(ir_add(1, local_type[slot], i64(token_lo[at]), slot, 0))
     end
     if eat(23) then return ir_add(2, 3, i64(token_lo[at]), 1, 0) end
