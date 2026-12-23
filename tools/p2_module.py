@@ -1,0 +1,209 @@
+import argparse
+from bisect import bisect_right
+from dataclasses import dataclass, replace
+import re
+import subprocess
+import sys
+
+from p2_ir import ORDERED_EXITS, Block, decode, parse, render, require, verify
+
+
+DIRECTIVES = b'--!dump\n--!sites\n'
+BINARY = {32, 37, 38, 42, 43, 45, 60, 62, 72, 73, 79, 80, 81, 82, 83, 88,
+          124, 126, 150, 151, 153, 154, *range(130, 140)}
+LEFT = BINARY | {4, 6, 8, 10, 11, 13, 14, 17, 18, 19, 21, 26, 27, 28, 29, 30,
+                 34, 70, 71, 74, 75, 76, 78, 86}
+BRANCH = {14, 15, 16, 18}
+
+
+def rpo(blocks):
+    seen = set()
+    result = []
+    for root in range(len(blocks)):
+        if root in seen:
+            continue
+        stack = [(root, False)]
+        post = []
+        while stack:
+            n, leaving = stack.pop()
+            if leaving:
+                post.append(n)
+            elif n not in seen:
+                seen.add(n)
+                stack.append((n, True))
+                b = blocks[n]
+                for row in b.versions:
+                    if row[0] in ('fall', 'taken', 'unwind'):
+                        stack.append((row[2 if row[0] == 'unwind' else 1], False))
+        result.extend(reversed(post))
+    return result
+
+
+def starts(blocks, order):
+    offsets = {}
+    values = effects = args = 0
+    for n in order:
+        b = blocks[n]
+        offsets[n] = values, effects, args
+        values += len(b.values)
+        effects += 1 + sum(v[5] >= 0 for v in b.values) + int(b.exit[0] in ORDERED_EXITS)
+        args += sum(r[0] in ('param', 'error', 'address', 'bind') for r in b.versions)
+    return offsets
+
+
+def renumber(fn, order):
+    blocks = fn.blocks
+    require(sorted(order) == list(range(len(blocks))), 'layout permutation')
+    labels = {old: new for new, old in enumerate(order)}
+    before = starts(blocks, range(len(blocks)))
+    after = starts(blocks, order)
+    output = []
+    for n in order:
+        b = blocks[n]
+        require(b.number == n, 'block numbering')
+        dv, de, da = (x-y for x, y in zip(after[n], before[n]))
+
+        def token(t):
+            require(t >= -1, 'negative effect')
+            return -1 if t == -1 else t+de
+
+        versions = []
+        for tag, *fields in b.versions:
+            if tag in ('fall', 'taken', 'unwind'):
+                pos = int(tag == 'unwind')
+                if pos:
+                    fields[0] += dv
+                fields[pos] = labels[fields[pos]]
+                fields[pos+1:] = [v+da for v in fields[pos+1:]]
+            elif tag in ('use', 'error'):
+                fields[0] += dv
+                fields[1] += da
+            else:
+                fields[0] += da
+            versions.append((tag, *fields))
+        values = []
+        for v, op, ty, a, c, eff, site in b.values:
+            if op in LEFT or op >= 256:
+                a += dv
+            if op in BINARY or op == 15 or op >= 256:
+                c += dv
+            elif op == 10 and c:
+                c = labels[c]
+            values.append((v+dv, op, ty, a, c, token(eff), site))
+        kind, arg, eff, fall, taken, site = b.exit
+        if kind in BRANCH:
+            arg = labels[arg]
+        end = (kind, arg, token(eff), token(fall), token(taken), site)
+        output.append(Block(labels[n], token(b.token), values, end, versions))
+    return replace(fn, blocks=output)
+
+
+@dataclass
+class Module:
+    header: str
+    size: int
+    lines: list
+    ends: dict
+    ir: tuple
+
+    def position(self, offset):
+        require(0 <= offset <= self.size, 'source offset')
+        line = bisect_right(self.lines, offset)
+        return f'{line}:{offset-self.lines[line-1]+1}'
+
+    def offset(self, position):
+        line, col = map(int, position.split(':'))
+        require(1 <= line <= len(self.lines), 'source line')
+        result = self.lines[line-1]+col-1
+        require(self.position(result) == position, 'source column')
+        return result
+
+    def print(self):
+        require(re.fullmatch(r'module x86_64-(linux|eidolon) profile (scalar|avx2)', self.header), 'target or profile')
+        layouts, functions = self.ir
+        if self.header.endswith(' scalar'):
+            require(all(10 not in (*f.slots, f.result) and
+                        all(v[2] != 10 and not 80 <= v[1] <= 84 for b in f.blocks for v in b.values)
+                        for f in functions), 'vector under scalar profile')
+        orders = [rpo(f.blocks) for f in functions]
+        ordered = [renumber(f, order) for f, order in zip(functions, orders)]
+        out = [self.header, 'lines ' + ' '.join(map(str, [self.size, *self.lines]))]
+        permutations = iter(orders)
+        for row in render((layouts, ordered)).splitlines():
+            if row.startswith(('value ', 'endblock ')):
+                body, site = row.rsplit(' ', 1)
+                start = int(site)
+                row = f'{body} span {self.position(start)}-{self.position(self.ends[start])}'
+            out.append(row)
+            if row.startswith(('func ', 'nopoll func ')):
+                out.append('layout ' + ' '.join(map(str, next(permutations))))
+        return '\n'.join(out)+'\n'
+
+
+def read(text):
+    rows = iter(text.splitlines())
+    header = next(rows, '')
+    tag, size, *lines = next(rows, '').split()
+    module = Module(header, int(size), list(map(int, lines)), {}, ())
+    require(tag == 'lines' and 0 <= module.size < 1048576 and module.lines[0] == 0
+            and module.lines[-1] <= module.size and sorted(set(module.lines)) == module.lines, 'line map')
+    native = []
+    orders = []
+    for row in rows:
+        if row.startswith('layout '):
+            orders.append(list(map(int, row.split()[1:])))
+            continue
+        if row.startswith(('value ', 'endblock ')):
+            body, span = row.split(' span ')
+            start, end = map(module.offset, span.split('-'))
+            require((start < end or start == end == module.size)
+                    and module.ends.setdefault(start, end) == end, 'token range')
+            row = f'{body} {start}'
+        native.append(row)
+    previous = 0
+    for start, end in sorted(module.ends.items()):
+        require(start >= previous, 'overlapping token ranges')
+        previous = end
+    layouts, functions = decode('\n'.join(native))
+    require(len(orders) == len(functions), 'layout count')
+    restored = []
+    for f, order in zip(functions, orders):
+        require(sorted(order) == list(range(len(f.blocks))), 'layout permutation')
+        restored.append(renumber(f, sorted(range(len(order)), key=order.__getitem__)))
+    module.ir = verify((layouts, restored))
+    require(module.print() == text, 'noncanonical module')
+    return module
+
+
+def emit(compiler, source):
+    require(source.startswith(b'--!lub\n'), 'expected --!lub with LF')
+    data = source[:7]+DIRECTIVES+source[7:]
+    result = subprocess.run([compiler], input=data, capture_output=True, timeout=30)
+    require(result.returncode == 0 and result.stdout.startswith(b'\x7fELF'), result.stderr[-400:])
+    header, sites, body = result.stderr.decode().split('\n', 2)
+    tag, *numbers = sites.split()
+    require(tag == 'sites' and len(numbers) % 2 == 0, 'missing lexer sites')
+    delta = len(DIRECTIVES)
+    ends = {int(a)-delta: int(b)-delta for a, b in zip(numbers[::2], numbers[1::2])}
+    lines = [0, *(i+1 for i, byte in enumerate(source) if byte == 10)]
+    adjusted = []
+    for row in body.splitlines():
+        if row.startswith(('value ', 'endblock ')):
+            prefix, site = row.rsplit(' ', 1)
+            row = f'{prefix} {int(site)-delta}'
+        adjusted.append(row)
+    module = Module(header, len(source), lines, ends, parse('\n'.join(adjusted)))
+    require(render(read(module.print()).ir) == render(module.ir), 'module round trip')
+    return module
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--compiler', help='emit from Lub source instead of verifying a module')
+    args = cli.parse_args()
+    try:
+        data = sys.stdin.buffer.read()
+        module = emit(args.compiler, data) if args.compiler else read(data.decode())
+        sys.stdout.buffer.write(module.print().encode())
+    except (ValueError, KeyError, IndexError, OSError, subprocess.TimeoutExpired) as exc:
+        sys.exit(f'invalid P2 module: {exc}')

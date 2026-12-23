@@ -22,6 +22,8 @@ FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
         21: 'index.addr', 22: 'index.store', 23: 'leave', 24: 'field.addr', 25: 'field.store', 26: 'drop', 27: 'ptr.addr', 28: 'ptr.store'}
 
 
+ORDERED_EXITS = {10, 11, 12, 17, 19, 21, 22, 24, 25, 27, 28}
+
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
 VOID_RESULTS = {8192 + i: f'result.void.{i}' for i in range(128, 4096)}
 TYPES.update(VOID_RESULTS)
@@ -442,7 +444,7 @@ class Function:
                 require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] not in (22, 25, 28)
                         and (self.nopoll or self.blocks[arg].exit[0] != 15)
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
-            ordered = kind in (10, 11, 12, 17, 19, 21, 22, 24, 25, 27, 28)
+            ordered = kind in ORDERED_EXITS
             effect += ordered
             require(fall == (effect if ordered or kind in (14, 18, 20, 23, 26) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
@@ -534,7 +536,7 @@ class Function:
             require(block.versions == rows, f'local SSA in block {n}')
 
 
-def parse(text):
+def decode(text):
     functions = []
     layouts = Layouts()
     fn = block = None
@@ -612,11 +614,20 @@ def parse(text):
         else:
             raise ValueError(line)
     require(fn is None and functions and len(functions) not in layouts.before, 'incomplete dump')
+    return layouts, functions
+
+
+def verify(module):
+    layouts, functions = module
     signatures = {f.number: (f.result, f.slots[:f.arity], f.nopoll) for f in functions}
     require(len(signatures) == len(functions), 'duplicate function')
     for f in functions:
         f.verify(signatures, layouts)
     return layouts, functions
+
+
+def parse(text):
+    return verify(decode(text))
 
 
 def render(module):

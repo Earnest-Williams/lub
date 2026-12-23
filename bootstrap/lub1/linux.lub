@@ -32,3 +32,5 @@ end
 
 systems function platform_check_image()
 end
+
+systems function platform_is_eidolon(): bool return false end

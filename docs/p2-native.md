@@ -42,6 +42,41 @@ Check the exit status before using either stream. A function requiring
 the direct path fails dump mode with its name. A preceding function's
 dump can already be on standard error.
 
+## Canonical diagnostic modules
+
+Use the same compiler to emit a module from an unmodified LF-terminated
+`--!lub` source. The second invocation needs only the saved module.
+
+```sh
+python3 -B tools/p2_module.py --compiler "$work/lub" <tests/p2/unwind.lub >"$work/module"
+python3 -B tools/p2_module.py <"$work/module" >"$work/verified"
+cmp "$work/module" "$work/verified"
+```
+
+The driver requests whole-function lowering and a token table with
+`--!dump` and `--!sites`. It checks the compiler exit status before
+printing anything. The native platform unit supplies the target and
+the hardware unit supplies the profile. The ordinary dump remains
+target-independent. A scalar module cannot contain vector operations.
+
+The `lines` row gives the original byte length and zero-based starting
+offsets of lines. Each value and terminator ends with a half-open
+`span line:column-line:column`. Lines and byte columns start at one.
+The span covers the lexer token at the operation's source site. Synthetic
+operations share the token that triggered lowering. The inserted
+directives are excluded. The standalone verifier checks ranges against
+the line map. Checking provenance requires the original source.
+
+Within each function the printer visits successors in reverse edge-record
+order, including handled errors, and prints the reverse of DFS finishing
+order. Entry comes first. Unvisited components follow in native root
+order, preserving unreachable code. The `layout` row maps printed block
+numbers to native positions, which retain fallthrough, lexical scopes
+and paired store constraints. Expression definitions, block arguments
+and effects have separate dense numbering in printed definition order.
+The reader restores native order, runs the ordinary verifier and requires
+the canonical reprint to match every input byte.
+
 ## Current representation
 
 - `ir.lub` stores typed expression trees in evaluation order. Numbers
@@ -294,7 +329,8 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The standalone version 1 module format, complete source spans,
-reverse-postorder numbering, check logs and check removal remain open.
+The diagnostic module still uses the native operation vocabulary and
+module-relative literal and static references. Full version 1 declarations,
+whole-expression spans, check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

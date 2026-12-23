@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
+import p2_module
 from p2_ir import parse, render
 
 
@@ -33,6 +34,44 @@ def check(compiler, image, source, status=0, expected=b'', trap=None):
     else:
         assert not err, err
     return dump.decode()
+
+
+def module_case(compiler, source, target='linux', profile='scalar'):
+    original = p2_module.emit(compiler, source)
+    text = original.print()
+    assert text.startswith(f'module x86_64-{target} profile {profile}\n')
+    restored = p2_module.read(text)
+    assert restored.print() == text and render(restored.ir) == render(original.ir)
+    return text
+
+
+def reject_module(text):
+    try:
+        p2_module.read(text)
+    except (ValueError, KeyError, IndexError):
+        return
+    raise AssertionError(text[:300])
+
+
+def module_cases(compiler):
+    edges = [[('fall', 1)], [('fall', 3), ('taken', 2)], [('fall', 4)], [('fall', 4)],
+             [('taken', 1)], [], [('unwind', 2, 5)]]
+    blocks = [p2_module.Block(n, 0, versions=rows) for n, rows in enumerate(edges)]
+    assert p2_module.rpo(blocks) == [0, 1, 3, 2, 4, 5, 6]
+    source = b'--!lub\n-- \xc3\xa9\nsystems function main(): i32\n    return 40 + 2\nend\n'
+    text = module_case(compiler, source)
+    assert re.search(r'add.chk i32 .* span 4:15-4:16$', text, re.M)
+    for old, new in [('4:15-4:16', '4:16-4:15'), ('4:15-4:16', '4:15-4:200'),
+                     ('layout 0 1', 'layout 1 1'), ('profile scalar', 'profile other'),
+                     ('block 0 0', 'block 0 1'), ('value 0 ', 'value 9 '),
+                     ('fall 1', 'fall 2'), ('module ', 'module  ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+    assert module_case(compiler, source) == text
+    tool = ROOT / 'tools/p2_module.py'
+    assert run([sys.executable, '-B', tool, '--compiler', compiler], source) == (text.encode(), b'')
+    assert run([sys.executable, '-B', tool], text.encode()) == (text.encode(), b'')
+    assert not run([sys.executable, '-B', tool], text[:-1].encode(), status=1)[0]
 
 
 def rebind_cases(dump):
@@ -599,7 +638,16 @@ def main():
                  ('catch', 'catch_payloads', 'defer', 'error_values', 'literals', 'records', 'statics')]
         systems = [ROOT / 'tests' / path for path in
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
+        module_cases(compiler)
         for path in fixtures + forms + systems:
+            source = path.read_bytes()
+            module = module_case(compiler, source)
+            if path.stem == 'unwind':
+                assert any(list(map(int, row.split()[1:])) != list(range(len(row.split())-1))
+                           for row in module.splitlines() if row.startswith('layout '))
+            for build, target_name, hardware in ((eidolon, 'eidolon', 'scalar'), (vector, 'linux', 'avx2')):
+                other = module_case(build, source, target_name, hardware)
+                assert other.split('\n', 1)[1] == module.split('\n', 1)[1]
             stack = path.stem == 'stack'
             dump = check(compiler, image, path.read_bytes(), 134 if stack else 0,
                          {'m1_smoke': b'm1 ok\n', 'mixed': b'mixed ok\n', 'hash_table': b'hash table ok\n'}.get(path.stem, b''),
@@ -653,6 +701,7 @@ def main():
                 assert b'%r11,%rcx' not in asm and b'%r8d,%eax' in asm
                 assert b'.debug_line' in run(['readelf', '-SW', image])[0]
             assert dump.count('func ') == path.read_text().count('systems function ')
+        print(f'P2 modules: {len(fixtures + forms + systems)} programs round-tripped on three targets')
         print('P2 forms: all seven systems programs verified on three targets and executed on Linux scalar')
         print('P2 L8/L9: six programs verified on three targets and executed on Linux scalar')
         common = (ROOT / 'tests/j7/xor-common.lub').read_bytes()
@@ -662,7 +711,9 @@ def main():
             assert (binary, b'') == run([target], source.replace(b'--!lub', b'--!lub\n-- dump', 1))
             assert render(parse(trace.decode())).encode() == trace
             assert (b'avx.store' in trace) == (profile == 'avx2')
+            module = module_case(target, source, profile=profile)
             if profile == 'avx2':
+                reject_module(module.replace('profile avx2', 'profile scalar'))
                 reject_value(trace.decode(), 'avx.xor', 3, 'u64')
                 reject_value(trace.decode(), 'avx.store', 4, '-1')
         check(compiler, image, b'--!lub\nsystems function main(): i32 local xs: [33]i32 = {'
@@ -698,6 +749,7 @@ systems function main(): i32
 end
 """.encode())
         kernels = kernel_views()
+        module_case(compiler, kernels)
         trace = check(compiler, image, kernels)
         assert trace.count('func array_') == kernels.count(b'systems function array_') >= 45
         for target in (eidolon, vector):

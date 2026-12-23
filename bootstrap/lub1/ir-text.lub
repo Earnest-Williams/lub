@@ -251,6 +251,7 @@ end
 
 systems function ir_dump(fn: i64)
     if not ir_requested() then return end
+    ir_sites()
     ir_layouts()
     ir_shapes()
     local name: i64 = i64(function_tok[fn])
@@ -303,6 +304,21 @@ systems function ir_dump(fn: i64)
 end
 
 systems static ir_printed_layouts: bool = false
+
+systems function ir_sites()
+    if ir_printed_layouts or source_size < 24 or not same_text(15, 24, "--!sites\n") then return end
+    if platform_is_eidolon() then send_all(2, "module x86_64-eidolon profile ")
+    else send_all(2, "module x86_64-linux profile ") end
+    if hardware_avx2() then send_all(2, "avx2\n") else send_all(2, "scalar\n") end
+    send_all(2, "sites")
+    local i: i64 = 0
+    while i <= token_count do
+        ir_field(i64(token_lo[i]))
+        ir_field(i64(token_hi[i]))
+        i = i+1
+    end
+    send_all(2, "\n")
+end
 
 systems function ir_layouts()
     if ir_printed_layouts then return end
