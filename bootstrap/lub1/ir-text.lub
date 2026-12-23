@@ -255,17 +255,7 @@ systems function ir_layouts()
     end
     local ty: i64 = 128
     while ty < m_type_count do
-        if ir_callback(i32(ty)) then
-            send_all(2, "callback")
-            ir_field(ty)
-            ir_field(ir_layout_id(t_elem[ty]))
-            local arg: i64 = 0
-            while arg < i64(m_type_fields[ty]) do
-                ir_field(ir_layout_id(m_param(ty, arg)))
-                arg = arg+1
-            end
-            send_all(2, "\n")
-        elseif ir_record_type(i32(ty)) then
+        if ir_record_type(i32(ty)) then
             send_all(2, "record")
             ir_field(ty)
             ir_field(i64(m_type_bytes[ty]))
@@ -308,7 +298,17 @@ end
 systems function ir_shapes()
     while ir_shape_next < m_type_count do
         local ty: i32 = i32(ir_shape_next)
-        if ir_union(ty) or ir_layout_id(ty) >= 24576 then
+        if ir_callback(ty) then
+            send_all(2, "callback")
+            ir_field(i64(ty))
+            ir_field(ir_layout_id(t_elem[ty]))
+            local arg: i64 = 0
+            while arg < i64(m_type_fields[ty]) do
+                ir_field(ir_layout_id(m_param(i64(ty), arg)))
+                arg = arg+1
+            end
+            send_all(2, "\n")
+        elseif ir_union(ty) or ir_layout_id(ty) >= 24576 then
             send_all(2, "shape")
             ir_field(ir_layout_id(ty))
             ir_field(i64(t_kind[ty]))

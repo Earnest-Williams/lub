@@ -325,6 +325,7 @@ systems function flow_whole(at: i64, slot: i64): bool
 end
 
 systems function flow_complex_place(): bool
+    if peek() == 58 then return true end
     if peek() == 46 then return token_kind[cursor+1] == 42 or token_kind[cursor+2] ~= 61 end
     if peek() ~= 91 then return false end
     local pos: i64 = cursor+1
@@ -501,13 +502,24 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 ir_record = true
                 local dest: i32 = ir_place(at, false)
                 ir_record = false
-                if dest < 0 or t_const(dest) or not eat(61) then return false end
-                flow_kind[n] = 27
-                flow_arg[n] = i64(t_elem[dest])
-                flow_finish(n)
-                local store: i64 = flow_start(28, i64(t_elem[dest]))
-                if flow_value(t_elem[dest]) ~= t_elem[dest] then return false end
-                flow_finish(store)
+                if dest < 0 then return false end
+                if ir_callback(t_elem[dest]) and eat(40) then
+                    if ir_add(70, t_elem[dest], i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                    ir_record = true
+                    local actual: i32 = ir_call(-129, cursor-1)
+                    ir_record = false
+                    if actual < 0 or ir_union(actual) then return false end
+                    if actual == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
+                    flow_finish(n)
+                else
+                    if t_const(dest) or not eat(61) then return false end
+                    flow_kind[n] = 27
+                    flow_arg[n] = i64(t_elem[dest])
+                    flow_finish(n)
+                    local store: i64 = flow_start(28, i64(t_elem[dest]))
+                    if flow_value(t_elem[dest]) ~= t_elem[dest] then return false end
+                    flow_finish(store)
+                end
             elseif eat(46) then
                 local ptr: i32 = 0
                 if slot < 0 then

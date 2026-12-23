@@ -489,12 +489,13 @@ def parse(text):
             require(0 <= number < 4096 and -1-number not in layouts and elem in SCALARS
                     and 0 < length < 2**31, 'array layout')
             layouts[-1-number] = (6 if elem == 4 else 4096 + elem, length)
-        elif tag == 'callback' and not functions and fn is None:
+        elif tag == 'callback' and fn is None:
             number, result, *params = map(int, fields)
             ty = CALLBACK_BASE + number
             require(ty in CALLBACKS and ty not in layouts and result in TYPES
                     and len(params) <= 32 and all(t and t in TYPES for t in params), 'callback signature')
             layouts[ty] = (result, *params)
+            layouts.before.setdefault(len(functions), []).append(ty)
         elif tag == 'record' and not functions and fn is None:
             ty, size, align, packed, base, *members = map(int, fields)
             require(128 <= ty < 4096 and ty not in layouts and packed in (0, 1)
@@ -547,13 +548,14 @@ def render(module):
             lines.append(('fixed', -1-ty, *fields))
         elif ty < 0:
             lines.append(('array', -1-ty, VIEWS[fields[0]], fields[1]))
-        elif ty in CALLBACKS:
-            lines.append(('callback', ty - CALLBACK_BASE, *fields))
-        else:
+        elif ty not in CALLBACKS:
             lines.append(('record', ty, *fields))
     for index, f in enumerate(functions):
         for ty in layouts.before.get(index, ()):
-            lines.append(('shape', ty, *layouts.shapes[ty]))
+            if ty in CALLBACKS:
+                lines.append(('callback', ty - CALLBACK_BASE, *layouts[ty]))
+            else:
+                lines.append(('shape', ty, *layouts.shapes[ty]))
         lines.append(('nopoll func' if f.nopoll else 'func', f.name, f.number, TYPES[f.result], f.arity, *(TYPES[t] for t in f.slots)))
         for b in f.blocks:
             lines.append(('block', b.number, b.token))

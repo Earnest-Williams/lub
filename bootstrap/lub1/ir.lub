@@ -97,7 +97,7 @@ systems function ir_place(at: i64, taking: bool): i32
         ptr = ir_add(33, t_pointer(root, false, false), site, idx, 0)
     end
     local packed: bool = false
-    while ptr >= 0 and (peek() == 46 or peek() == 91) do
+    while ptr >= 0 and (peek() == 46 or peek() == 91 or peek() == 58) do
         site = i64(token_lo[cursor])
         local ty: i32 = t_elem[ptr]
         if eat(46) then
@@ -118,7 +118,6 @@ systems function ir_place(at: i64, taking: bool): i32
                 ptr = ir_add(71, t_pointer(m_field_type[field], false, t_const(ptr)), site, ir_count-1, field)
             end
         else
-            cursor = cursor+1
             local op: i32 = 72
             local frozen: bool = t_const(ptr)
             if ir_view(ty) then
@@ -126,7 +125,22 @@ systems function ir_place(at: i64, taking: bool): i32
                 op = 73
                 frozen = t_const(ty)
                 packed = false
-            elseif not t_is(ty, 3) then return -1 end
+            elseif not t_is(ty, 3) then return -1
+            elseif peek() == 58 then
+                ty = ir_add(74, t_view(t_elem[ty], frozen), site, ir_count-1, 0)
+                if ty < 0 then return -1 end
+                if word_is(cursor+1, "view") then
+                    cursor = cursor+2
+                    if not eat(40) or not eat(41) then return -1 end
+                end
+                op = 73
+                packed = false
+            end
+            while peek() == 58 do
+                if ir_subview(ty) < 0 then return -1 end
+            end
+            site = i64(token_lo[cursor])
+            if not eat(91) then return -1 end
             local left: i64 = ir_count-1
             expression_depth = expression_depth+1
             local index: i32 = compile_prec(1, 0)
@@ -155,7 +169,20 @@ systems function ir_writable(value: i64): bool
     return ir_op[n] == 7 or (ir_op[n] == 1 and ir_left[n] >= locals_params)
 end
 
+systems function ir_subview(ty: i32): i32
+    if not eat(58) then return -1 end
+    local method: i64 = cursor
+    if not eat(1) or not word_is(method, "sub") or not eat(40) then return -1 end
+    local base: i64 = ir_count-1
+    expression_depth = expression_depth+1
+    local ok: bool = integer_kind(compile_prec(1, 0)) and eat(44) and integer_kind(compile_prec(1, 0))
+    expression_depth = expression_depth-1
+    if not ok or not eat(41) then return -1 end
+    return ir_add(79, ty, i64(token_lo[method]), base, ir_count-1)
+end
+
 systems function ir_fields(start: i32): i32
+    if not m_mode and start >= 0 and t_postfix_next(start) then return -1 end
     local ty: i32 = start
     while ty >= 0 and t_postfix_next(ty) do
         local site: i64 = i64(token_lo[cursor])
@@ -181,15 +208,8 @@ systems function ir_fields(start: i32): i32
             local elem: i32 = t_view_elem(ty)
             if ir_add(73, t_pointer(elem, false, t_const(ty)), site, base, ir_count-1) < 0 then return -1 end
             ty = ir_add(70, elem, site, ir_count-1, 0)
-        elseif ir_view(ty) and eat(58) then
-            local method: i64 = cursor
-            if not eat(1) or not word_is(method, "sub") or not eat(40) then return -1 end
-            local base: i64 = ir_count-1
-            expression_depth = expression_depth+1
-            local ok: bool = integer_kind(compile_prec(1, 0)) and eat(44) and integer_kind(compile_prec(1, 0))
-            expression_depth = expression_depth-1
-            if not ok or not eat(41) then return -1 end
-            ty = ir_add(79, ty, i64(token_lo[method]), base, ir_count-1)
+        elseif ir_view(ty) and peek() == 58 then
+            ty = ir_subview(ty)
         elseif ir_callback(ty) and eat(40) then
             ty = ir_call(-129, cursor-1)
         elseif eat(46) then

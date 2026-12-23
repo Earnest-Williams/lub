@@ -505,6 +505,14 @@ def main():
         vector = Path(tmp) / 'avx2'
         run(['sh', 'tools/build_lub1_eidolon.sh', eidolon, seed])
         run(['env', 'LUB1_HARDWARE_PROFILE=avx2', 'sh', 'tools/build_lub1.sh', vector, seed])
+        for decl, name in (
+            (b'systems function name(): []const u8 return "lub" end', b'name'),
+            (b'systems static a: [4]u8 = {..zero}\nsystems function g(): []u8 return a:view() end', b'g'),
+        ):
+            source = decl + b'\nsystems function main(): i32 return i32(' + name + b'()[0]) end\n'
+            out, err = run([compiler], source, status=1)
+            assert not out and b'invalid' in err
+            check(compiler, image, b'--!lub\n' + source, 108 if name == b'name' else 0)
         fixtures = sorted(Path(__file__).parent.glob('*.lub'))
         forms = [ROOT / 'tests/forms' / f'{name}.lub' for name in
                  ('catch', 'catch_payloads', 'defer', 'error_values', 'literals', 'records', 'statics')]
