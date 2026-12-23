@@ -328,6 +328,7 @@ end
 
 systems function ir_dump(fn: i64)
     if not ir_requested() then return end
+    local spans: bool = source_size >= 24 and same_text(15, 24, "--!sites\n")
     ir_sites()
     ir_layouts()
     ir_shapes()
@@ -363,6 +364,10 @@ systems function ir_dump(fn: i64)
             ir_field(ir_right[i])
             ir_field(ir_token[i])
             ir_field(ir_site[i])
+            if spans then
+                ir_field(i64(ir_span_lo[i]))
+                ir_field(i64(ir_span_hi[i]))
+            end
             send_all(2, "\n")
             i = i+1
         end
@@ -374,6 +379,10 @@ systems function ir_dump(fn: i64)
         ir_field(flow_fall[n])
         ir_field(flow_taken[n])
         ir_field(i64(token_lo[flow_at[n]]))
+        if spans then
+            ir_field(i64(flow_span_lo[n]))
+            ir_field(i64(flow_span_hi[n]))
+        end
         send_all(2, "\n")
         n = n+1
     end

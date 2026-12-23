@@ -407,6 +407,7 @@ systems function literal_left(level: i32, wanted: i32): i64
 end
 
 systems function compile_literal_left(level: i32, after: i64): i32
+    local first: i64 = cursor
     local negated: bool = peek() == 45
     local left: i64 = ir_count
     if ir_record and ir_add(2, 2, i64(token_lo[cursor]), 0, 0) < 0 then return -1 end
@@ -422,6 +423,7 @@ systems function compile_literal_left(level: i32, after: i64): i32
         invalid()
     end
     if ir_record then
+        ir_extent(left, first, after)
         ir_type[left] = rhs
         local code: i32 = op
         if float_kind(rhs) then
@@ -457,12 +459,14 @@ systems function compile_prec(level: i32, expected: i32): i32
         local lowered: i32 = ir_attempt(expected)
         if lowered >= 0 then return lowered end
     end
+    local first: i64 = cursor
     local next_type: i32 = expected
     if level == 3 and expected == 3 then next_type = 0 end
     local literal: i64 = literal_left(level, next_type)
     local lhs: i32 = 0
     if literal ~= 0 then
         lhs = compile_literal_left(level, literal)
+        if ir_record then lhs = ir_cover(first, lhs) end
         literal = 0
     else
         lhs = compile_prec(level+1, next_type)
@@ -477,8 +481,9 @@ systems function compile_prec(level: i32, expected: i32): i32
             if lhs ~= 3 or not m_mode then return -1 end
             local guard: i64 = ir_count
             if ir_add(op, 3, at, guard-1, 0) < 0 or compile_prec(level+1, 3) ~= 3 then return -1 end
+            ir_extent(guard, first, cursor)
             ir_right[guard] = ir_count
-            if ir_add(88, 3, at, guard, ir_count-1) < 0 then return -1 end
+            if ir_cover(first, ir_add(88, 3, at, guard, ir_count-1)) < 0 then return -1 end
         elseif level <= 2 then
             if lhs ~= 3 then invalid() end
             x_test_rax()
@@ -509,7 +514,7 @@ systems function compile_prec(level: i32, expected: i32): i32
             if ir_record then
                 if float_kind(lhs) then op = op+256 end
                 if level == 3 then lhs = 3 end
-                lhs = ir_add(op, lhs, at, left, ir_count-1)
+                lhs = ir_cover(first, ir_add(op, lhs, at, left, ir_count-1))
                 if lhs < 0 then return -1 end
             elseif level == 3 then
                 comparison(op, lhs)

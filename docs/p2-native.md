@@ -60,12 +60,21 @@ the hardware unit supplies the profile. The ordinary dump remains
 target-independent. A scalar module cannot contain vector operations.
 
 The `lines` row gives the original byte length and zero-based starting
-offsets of lines. Each value and terminator ends with a half-open
-`span line:column-line:column`. Lines and byte columns start at one.
-The span covers the lexer token at the operation's source site. Synthetic
-operations share the token that triggered lowering. The inserted
-directives are excluded. The standalone verifier checks ranges against
-the line map. Checking provenance requires the original source.
+offsets of lines. Each value and terminator ends with two half-open
+ranges, `site line:column-line:column span line:column-line:column`.
+Lines and UTF-8 byte columns start at one and exclude the inserted
+directives. The site identifies the original diagnostic token. The span
+covers the expression from its first token through its last, including
+grouping parentheses. For `40 + 2` the site is `+` and the span is
+`40 + 2`. Operations sharing a site can have different spans. In
+`(a and b)` the guard covers `a and b` and the join includes the parentheses.
+
+Checked assignment addresses cover the destination. Control terminators
+and synthetic operations without an expression use their triggering token.
+Emission checks lexer boundaries. The standalone reader checks the line
+map, site containment and nesting of consumed operands. Checking exact
+provenance requires the original source. The ordinary `--!dump` format
+and runtime trap offsets are unchanged.
 
 Within each function the printer visits successors in reverse edge-record
 order, including handled errors, and prints the reverse of DFS finishing
@@ -391,6 +400,6 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Whole-expression spans, check logs and check removal remain open.
+Check logs and check removal remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

@@ -1,6 +1,8 @@
 systems static flow_live: [4096]i64 = {..zero}
 systems static flow_size: i64 = 0
 systems static flow_kind: [4096]i32 = {..zero}
+systems static flow_span_lo: [4096]i32 = {..zero}
+systems static flow_span_hi: [4096]i32 = {..zero}
 systems static flow_at: [4096]i64 = {..zero}
 systems static flow_arg: [4096]i64 = {..zero}
 systems static flow_begin: [4096]i64 = {..zero}
@@ -13,6 +15,8 @@ systems static flow_fix: [4096]i64 = {..zero}
 
 systems function flow_start(kind: i32, arg: i64): i64
     local n: i64 = flow_size
+    flow_span_lo[n] = token_lo[cursor]
+    flow_span_hi[n] = token_hi[cursor]
     flow_at[n] = cursor
     flow_begin[n] = ir_count
     flow_in[n] = ir_effect
@@ -72,7 +76,7 @@ systems function flow_test(first: i64, level: i32): i64
                 elseif flow_arg[i] == -1 then flow_arg[i] = 0 end
                 i = i+1
             end
-            if ir_add(11, 3, i64(token_lo[at]), ir_count-1, 0) < 0 then return -1 end
+            if ir_cover(at, ir_add(11, 3, i64(token_lo[at]), ir_count-1, 0)) < 0 then return -1 end
         end
         return last
     end
@@ -369,12 +373,12 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 if eat(157) then
                     if token_kind[cursor+1] == 1 and token_kind[cursor+2] == 46 and m_error_group(cursor+1) >= 0 then
                         local tag: i64 = m_tag(m_type_errors[ret])
-                        if ir_add(9, ret, i64(token_lo[at]), tag, 0) < 0 then return false end
+                        if ir_cover(at, ir_add(9, ret, i64(token_lo[at]), tag, 0)) < 0 then return false end
                     else
                         if not eat(40) then return false end
                         local raised: i32 = flow_value(0)
                         if not t_is(raised, 5) or t_len[raised] & ~m_type_errors[ret] ~= 0 or not eat(41) then return false end
-                        if ir_add(29, ret, i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                        if ir_cover(at, ir_add(29, ret, i64(token_lo[at]), ir_count-1, 0)) < 0 then return false end
                     end
                 elseif m_type_payload[ret] == 0 then
                     if ir_add(20, ret, i64(token_lo[at]), 0, 0) < 0 then return false end
@@ -383,7 +387,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                     local actual: i32 = flow_value(payload)
                     if actual ~= ret then
                         if actual ~= payload or not ir_value_type(payload) then return false end
-                        if ir_add(8, ret, i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                        if ir_cover(at, ir_add(8, ret, i64(token_lo[at]), ir_count-1, 0)) < 0 then return false end
                     end
                 end
             elseif ir_view(ret) then
@@ -395,7 +399,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
             ir_record = true
             local input: i32 = ir_primary(0)
             ir_record = false
-            if ir_try(input, at, true) ~= 0 then return false end
+            if ir_cover(at, ir_try(input, at, true)) ~= 0 then return false end
             flow_kind[n] = 20
             flow_finish(n)
         elseif eat(22) then
@@ -422,14 +426,14 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
             flow_false_edges(n, last)
         elseif avx_token(at) == 3 then
             ir_record = true
-            local result: i32 = ir_vector(at, 3, true)
+            local result: i32 = ir_cover(at, ir_vector(at, 3, true))
             ir_record = false
             if result ~= 0 then return false end
             flow_kind[n] = 20
             flow_finish(n)
         elseif eat(32) or eat(33) or eat(34) then
             ir_record = true
-            local result: i32 = ir_system(at)
+            local result: i32 = ir_cover(at, ir_system(at))
             ir_record = false
             if result < 0 then return false end
             if result == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
@@ -483,7 +487,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 local fn: i64 = i64(lookup_global(at))-1
                 if fn < 0 or (function_result[fn] ~= 0 and not ir_value_type(function_result[fn])) then return false end
                 ir_record = true
-                local result: i32 = ir_call(fn, at)
+                local result: i32 = ir_cover(at, ir_call(fn, at))
                 ir_record = false
                 if result < 0 then return false end
                 if ir_union(result) then
@@ -505,8 +509,9 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 if dest < 0 then return false end
                 if ir_callback(t_elem[dest]) and eat(40) then
                     if ir_add(70, t_elem[dest], i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                    ir_extent(ir_count-1, at, cursor-1)
                     ir_record = true
-                    local actual: i32 = ir_call(-129, cursor-1)
+                    local actual: i32 = ir_cover(at, ir_call(-129, cursor-1))
                     ir_record = false
                     if actual < 0 or ir_union(actual) then return false end
                     if actual == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
@@ -515,6 +520,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                     if t_const(dest) or not eat(61) then return false end
                     flow_kind[n] = 27
                     flow_arg[n] = i64(t_elem[dest])
+                    flow_span_hi[n] = token_hi[cursor-2]
                     flow_finish(n)
                     local store: i64 = flow_start(28, i64(t_elem[dest]))
                     if flow_value(t_elem[dest]) ~= t_elem[dest] then return false end
@@ -537,6 +543,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 if not ir_value_type(m_field_type[field]) or not eat(61) then return false end
                 flow_kind[n] = 24
                 flow_arg[n] = field
+                flow_span_hi[n] = token_hi[cursor-2]
                 flow_finish(n)
                 local store: i64 = flow_start(25, field)
                 if flow_value(m_field_type[field]) ~= m_field_type[field] then return false end
@@ -552,6 +559,7 @@ systems function flow_statements(depth: i64, enclosing: i64, single: bool, base:
                 flow_arg[n] = slot
                 flow_at[n] = cursor-1
                 if not integer_kind(flow_value(0)) or not eat(93) or not eat(61) then return false end
+                flow_span_hi[n] = token_hi[cursor-2]
                 flow_finish(n)
                 local store: i64 = flow_start(22, slot)
                 if flow_value(elem) ~= elem then return false end

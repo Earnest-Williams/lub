@@ -102,6 +102,7 @@ class Block:
     values: list = field(default_factory=list)
     exit: tuple = ()
     versions: list = field(default_factory=list)
+    spans: list = field(default_factory=list)
 
 
 @dataclass
@@ -175,6 +176,9 @@ class Function:
             require((block.number, block.token) == (index, effect), 'block parameter')
             entry_live.append(tuple(active))
             stack = []
+            span_stack = []
+            if block.spans:
+                require(len(block.spans) == len(block.values)+1, 'source span count')
             void_statement = False
             for number, op, ty, a, b, token, site in block.values:
                 require(not void_statement and (ty != 0 or op in (3, 10, 24, 75, 83, 85)), 'void statement position')
@@ -381,6 +385,13 @@ class Function:
                                 (types[a] != 3 or op in (130, 131)) and
                                 (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
+                if block.spans:
+                    lo, hi = block.spans[number-block.values[0][0]]
+                    require(all(lo <= left and right <= hi for left, right in span_stack[len(stack):]),
+                            f'operand outside {name} span in {self.name} value {number}')
+                    del span_stack[len(stack):]
+                    if ty != 0:
+                        span_stack.append((lo, hi))
                 void_statement = ty == 0
                 if not void_statement:
                     stack.append(number)
@@ -391,6 +402,10 @@ class Function:
             require(void_statement == (kind == 20), 'void statement terminator')
             needs_value = kind in (12, 14, 17, 18, 19, 21, 22, 24, 25, 26, 27, 28) or (kind == 13 and self.result != 0)
             require(len(stack) == int(needs_value), 'unused or missing value')
+            if block.spans and kind in (21, 24, 27):
+                lo, hi = block.spans[-1]
+                left, right = span_stack[-1]
+                require(lo <= left and right <= hi, 'operand outside destination span')
             if kind == 10:
                 require(index == 0 and arg == 0, 'stack.check')
             elif kind == 11:

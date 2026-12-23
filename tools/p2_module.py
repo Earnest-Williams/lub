@@ -7,7 +7,7 @@ import sys
 
 from p2_declarations import TABLES, declaration, validate
 from p2_effects import Contracts, callback_attributes
-from p2_ir import ORDERED_EXITS, Block, decode, parse, render, require, verify
+from p2_ir import ORDERED_EXITS, Block, decode, render, require, verify
 
 
 DIRECTIVES = b'--!dump\n--!sites\n'
@@ -96,7 +96,7 @@ def renumber(fn, order):
         if kind in BRANCH:
             arg = labels[arg]
         end = (kind, arg, token(eff), token(fall), token(taken), site)
-        output.append(Block(labels[n], token(b.token), values, end, versions))
+        output.append(Block(labels[n], token(b.token), values, end, versions, b.spans))
     return replace(fn, blocks=output)
 
 
@@ -148,6 +148,7 @@ class Module:
         declarations = validate(self.ir, self.declarations)
         permutations = iter(orders)
         annotations = Contracts(self.ir).annotations(ordered)
+        ranges = iter(span for f in ordered for b in f.blocks for span in b.spans)
         for row in render((layouts, ordered)).splitlines():
             if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
                 out.extend(declarations)
@@ -155,7 +156,9 @@ class Module:
             if row.startswith(('value ', 'endblock ')):
                 body, site = float_bits(row, True).rsplit(' ', 1)
                 start = int(site)
-                row = f'{body}{next(annotations)} span {self.position(start)}-{self.position(self.ends[start])}'
+                lo, hi = next(ranges)
+                row = (f'{body}{next(annotations)} site {self.position(start)}-{self.position(self.ends[start])}'
+                       f' span {self.position(lo)}-{self.position(hi)}')
             elif row.startswith('callback '):
                 row += callback_attributes(row)
             elif row.startswith(('func ', 'nopoll func ')):
@@ -166,6 +169,16 @@ class Module:
         return '\n'.join(out)+'\n'
 
 
+def attach_spans(functions, ranges):
+    offset = 0
+    for function in functions:
+        for block in function.blocks:
+            limit = offset+len(block.values)+1
+            block.spans = ranges[offset:limit]
+            offset = limit
+    require(offset == len(ranges), 'source span count')
+
+
 def read(text):
     rows = iter(text.splitlines())
     header = next(rows, '')
@@ -174,6 +187,7 @@ def read(text):
     require(tag == 'lines' and 0 <= module.size < 1048576 and module.lines[0] == 0
             and module.lines[-1] <= module.size and sorted(set(module.lines)) == module.lines, 'line map')
     native = []
+    ranges = []
     orders = []
     declarations = []
     for row in rows:
@@ -187,7 +201,11 @@ def read(text):
             row = row.partition(' abi=')[0]
         if row.startswith(('value ', 'endblock ')):
             body, span = row.split(' span ')
-            start, end = map(module.offset, span.split('-'))
+            body, site = body.split(' site ')
+            start, end = map(module.offset, site.split('-'))
+            lo, hi = map(module.offset, span.split('-'))
+            require(lo <= start <= end <= hi, 'site outside expression span')
+            ranges.append((lo, hi))
             require((start < end or start == end == module.size)
                     and module.ends.setdefault(start, end) == end, 'token range')
             body = body.partition(' abi=')[0]
@@ -198,6 +216,7 @@ def read(text):
         require(start >= previous, 'overlapping token ranges')
         previous = end
     layouts, functions = decode('\n'.join(native))
+    attach_spans(functions, ranges)
     require(len(orders) == len(functions), 'layout count')
     restored = []
     for f, order in zip(functions, orders):
@@ -221,6 +240,8 @@ def emit(compiler, source):
     ends = {int(a)-delta: int(b)-delta for a, b in zip(numbers[::2], numbers[1::2])}
     lines = [0, *(i+1 for i, byte in enumerate(source) if byte == 10)]
     adjusted = []
+    ranges = []
+    limits = set(ends.values())
     declarations = []
     summaries = []
     for row in body.splitlines():
@@ -231,10 +252,16 @@ def emit(compiler, source):
             declarations.append(declaration(row))
             continue
         if row.startswith(('value ', 'endblock ')):
-            prefix, site = row.rsplit(' ', 1)
-            row = f'{prefix} {int(site)-delta}'
+            prefix, site, lo, hi = row.rsplit(' ', 3)
+            site, lo = int(site)-delta, int(lo)-delta
+            hi = ends[site] if hi == '-1' else int(hi)-delta
+            require(lo in ends and hi in limits and lo <= site <= ends[site] <= hi, 'lexer span')
+            ranges.append((lo, hi))
+            row = f'{prefix} {site}'
         adjusted.append(row)
-    module = Module(header, len(source), lines, ends, parse('\n'.join(adjusted)), tuple(declarations))
+    ir = decode('\n'.join(adjusted))
+    attach_spans(ir[1], ranges)
+    module = Module(header, len(source), lines, ends, verify(ir), tuple(declarations))
     require(Contracts(module.ir).summaries() == summaries, 'native call summaries')
     require(render(read(module.print()).ir) == render(module.ir), 'module round trip')
     return module

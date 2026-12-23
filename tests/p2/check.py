@@ -161,6 +161,56 @@ end
         reject_module(floats.replace(f' {bits} ', ' 0x80 ', 1))
 
 
+def span_cases(compiler):
+    def slices(source):
+        module = p2_module.read(module_case(compiler, source))
+        result = []
+        for row in module.print().splitlines():
+            if row.startswith(('value ', 'endblock ')):
+                body, site = row.split(' site ')
+                site, span = site.split(' span ')
+                op = body.split()[2 if row.startswith('value ') else 1]
+                start, end = map(module.offset, site.split('-'))
+                lo, hi = map(module.offset, span.split('-'))
+                result.append((op, source[start:end], source[lo:hi]))
+        return result
+
+    source = b'''--!lub
+systems function both(a: bool, b: bool): bool return (a and b) end
+systems function twice(n: i32): i32 return n+n end
+systems function main(): i32
+    return twice((10 +
+        11) * 2) - 84
+end
+'''
+    rows = slices(source)
+    assert ('bool.and', b'and', b'a and b') in rows
+    assert ('bool.join', b'and', b'(a and b)') in rows
+    inner = b'(10 +\n        11)'
+    call = b'twice(' + inner + b' * 2)'
+    assert ('add.chk', b'+', inner) in rows
+    assert ('mul.chk', b'*', inner + b' * 2') in rows
+    assert ('call', b'twice', call) in rows
+    assert ('sub.chk', b'-', call + b' - 84') in rows
+
+    source = (ROOT / 'tests/p2/views.lub').read_bytes()
+    rows = slices(source)
+    assert ('index.addr', b'[', b'dst[i]') in rows
+    assert ('sub.chk', b'-', b'#src-1') in rows
+    assert ('sub.chk', b'-', b'#src-1-i') in rows
+    assert ('index.chk', b'[', b'src[#src-1-i]') in rows
+    assert ('slice.chk', b'sub', b'a:sub(inc(0), inc(3))') in rows
+    text = module_case(compiler, source)
+    short = text.replace('span 10:9-10:15', 'span 10:9-10:13', 1)
+    assert short != text
+    reject_module(short)
+
+    rows = slices((ROOT / 'tests/p2/places.lub').read_bytes())
+    assert ('ptr.load', b':', b'v:sub(1, 3)') in rows
+    assert ('view.index.chk', b'[', b'v:sub(1, 3)[0]') in rows
+    assert ('ptr.addr', b'v', b'v:sub(1, 3)[0].x') in rows
+
+
 def module_cases(compiler):
     edges = [[('fall', 1)], [('fall', 3), ('taken', 2)], [('fall', 4)], [('fall', 4)],
              [('taken', 1)], [], [('unwind', 2, 5)]]
@@ -168,8 +218,9 @@ def module_cases(compiler):
     assert p2_module.rpo(blocks) == [0, 1, 3, 2, 4, 5, 6]
     source = b'--!lub\n-- \xc3\xa9\nsystems function main(): i32\n    return 40 + 2\nend\n'
     text = module_case(compiler, source)
-    assert re.search(r'add.chk i32 .* span 4:15-4:16$', text, re.M)
-    for old, new in [('4:15-4:16', '4:16-4:15'), ('4:15-4:16', '4:15-4:200'),
+    assert re.search(r'add.chk i32 .* site 4:15-4:16 span 4:12-4:18$', text, re.M)
+    for old, new in [('4:12-4:18', '4:15-4:16'), ('4:12-4:18', '4:12-4:14'),
+                     ('4:15-4:16', '4:16-4:15'), ('4:15-4:16', '4:15-4:200'),
                      ('layout 0 1', 'layout 1 1'), ('profile scalar', 'profile other'),
                      ('block 0 0', 'block 0 1'), ('value 0 ', 'value 9 '),
                      ('fall 1', 'fall 2'), ('module ', 'module  ')]:
@@ -747,6 +798,7 @@ def main():
         systems = [ROOT / 'tests' / path for path in
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
         module_cases(compiler)
+        span_cases(compiler)
         declaration_cases(compiler)
         effect_cases(compiler, image)
         for path in fixtures + forms + systems:

@@ -6,6 +6,8 @@ systems static ir_record: bool = false
 systems static ir_effect: i64 = 0
 systems static ir_op: [8192]i32 = {..zero}
 systems static ir_type: [8192]i32 = {..zero}
+systems static ir_span_lo: [8192]i32 = {..zero}
+systems static ir_span_hi: [8192]i32 = {..zero}
 systems static ir_site: [8192]i64 = {..zero}
 systems static ir_left: [8192]i64 = {..zero}
 systems static ir_right: [8192]i64 = {..zero}
@@ -57,6 +59,17 @@ systems function ir_ordered(op: i32): bool
     return (op >= 3 and op <= 10) or op == 43 or op == 45 or op == 42 or op == 37 or op == 139 or op == 134 or op == 135
 end
 
+systems function ir_extent(n: i64, first: i64, limit: i64)
+    if n < 0 or n >= ir_count or first >= limit then return end
+    ir_span_lo[n] = token_lo[first]
+    ir_span_hi[n] = token_hi[limit-1]
+end
+
+systems function ir_cover(first: i64, ty: i32): i32
+    if ty >= 0 then ir_extent(ir_count-1, first, cursor) end
+    return ty
+end
+
 systems function ir_add(op: i32, ty: i32, site: i64, left: i64, right: i64): i32
     local n: i64 = ir_count
     if n >= i64(#ir_op) then return -1 end
@@ -64,6 +77,12 @@ systems function ir_add(op: i32, ty: i32, site: i64, left: i64, right: i64): i32
     ir_op[n] = op
     ir_type[n] = ty
     ir_site[n] = site
+    ir_span_lo[n] = i32(site)
+    ir_span_hi[n] = -1
+    if (op == 30 or op == 86) and left >= 0 and left < n then
+        ir_span_lo[n] = ir_span_lo[left]
+        ir_span_hi[n] = ir_span_hi[left]
+    end
     ir_left[n] = left
     ir_right[n] = right
     ir_token[n] = -1
@@ -101,6 +120,8 @@ systems function ir_place(at: i64, taking: bool): i32
     while ptr >= 0 and (peek() == 46 or peek() == 91 or peek() == 58) do
         site = i64(token_lo[cursor])
         local ty: i32 = t_elem[ptr]
+        local implicit: i64 = ir_count
+        local limit: i64 = implicit
         if eat(46) then
             local follow: bool = eat(42)
             if t_is(ty, 1) then
@@ -108,6 +129,7 @@ systems function ir_place(at: i64, taking: bool): i32
                 if t_nullable(ptr) and slot >= 0 and ir_narrow[slot] and cursor == at+2 then
                     ptr = ir_add(34, t_nonnull(ptr), site, ir_count-1, 0)
                 end
+                limit = ir_count
                 if ptr < 0 or t_nullable(ptr) then return -1 end
                 ty = t_elem[ptr]
                 packed = false
@@ -123,6 +145,7 @@ systems function ir_place(at: i64, taking: bool): i32
             local frozen: bool = t_const(ptr)
             if ir_view(ty) then
                 if ir_add(70, ty, site, ir_count-1, 0) < 0 then return -1 end
+                limit = ir_count
                 op = 73
                 frozen = t_const(ty)
                 packed = false
@@ -133,12 +156,17 @@ systems function ir_place(at: i64, taking: bool): i32
                 if word_is(cursor+1, "view") then
                     cursor = cursor+2
                     if not eat(40) or not eat(41) then return -1 end
-                end
+                    ir_extent(ir_count-1, at, cursor)
+                else limit = ir_count end
                 op = 73
                 packed = false
             end
             while peek() == 58 do
-                if ir_subview(ty) < 0 then return -1 end
+                if ir_cover(at, ir_subview(ty)) < 0 then return -1 end
+                if implicit < limit then
+                    ir_extent(implicit, at, cursor)
+                    implicit = implicit+1
+                end
             end
             site = i64(token_lo[cursor])
             if not eat(91) then return -1 end
@@ -149,6 +177,11 @@ systems function ir_place(at: i64, taking: bool): i32
             if not integer_kind(index) or not eat(93) then return -1 end
             ptr = ir_add(op, t_pointer(t_index_elem(ty), false, frozen), site, left, ir_count-1)
         end
+        while implicit < limit do
+            ir_extent(implicit, at, cursor)
+            implicit = implicit+1
+        end
+        ptr = ir_cover(at, ptr)
     end
     if taking and (packed or peek() == 58 or peek() == 40) then return -1 end
     return ptr
@@ -182,9 +215,9 @@ systems function ir_subview(ty: i32): i32
     return ir_add(79, ty, i64(token_lo[method]), base, ir_count-1)
 end
 
-systems function ir_fields(start: i32): i32
+systems function ir_fields(at: i64, start: i32): i32
     if not m_mode and start >= 0 and t_postfix_next(start) then return -1 end
-    local ty: i32 = start
+    local ty: i32 = ir_cover(at, start)
     while ty >= 0 and t_postfix_next(ty) do
         local site: i64 = i64(token_lo[cursor])
         if t_is(ty, 3) and eat(91) then
@@ -200,6 +233,11 @@ systems function ir_fields(start: i32): i32
                 if not eat(40) or not eat(41) then return -1 end
             end
             ty = ir_add(74, t_view(t_elem[ty], not ir_writable(ir_count-1)), site, ir_count-1, 0)
+            if ty >= 0 and site == i64(token_lo[cursor]) then
+                local base: i64 = ir_count-1
+                ty = ir_subview(ty)
+                ir_extent(base, at, cursor)
+            end
         elseif ir_view(ty) and eat(91) then
             local base: i64 = ir_count-1
             expression_depth = expression_depth+1
@@ -208,6 +246,7 @@ systems function ir_fields(start: i32): i32
             if not integer_kind(index) or not eat(93) then return -1 end
             local elem: i32 = t_view_elem(ty)
             if ir_add(73, t_pointer(elem, false, t_const(ty)), site, base, ir_count-1) < 0 then return -1 end
+            ir_extent(ir_count-1, at, cursor)
             ty = ir_add(70, elem, site, ir_count-1, 0)
         elseif ir_view(ty) and peek() == 58 then
             ty = ir_subview(ty)
@@ -225,6 +264,7 @@ systems function ir_fields(start: i32): i32
                 ty = ir_add(4, m_field_type[field], site, ir_count-1, field)
             end
         else return -1 end
+        ty = ir_cover(at, ty)
     end
     return ty
 end
@@ -249,7 +289,7 @@ systems function ir_array(ty: i32, at: i64): i32
         end
     end
     if not eat(125) then return -1 end
-    return ir_fields(ir_add(31, ty, i64(token_lo[at]), 0, count))
+    return ir_fields(at, ir_add(31, ty, i64(token_lo[at]), 0, count))
 end
 
 systems static ir_member: [16384]i64 = {..zero}
@@ -262,7 +302,7 @@ systems function ir_constructor(ty: i32, at: i64): i32
     local ok: bool = ir_members <= i64(#ir_member) and ir_initializer(ty, saved)
     ir_members = saved
     if not ok then return -1 end
-    return ir_fields(ir_add(5, ty, i64(token_lo[at]), i64(m_type_begin[ty]), i64(m_type_fields[ty])))
+    return ir_fields(at, ir_add(5, ty, i64(token_lo[at]), i64(m_type_begin[ty]), i64(m_type_fields[ty])))
 end
 
 systems function ir_initializer(ty: i32, saved: i64): bool
@@ -371,13 +411,14 @@ systems function ir_try(input: i32, at: i64, statement: bool): i32
 end
 
 systems function ir_primary(wanted: i32): i32
-    local ty: i32 = ir_atom(wanted)
+    local first: i64 = cursor
+    local ty: i32 = ir_cover(first, ir_atom(wanted))
     while ty >= 0 and eat(165) do
         local site: i64 = i64(token_lo[cursor-1])
         local target: i32 = type_token(peek())
         if not integer_kind(ty) or not integer_kind(target) then return -1 end
         cursor = cursor+1
-        ty = ir_add(21, target, site, ir_count-1, 0)
+        ty = ir_cover(first, ir_add(21, target, site, ir_count-1, 0))
     end
     return ty
 end
@@ -397,6 +438,7 @@ systems function ir_element(slot: i64): i32
 end
 
 systems function ir_collection(slot: i64): i32
+    local at: i64 = cursor-1
     local elem: i32 = ir_element(slot)
     if elem == 0 then return -1 end
     local site: i64 = i64(token_lo[cursor])
@@ -405,7 +447,7 @@ systems function ir_collection(slot: i64): i32
         local index: i32 = compile_prec(1, 0)
         expression_depth = expression_depth-1
         if not integer_kind(index) or not eat(93) then return -1 end
-        return ir_fields(ir_add(14, elem, site, ir_count-1, slot))
+        return ir_fields(at, ir_add(14, elem, site, ir_count-1, slot))
     end
     if not eat(58) or (not m_mode and elem ~= 4) then return -1 end
     local ty: i32 = 0
@@ -416,18 +458,18 @@ systems function ir_collection(slot: i64): i32
     if not eat(1) or not eat(40) then return -1 end
     if slot >= 0 and t_is(local_type[slot], 3) and word_is(method, "view") then
         if not eat(41) or ir_add(22, t_pointer(local_type[slot], false, slot < locals_params), site, slot, 0) < 0 then return -1 end
-        return ir_fields(ir_add(74, ty, site, ir_count-1, 0))
+        return ir_fields(at, ir_add(74, ty, site, ir_count-1, 0))
     end
     if slot < 0 and word_is(method, "view") then
         if not eat(41) then return -1 end
-        return ir_fields(ir_add(16, ty, site, -1-slot, i64(static_len[-1-slot])))
+        return ir_fields(at, ir_add(16, ty, site, -1-slot, i64(static_len[-1-slot])))
     end
     if not word_is(method, "sub") then return -1 end
     expression_depth = expression_depth+1
     local ok: bool = integer_kind(compile_prec(1, 0)) and eat(44) and integer_kind(compile_prec(1, 0))
     expression_depth = expression_depth-1
     if not ok or not eat(41) then return -1 end
-    return ir_fields(ir_add(15, ty, i64(token_lo[method]), slot, ir_count-1))
+    return ir_fields(at, ir_add(15, ty, i64(token_lo[method]), slot, ir_count-1))
 end
 
 systems function ir_vector(at: i64, kind: i32, statement: bool): i32
@@ -451,6 +493,7 @@ systems function ir_vector(at: i64, kind: i32, statement: bool): i32
     if ir_add(82, 5, site, left, ir_count-1) < 0 or not eat(44) then return -1 end
     left = ir_count-1
     if compile_prec(1, 0) ~= 10 or not eat(41) then return -1 end
+    ir_extent(left, at, cursor)
     return ir_add(83, 0, site, left, ir_count-1)
 end
 
@@ -473,7 +516,7 @@ systems function ir_atom(wanted: i32): i32
         local ptr: i32 = compile_prec(1, 0)
         expression_depth = expression_depth-1
         if not t_nullable(ptr) or not eat(41) then return -1 end
-        return ir_fields(ir_add(34, t_nonnull(ptr), i64(token_lo[at]), ir_count-1, 0))
+        return ir_fields(at, ir_add(34, t_nonnull(ptr), i64(token_lo[at]), ir_count-1, 0))
     end
     if m_mode and eat(38) then
         if not eat(1) then return -1 end
@@ -487,7 +530,7 @@ systems function ir_atom(wanted: i32): i32
         if not ir_value_type(ty) then return -1 end
         if token_kind[at] == 31 then
             if not t_zeroable(ty) or not eat(41) then return -1 end
-            return ir_fields(ir_add(77, ty, i64(token_lo[at]), 0, 0))
+            return ir_fields(at, ir_add(77, ty, i64(token_lo[at]), 0, 0))
         end
         if not eat(44) then return -1 end
         expression_depth = expression_depth+1
@@ -582,7 +625,7 @@ systems function ir_atom(wanted: i32): i32
             if fn < 0 or not ir_value_type(function_result[fn]) then return -1 end
             local result: i32 = ir_call(fn, at)
             if result < 0 then return -1 end
-            return ir_fields(result)
+            return ir_fields(at, result)
         end
         if peek() == 123 then return -1 end
         if slot < 0 then
@@ -595,14 +638,14 @@ systems function ir_atom(wanted: i32): i32
                 return ir_add(70, root, i64(token_lo[at]), ir_count-1, 0)
             end
             if (static_len[index] ~= 0 and (peek() ~= 58 or not m_mode or ir_scalar(static_type[index]))) or (t_is(static_type[index], 3) and peek() == 91) then return ir_collection(-1-index) end
-            return ir_fields(ir_add(7, static_type[index], i64(token_lo[at]), index, 0))
+            return ir_fields(at, ir_add(7, static_type[index], i64(token_lo[at]), index, 0))
         end
         if (ir_view(local_type[slot]) or t_is(local_type[slot], 3)) and (peek() == 58 or peek() == 91) then return ir_collection(slot) end
         if slot < locals_params and ir_callback(local_type[slot]) and eat(40) then
-            return ir_fields(ir_call(-1-slot, cursor-1))
+            return ir_fields(at, ir_call(-1-slot, cursor-1))
         end
         if not ir_value_type(local_type[slot]) then return -1 end
-        return ir_fields(ir_load(slot, i64(token_lo[at])))
+        return ir_fields(at, ir_load(slot, i64(token_lo[at])))
     end
     if eat(23) then return ir_add(2, 3, i64(token_lo[at]), 1, 0) end
     if eat(24) then return ir_add(2, 3, i64(token_lo[at]), 0, 0) end
