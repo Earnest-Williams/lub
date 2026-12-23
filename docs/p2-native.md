@@ -77,6 +77,34 @@ and effects have separate dense numbering in printed definition order.
 The reader restores native order, runs the ordinary verifier and requires
 the canonical reprint to match every input byte.
 
+### Module declarations
+
+The compiler emits these tables with the lexer sites. The module printer
+places them after the record layouts and before function bodies. The
+standalone reader checks the tables and all references to them.
+
+| Row | Fields |
+| --- | --- |
+| `names` | Record type ID, record name and field names in layout order |
+| `errors` | Zero-based error group ID, group name and tags in declaration order |
+| `global` | Static index, name, type ID, element count and byte offset in static storage |
+| `init` | Absolute byte offset, leaf type ID and nonzero initializer bits as a signed decimal integer |
+| `literal` | Lexer token index, byte offset in the literal pool and decoded bytes in lowercase hex, with `-` for an empty string |
+
+A positive element count identifies a scalar array. Otherwise the type
+describes the entire object, including nested arrays and records.
+Initialization starts with zeroed storage. Sparse writes are sorted by
+offset. They must land at the beginning of a leaf of the declared type,
+including inside packed records. Padding cannot receive an initializer.
+A tag is numbered from one across groups in declaration order. Every
+error-valued leaf requires an explicit tag in its allowed group mask.
+
+String loads select a complete pool entry by offset and length.
+`write.literal` selects a literal by token index. Empty strings may
+share their starting offset with the next entry. Float constants use
+eight or sixteen hexadecimal digits after `0x` for the exact binary32
+or binary64 representation, including the sign of zero.
+
 ## Current representation
 
 - `ir.lub` stores typed expression trees in evaluation order. Numbers
@@ -329,8 +357,8 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The diagnostic module still uses the native operation vocabulary and
-module-relative literal and static references. Full version 1 declarations,
-whole-expression spans, check logs and check removal remain open.
+The diagnostic module retains the native operation vocabulary. Explicit
+call conventions and effect sets, whole-expression spans, check logs and
+check removal remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

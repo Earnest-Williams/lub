@@ -305,6 +305,104 @@ end
 
 systems static ir_printed_layouts: bool = false
 
+systems static ir_hex: [4096]u8 = {..zero}
+
+systems function ir_digit(n: i64): u8
+    if n < 10 then return u8(n+48) end
+    return u8(n+87)
+end
+
+systems function ir_literal(tok: i64)
+    local start: i64 = token_value[tok]
+    local length: i64 = i64(token_aux[tok])
+    send_all(2, "literal")
+    ir_field(tok)
+    ir_field(start)
+    send_all(2, " ")
+    if length == 0 then send_all(2, "-") end
+    local i: i64 = 0
+    while i < length do
+        local used: i64 = 0
+        while i < length and used < i64(#ir_hex) do
+            local ch: i64 = i64(constants_bytes[start+i])
+            ir_hex[used] = ir_digit(ch >> 4)
+            ir_hex[used+1] = ir_digit(ch & 15)
+            used = used+2
+            i = i+1
+        end
+        send_all(2, ir_hex:sub(0, used))
+    end
+    send_all(2, "\n")
+end
+
+systems function ir_name(tok: i32)
+    send_all(2, " ")
+    send_all(2, source_bytes:sub(i64(token_lo[tok]), i64(token_hi[tok])))
+end
+
+systems function ir_initial(place: i64, ty: i32, value: i64)
+    send_all(2, "init")
+    ir_field(place)
+    ir_field(ir_layout_id(ty))
+    ir_field(value)
+    send_all(2, "\n")
+end
+
+systems function ir_declarations()
+    local i: i64 = 128
+    while i < m_type_count do
+        if ir_record_type(i32(i)) then
+            send_all(2, "names")
+            ir_field(i)
+            ir_name(m_type_name[i])
+            local field: i64 = i64(m_type_begin[i])
+            local limit: i64 = field+i64(m_type_fields[i])
+            while field < limit do
+                ir_name(m_field_name[field])
+                field = field+1
+            end
+            send_all(2, "\n")
+        end
+        i = i+1
+    end
+    i = 0
+    while i < m_error_count do
+        send_all(2, "errors")
+        ir_field(i)
+        ir_name(m_error_name[i])
+        local tag: i64 = i64(m_error_first[i])
+        local end_tag: i64 = tag+i64(m_error_tags[i])
+        while tag < end_tag do
+            ir_name(m_tag_name[tag])
+            tag = tag+1
+        end
+        send_all(2, "\n")
+        i = i+1
+    end
+    i = 0
+    while i < static_count do
+        send_all(2, "global")
+        ir_field(i)
+        ir_name(static_tok[i])
+        ir_field(ir_layout_id(static_type[i]))
+        ir_field(i64(static_len[i]))
+        ir_field(i64(static_data[i]))
+        send_all(2, "\n")
+        if static_init[i] ~= 0 then ir_initial(i64(static_data[i]), static_type[i], static_init[i]) end
+        i = i+1
+    end
+    i = 0
+    while i < init_count do
+        ir_initial(init_off[i], init_ty[i], init_val[i])
+        i = i+1
+    end
+    i = 0
+    while i < token_count do
+        if token_kind[i] == 3 then ir_literal(i) end
+        i = i+1
+    end
+end
+
 systems function ir_sites()
     if ir_printed_layouts or source_size < 24 or not same_text(15, 24, "--!sites\n") then return end
     if platform_is_eidolon() then send_all(2, "module x86_64-eidolon profile ")
@@ -318,6 +416,7 @@ systems function ir_sites()
         i = i+1
     end
     send_all(2, "\n")
+    ir_declarations()
 end
 
 systems function ir_layouts()

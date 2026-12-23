@@ -53,6 +53,50 @@ def reject_module(text):
     raise AssertionError(text[:300])
 
 
+def declaration_cases(compiler):
+    source = br'''--!lub
+systems static total: i32 = 7
+systems function main(): i32
+    local a = "A\x00\xff"
+    local b = ""
+    local p = &total
+    total = p.* + 1
+    sys_write(1, "hi")
+    return total
+end
+'''
+    text = module_case(compiler, source)
+    assert re.search(r'^literal \d+ 3 -$', text, re.M)
+    for old, new in [('global 0 total 1 0 0', 'global 0 total 2 0 0'),
+                     ('init 0 1 7', 'init 0 1 2147483648'),
+                     ('init 0 1 7', 'init 0 1 7\ninit 0 1 7'),
+                     ('static.load i32 0', 'static.load i32 1'),
+                     ('static.store 0', 'static.store 1'),
+                     ('4100ff', '4100f'), (' 3 6869', ' 4 6869'),
+                     ('string const.bytes 0 3', 'string const.bytes 1 2')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+    address = re.search(r'static.addr data\.\d+ 0 ', text)
+    assert address
+    reject_module(text.replace(address[0], address[0][:-2]+'99 ', 1))
+    long_string = b'--!lub\nsystems function main(): i32 local s = "' + b'x'*2049 + b'" return 0 end\n'
+    assert '78'*2049 in module_case(compiler, long_string)
+    records = module_case(compiler, (ROOT / 'tests/forms/records.lub').read_bytes())
+    for old, new in [('Point x y', 'Point x x'), ('init 32 4 200', 'init 32 3 1'),
+                     ('init 38 12 65535', 'init 40 12 65535'),
+                     ('init 185 14 -1', 'init 186 14 -1'),
+                     ('errors 0 Late Soon Never', 'errors 0 Late Soon')]:
+        assert old in records
+        reject_module(records.replace(old, new, 1))
+    missing = re.sub(r'^init 48 .*\n', '', records, flags=re.M)
+    assert missing != records
+    reject_module(missing)
+    floats = module_case(compiler, b'--!lub\nsystems function main(): i32 local x: f32 = -0.0 local y: f64 = -0.0 return 0 end\n')
+    for bits in ('0x80000000', '0x8000000000000000'):
+        assert f' {bits} ' in floats
+        reject_module(floats.replace(f' {bits} ', ' 0x80 ', 1))
+
+
 def module_cases(compiler):
     edges = [[('fall', 1)], [('fall', 3), ('taken', 2)], [('fall', 4)], [('fall', 4)],
              [('taken', 1)], [], [('unwind', 2, 5)]]
@@ -639,6 +683,7 @@ def main():
         systems = [ROOT / 'tests' / path for path in
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
         module_cases(compiler)
+        declaration_cases(compiler)
         for path in fixtures + forms + systems:
             source = path.read_bytes()
             module = module_case(compiler, source)

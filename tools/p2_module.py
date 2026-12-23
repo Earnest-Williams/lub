@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 
+from p2_declarations import TABLES, declaration, validate
 from p2_ir import ORDERED_EXITS, Block, decode, parse, render, require, verify
 
 
@@ -98,6 +99,20 @@ def renumber(fn, order):
     return replace(fn, blocks=output)
 
 
+def float_bits(row, printing):
+    fields = row.split()
+    if fields[0] != 'value' or fields[2:4] not in (['const', 'f32'], ['const', 'f64']):
+        return row
+    width = int(fields[3][1:])
+    if printing:
+        fields[4] = f'0x{int(fields[4]) % (1 << width):0{width//4}x}'
+    else:
+        require(re.fullmatch('0x[0-9a-f]+', fields[4]) and len(fields[4]) == width//4+2, 'float bits')
+        bits = int(fields[4], 16)
+        fields[4] = str(bits-(1 << 64) if bits >= 1 << 63 else bits)
+    return ' '.join(fields)
+
+
 @dataclass
 class Module:
     header: str
@@ -105,6 +120,7 @@ class Module:
     lines: list
     ends: dict
     ir: tuple
+    declarations: tuple
 
     def position(self, offset):
         require(0 <= offset <= self.size, 'source offset')
@@ -128,10 +144,14 @@ class Module:
         orders = [rpo(f.blocks) for f in functions]
         ordered = [renumber(f, order) for f, order in zip(functions, orders)]
         out = [self.header, 'lines ' + ' '.join(map(str, [self.size, *self.lines]))]
+        declarations = validate(self.ir, self.declarations)
         permutations = iter(orders)
         for row in render((layouts, ordered)).splitlines():
+            if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
+                out.extend(declarations)
+                declarations = []
             if row.startswith(('value ', 'endblock ')):
-                body, site = row.rsplit(' ', 1)
+                body, site = float_bits(row, True).rsplit(' ', 1)
                 start = int(site)
                 row = f'{body} span {self.position(start)}-{self.position(self.ends[start])}'
             out.append(row)
@@ -144,12 +164,16 @@ def read(text):
     rows = iter(text.splitlines())
     header = next(rows, '')
     tag, size, *lines = next(rows, '').split()
-    module = Module(header, int(size), list(map(int, lines)), {}, ())
+    module = Module(header, int(size), list(map(int, lines)), {}, (), ())
     require(tag == 'lines' and 0 <= module.size < 1048576 and module.lines[0] == 0
             and module.lines[-1] <= module.size and sorted(set(module.lines)) == module.lines, 'line map')
     native = []
     orders = []
+    declarations = []
     for row in rows:
+        if row.partition(' ')[0] in TABLES:
+            declarations.append(declaration(row))
+            continue
         if row.startswith('layout '):
             orders.append(list(map(int, row.split()[1:])))
             continue
@@ -158,7 +182,7 @@ def read(text):
             start, end = map(module.offset, span.split('-'))
             require((start < end or start == end == module.size)
                     and module.ends.setdefault(start, end) == end, 'token range')
-            row = f'{body} {start}'
+            row = f'{float_bits(body, False)} {start}'
         native.append(row)
     previous = 0
     for start, end in sorted(module.ends.items()):
@@ -170,6 +194,7 @@ def read(text):
     for f, order in zip(functions, orders):
         require(sorted(order) == list(range(len(f.blocks))), 'layout permutation')
         restored.append(renumber(f, sorted(range(len(order)), key=order.__getitem__)))
+    module.declarations = tuple(declarations)
     module.ir = verify((layouts, restored))
     require(module.print() == text, 'noncanonical module')
     return module
@@ -187,12 +212,16 @@ def emit(compiler, source):
     ends = {int(a)-delta: int(b)-delta for a, b in zip(numbers[::2], numbers[1::2])}
     lines = [0, *(i+1 for i, byte in enumerate(source) if byte == 10)]
     adjusted = []
+    declarations = []
     for row in body.splitlines():
+        if row.partition(' ')[0] in TABLES:
+            declarations.append(declaration(row))
+            continue
         if row.startswith(('value ', 'endblock ')):
             prefix, site = row.rsplit(' ', 1)
             row = f'{prefix} {int(site)-delta}'
         adjusted.append(row)
-    module = Module(header, len(source), lines, ends, parse('\n'.join(adjusted)))
+    module = Module(header, len(source), lines, ends, parse('\n'.join(adjusted)), tuple(declarations))
     require(render(read(module.print()).ir) == render(module.ir), 'module round trip')
     return module
 
@@ -205,5 +234,5 @@ if __name__ == '__main__':
         data = sys.stdin.buffer.read()
         module = emit(args.compiler, data) if args.compiler else read(data.decode())
         sys.stdout.buffer.write(module.print().encode())
-    except (ValueError, KeyError, IndexError, OSError, subprocess.TimeoutExpired) as exc:
+    except (ValueError, KeyError, IndexError, RecursionError, OSError, subprocess.TimeoutExpired) as exc:
         sys.exit(f'invalid P2 module: {exc}')
