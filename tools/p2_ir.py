@@ -2,9 +2,14 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
+TYPES = {10: 'v256', 0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {22: 'record.addr', 23: 'func.addr', 24: 'call.indirect',
+OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 87: 'unwind.error', 80: 'avx.load.chk', 81: 'avx.xor', 82: 'avx.addr.chk', 83: 'avx.store',
+       84: 'avx.local', 85: 'system', 86: 'field.init', 70: 'ptr.load', 71: 'ptr.field', 72: 'ptr.index.chk', 73: 'view.index.chk',
+       74: 'array.view', 75: 'call.value', 76: 'bitcast', 77: 'zero', 78: 'array.len',
+       79: 'view.sub.chk', 153: 'quot.chk', 154: 'rem.chk', 26: 'result.failed', 27: 'result.payload', 28: 'result.tag', 29: 'raise', 30: 'widen',
+       31: 'array.make', 32: 'array.index.chk', 33: 'static.addr', 34: 'must.chk', 35: 'nil', 36: 'tag',
+       22: 'record.addr', 23: 'func.addr', 24: 'call.indirect',
        20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
@@ -14,7 +19,7 @@ OPS = {22: 'record.addr', 23: 'func.addr', 24: 'call.indirect',
 OPS.update({299: 'fadd', 301: 'fsub', 298: 'fmul', 303: 'fdivf', 395: 'ffloordiv', 293: 'ffmod', 386: 'fcmp.oeq', 387: 'fcmp.une', 316: 'fcmp.olt', 318: 'fcmp.ogt', 388: 'fcmp.ole', 389: 'fcmp.oge'})
 FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
         14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next',
-        21: 'index.addr', 22: 'index.store', 23: 'leave', 24: 'field.addr', 25: 'field.store', 26: 'drop'}
+        21: 'index.addr', 22: 'index.store', 23: 'leave', 24: 'field.addr', 25: 'field.store', 26: 'drop', 27: 'ptr.addr', 28: 'ptr.store'}
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
@@ -40,6 +45,8 @@ for elem in SCALARS - {4}:
     for offset, prefix in ((4096, 'view.'), (4128, 'const.view.')):
         TYPES[offset + elem] = prefix + str(elem)
         VIEWS[offset + elem] = elem
+DATA = {24576 + i: f'data.{i}' for i in range(128, 4096)}
+TYPES.update(DATA)
 TYPE_ID = {v: k for k, v in TYPES.items()}
 OP_ID = {v: k for k, v in OPS.items()}
 FLOW_ID = {v: k for k, v in FLOW.items()}
@@ -53,6 +60,28 @@ def accepts(actual, wanted):
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+class Layouts(dict):
+    def __init__(self):
+        super().__init__()
+        self.shapes = {}
+        self.before = {}
+
+    def shape(self, ty, kind):
+        desc = self.shapes.get(ty)
+        require(desc and desc[0] == kind, 'type shape')
+        return desc[1:]
+
+    def pointer(self, ty):
+        if ty in CALLBACKS:
+            return ty, 0
+        if self.shapes.get(ty, (None,))[0] == 4:
+            return self.shape(ty, 4)[0], 1
+        if ty in POINTERS:
+            return POINTERS[ty], 0 if ty in WRITABLE else 2
+        elem, _, flags = self.shape(ty, 1)
+        return elem, flags
 
 
 def field_type(layouts, ty, field_id):
@@ -88,70 +117,209 @@ class Function:
         require(len(self.blocks) >= 2 and self.blocks[0].exit[0] == 10
                 and (self.nopoll or self.blocks[1].exit[0] == 11) and self.blocks[-1].exit[0] == 13,
                 'entry stack.check, poll or final return')
+        require(10 not in (self.result, *self.slots[:self.arity]), 'local-only vector')
         for ty in self.slots[:self.arity]:
             if ty in CALLBACKS:
                 require(ty in layouts, 'callback type')
             if ty in POINTERS:
                 require(POINTERS[ty] in layouts, 'pointer type')
-        require(all(t not in POINTERS and t not in CALLBACKS
-                    for t in (self.result, *self.slots[self.arity:])), 'parameter-only type')
+        def kind_of(ty):
+            return layouts.shapes.get(ty, (None,))[0]
+
+        def view(ty):
+            if ty in VIEWS:
+                return VIEWS[ty], 0 if ty in MUTABLE else 2
+            elem, _, flags = layouts.shape(ty, 2)
+            return elem, flags
+
+        def compatible(actual, wanted):
+            return accepts(actual, wanted) or (kind_of(actual) == kind_of(wanted) == 2
+                    and view(actual)[0] == view(wanted)[0] and view(wanted)[1] == 2)
+
         def collection(slot):
             if slot < 0:
                 require(slot in layouts, 'static array')
                 return layouts[slot][0]
-            require(slot in active and self.slots[slot] in VIEWS, 'active view')
+            require(slot in active, 'active collection')
             return self.slots[slot]
+
+        def element(ty):
+            return layouts.shape(ty, 3)[0] if kind_of(ty) == 3 else view(ty)[0]
 
         effect = 0
         live = self.arity
         active = list(range(live))
         entry_live = []
         types = []
+        definitions = []
+
+        def writable(n):
+            while definitions[n][1] in (4, 32):
+                n = definitions[n][3]
+                if types[n] in POINTERS:
+                    return types[n] in WRITABLE
+            _, op, _, a, b = definitions[n]
+            if op == 70:
+                return layouts.pointer(types[a])[1] == 0
+            if op == 14:
+                if b < 0:
+                    return True
+                ty = self.slots[b]
+                return b >= self.arity if kind_of(ty) == 3 else view(ty)[1] == 0
+            return op == 7 or (op == 1 and a >= self.arity)
+
         for index, block in enumerate(self.blocks):
             require((block.number, block.token) == (index, effect), 'block parameter')
             entry_live.append(tuple(active))
             stack = []
             void_statement = False
             for number, op, ty, a, b, token, site in block.values:
-                require(not void_statement and (ty != 0 or op in (3, 10)), 'void statement position')
+                require(not void_statement and (ty != 0 or op in (3, 10, 24, 75, 83, 85)), 'void statement position')
                 require(number == len(types) and ty in TYPES and site >= 0, 'definition')
                 name = OPS[op]
-                ordered = name.endswith('.chk') or op in (1, 20, 22, 24) or 3 <= op <= 10
+                require(ty not in DATA or ty in layouts.shapes, 'missing shape')
+                ordered = op in (87, 88, 150, 151) or 80 <= op <= 85 or 70 <= op <= 75 or op == 77 or 26 <= op <= 34 or name.endswith('.chk') or op in (1, 20, 22, 24) or 3 <= op <= 10
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
-                if op == 1:
-                    require(a in active and self.slots[a] == ty and b == 0, 'load')
+                if op in (150, 151):
+                    require(stack and stack.pop() == a and ty == types[a] == 3 and
+                            number+1 < b <= block.values[-1][0] and
+                            block.values[b-block.values[0][0]][1:4] == (88, 3, number), 'boolean guard')
+                elif op == 88:
+                    require(len(stack) >= 2 and stack[-2:] == [a, b] and ty == types[b] == 3 and
+                            definitions[a][1] in (150, 151) and definitions[a][4] == number, 'boolean join')
+                    del stack[-2:]
+                elif op == 87:
+                    require(index > 0 and self.blocks[index-1].exit[0] == 16 and block.exit[0] == 12 and
+                            len(block.values) == 1 and a == b == 0 and ty == self.result and kind_of(ty) == 0,
+                            'unwind entry')
+                elif op == 86:
+                    require(stack and stack.pop() == a and types[a] == ty and b >= 0, 'field initializer')
+                elif op == 85:
+                    expected = {-1: (2, 1, 6), -2: (2, 1, 7), -3: (0, 1)}
+                    require(not self.nopoll and a in expected and ty == expected[a][0] and
+                            b == len(expected[a])-1 and len(stack) >= b and
+                            all(compatible(types[v], t) for v, t in zip(stack[-b:], expected[a][1:])), 'system call')
+                    del stack[-b:]
+                elif op == 84:
+                    require(a in active and self.slots[a] == ty == 10 and b == 0, 'vector local')
+                elif op in (80, 81, 82, 83):
+                    require(len(stack) >= 2 and stack[-2:] == [a, b], 'vector operands')
+                    del stack[-2:]
+                    if op == 81:
+                        require(ty == types[a] == types[b] == 10, 'vector xor')
+                    elif op == 83:
+                        require(ty == 0 and definitions[a][1] == 82 and types[b] == 10, 'vector store')
+                    else:
+                        require(types[b] in INTEGERS and (ty == 10 and types[a] in (6, 7) if op == 80
+                                else ty == 5 and types[a] == 6), 'vector address')
+                elif op == 1:
+                    require(a in active and self.slots[a] == ty and ty != 10 and b == 0, 'load')
                 elif op == 22:
-                    require(a in active and ty in POINTERS and POINTERS[ty] == self.slots[a]
-                            and (ty in WRITABLE) == (a >= self.arity) and b == 0, 'record address')
+                    require(a in active and layouts.pointer(ty) == (self.slots[a], 0 if a >= self.arity else 2)
+                            and b == 0, 'local address')
                 elif op == 23:
                     require(ty in CALLBACKS and ty in layouts and a in signatures and b == 0
                             and layouts[ty] == (signatures[a][0], *signatures[a][1]), 'function address')
                 elif op == 2:
-                    require(ty < 128 and ty not in VIEWS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
+                    require(ty in SCALARS and b == 0 and -(1 << 63) <= a < 1 << 63, 'constant')
                 elif op == 12:
                     require(ty == 7 and a >= 0 and b >= 0, 'string')
                 elif op in (13, 14):
                     require(stack and stack.pop() == a, 'view operand')
                     if op == 13:
-                        require(ty == 5 and types[a] in VIEWS and b == 0, 'length')
+                        require(ty == 5 and (types[a] in VIEWS or kind_of(types[a]) == 2) and b == 0, 'length')
                     else:
-                        require(VIEWS[collection(b)] == ty
+                        require(element(collection(b)) == ty
                                 and types[a] in INTEGERS, 'index')
                 elif op == 15:
-                    require(collection(a) == ty, 'slice source')
+                    source = collection(a)
+                    if kind_of(source) == 3:
+                        require(view(ty) == (element(source), 2 if 0 <= a < self.arity else 0), 'array slice')
+                    else:
+                        require(source == ty, 'slice source')
                     require(len(stack) >= 2 and stack[-1] == b and types[b] in INTEGERS
                             and types[stack[-2]] in INTEGERS, 'slice bounds')
                     del stack[-2:]
                 elif op == 16:
                     require(ty in MUTABLE and a >= 0 and layouts.get(-1-a) == (ty, b), 'static view')
+                elif op == 79:
+                    require(len(stack) >= 3 and stack[-3] == a and stack[-1] == b and types[a] == ty
+                            and types[stack[-2]] in INTEGERS and types[b] in INTEGERS, 'view slice')
+                    view(ty)
+                    del stack[-3:]
+                elif op in (70, 71, 74, 76, 78):
+                    require(stack and stack.pop() == a and (op == 71 or b == 0), 'projection operand')
+                    src = types[a]
+                    if op == 76:
+                        widths = {4: 1, 9: 1, 11: 2, 12: 2, 1: 4, 13: 4, 16: 4, 2: 8, 5: 8, 14: 8, 15: 8, 17: 8}
+                        require(src in widths and widths[src] == widths.get(ty), 'bitcast')
+                    elif op == 78:
+                        require(ty == 5 and kind_of(src) == 3, 'array length')
+                    elif op == 74:
+                        array, flags = (src, 0 if writable(a) else 2) if kind_of(src) == 3 else layouts.pointer(src)
+                        require(flags in (0, 2) and view(ty) == (layouts.shape(array, 3)[0], flags), 'array view')
+                    else:
+                        elem, flags = layouts.pointer(src)
+                        require(flags in (0, 2) and src not in CALLBACKS, 'nonnull data pointer')
+                        if op == 70:
+                            require(ty == elem, 'dereference')
+                        else:
+                            require(layouts.pointer(ty) == (field_type(layouts, elem, b), flags), 'member pointer')
+                elif op in (72, 73):
+                    require(len(stack) >= 2 and stack[-2:] == [a, b] and types[b] in INTEGERS, 'index operands')
+                    if op == 72:
+                        array, flags = layouts.pointer(types[a])
+                        elem = layouts.shape(array, 3)[0]
+                    else:
+                        elem, flags = view(types[a])
+                    require(flags in (0, 2) and layouts.pointer(ty) == (elem, flags), 'element pointer')
+                    del stack[-2:]
+                elif op == 77:
+                    require(a == b == 0 and ty not in POINTERS and ty not in CALLBACKS and
+                            kind_of(ty) not in (0, 5), 'zero')
+                elif op in (26, 27, 28, 29, 30, 34):
+                    require(stack and stack.pop() == a and b == 0, 'unary operand')
+                    src = types[a]
+                    if op in (26, 27, 28):
+                        payload, mask, _ = layouts.shape(src, 0)
+                        if op == 28:
+                            require(layouts.shape(ty, 5)[1] == mask, 'tag mask')
+                        else:
+                            require(ty == (3 if op == 26 else payload), 'result projection')
+                    elif op == 29:
+                        require(not layouts.shape(src, 5)[1] & ~layouts.shape(ty, 0)[1], 'raised errors')
+                    elif op == 30 and (src in VIEWS or kind_of(src) == 2):
+                        require(src != ty and compatible(src, ty), 'view widening')
+                    elif op == 30 and layouts.shapes.get(src, (None,))[0] == 5:
+                        require(src != ty and not layouts.shape(src, 5)[1] & ~layouts.shape(ty, 5)[1], 'widen')
+                    else:
+                        elem, flags = layouts.pointer(src)
+                        target, result = layouts.pointer(ty)
+                        require(elem == target and (flags == result + 1 and result in (0, 2) if op == 34
+                                else flags != result and not flags & ~result), 'pointer conversion')
+                elif op == 31:
+                    elem, length, _ = layouts.shape(ty, 3)
+                    require(a == 0 and b in (0, length) and 0 <= b <= len(stack)
+                            and all(types[v] == elem for v in stack[len(stack)-b:]), 'array constructor')
+                    del stack[len(stack)-b:]
+                elif op == 32:
+                    require(len(stack) >= 2 and stack[-2:] == [a, b] and types[b] in INTEGERS
+                            and layouts.shape(types[a], 3)[0] == ty, 'array index')
+                    del stack[-2:]
+                elif op == 33:
+                    require(a >= 0 and b == 0 and layouts.pointer(ty)[1] == 0, 'static address')
+                elif op == 35:
+                    require(a == b == 0 and layouts.pointer(ty)[1] & 1, 'nullable pointer')
+                elif op == 36:
+                    require(a > 0 and b == 0 and layouts.shape(ty, 5)[1], 'error value')
                 elif op == 20:
                     require(ty in VOID_RESULTS and a == b == 0, 'empty success')
                 elif op in (7, 9):
-                    require(a >= 0 and b == 0 and (ty in SCALARS if op == 7 else
+                    require(a >= 0 and b == 0 and (ty in SCALARS or ty in DATA or ty in layouts or ty in POINTERS if op == 7 else
                             a > 0 and (128 <= ty < 4096 or ty in VOID_RESULTS)), 'static or tag')
                 elif op in (6, 8, 10, 11, 17, 18, 19, 21):
-                    require(stack and stack.pop() == a and b == 0, 'unary operand')
+                    require(stack and stack.pop() == a and (b == 0 or op == 10), 'unary operand')
                     if op == 21:
                         require(ty in INTEGERS and types[a] in INTEGERS, 'modular cast')
                     elif op in (17, 18, 19):
@@ -159,45 +327,66 @@ class Function:
                     elif op == 11:
                         require(ty == types[a] == 3, 'boolean')
                     elif op == 8:
-                        require(128 <= ty < 4096, 'success type')
+                        require(layouts.shape(ty, 0)[0] == types[a], 'success type')
                     elif op == 10:
-                        require((types[a] in VOID_RESULTS if ty == 0 else 128 <= types[a] < 4096)
-                                and (128 <= self.result < 4096 or self.result in VOID_RESULTS), 'propagation')
+                        payload, mask, _ = layouts.shape(types[a], 0)
+                        require(ty == payload and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
+                        if b:
+                            require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
+                                    and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
                     require(stack and stack.pop() == a, 'field operand')
                     require(field_type(layouts, types[a], b) == ty, 'field type')
-                elif op in (3, 5, 24):
+                elif op in (3, 5, 24, 75):
                     require(0 <= b <= len(stack) and a >= 0, 'arguments')
-                    args = tuple(types[v] for v in stack[len(stack)-b:])
+                    values = stack[len(stack)-b:]
+                    args = tuple(types[v] for v in values)
                     del stack[len(stack)-b:]
-                    if op == 24:
-                        require(not self.nopoll and a < self.arity and self.slots[a] in CALLBACKS
-                                and layouts[self.slots[a]] == (ty, *args), 'indirect call')
+                    if op in (24, 75):
+                        if op == 75:
+                            require(stack and stack.pop() == a, 'callee')
+                            sig = types[a]
+                        else:
+                            require(a < self.arity, 'indirect slot')
+                            sig = self.slots[a]
+                        require(not self.nopoll and sig in CALLBACKS and sig in layouts
+                                and layouts[sig][0] == ty and len(layouts[sig]) == b + 1 and
+                                all(compatible(x, y) for x, y in zip(args, layouts[sig][1:])), 'indirect call')
                     elif op == 5:
                         require(128 <= ty < 4096 and ty in layouts and layouts[ty][3] == a and
-                                layouts[ty][4::4] == args, 'record fields')
+                                len(layouts[ty][4::4]) == b and all(definitions[v][1] == 86 for v in values)
+                                and sorted(definitions[v][4] for v in values) == list(range(a, a+b)) and
+                                all(field_type(layouts, ty, definitions[v][4]) == types[v] for v in values),
+                                'record fields')
                     else:
                         require(a in signatures and signatures[a][0] == ty and
                                 len(signatures[a][1]) == len(args) and
-                                all(accepts(x, y) for x, y in zip(args, signatures[a][1])) and
+                                all(compatible(x, y) for x, y in zip(args, signatures[a][1])) and
                                 (not self.nopoll or signatures[a][2]), 'call signature')
                 else:
                     require(len(stack) >= 2 and stack[-2:] == [a, b], 'SSA operands')
                     del stack[-2:]
-                    require(types[a] in SCALARS and types[b] in SCALARS and (op >= 256) == (types[a] in (16, 17)) and
-                            (types[a] != 3 or op in (130, 131)) and
-                            (op in (134, 135) or types[a] == types[b]), 'operand type')
+                    if op in (130, 131) and types[a] not in SCALARS:
+                        if layouts.shapes.get(types[a], (None,))[0] == 5:
+                            layouts.shape(types[b], 5)
+                        else:
+                            require(layouts.pointer(types[a])[0] == layouts.pointer(types[b])[0], 'target')
+                    else:
+                        require(types[a] in SCALARS and types[b] in SCALARS and (op >= 256) == (types[a] in (16, 17)) and
+                                (types[a] != 3 or op in (130, 131)) and
+                                (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
                 void_statement = ty == 0
                 if not void_statement:
                     stack.append(number)
+                definitions.append((number, op, ty, a, b))
                 types.append(ty)
             kind, arg, token, fall, taken, site = block.exit
             require(kind in FLOW and token == effect and site >= 0, 'terminator token')
             require(void_statement == (kind == 20), 'void statement terminator')
-            needs_value = kind in (12, 14, 17, 18, 19, 21, 22, 24, 25, 26) or (kind == 13 and self.result != 0)
+            needs_value = kind in (12, 14, 17, 18, 19, 21, 22, 24, 25, 26, 27, 28) or (kind == 13 and self.result != 0)
             require(len(stack) == int(needs_value), 'unused or missing value')
             if kind == 10:
                 require(index == 0 and arg == 0, 'stack.check')
@@ -214,40 +403,45 @@ class Function:
             elif kind == 23:
                 require(arg >= self.arity and arg in active, 'scope exit')
                 del active[active.index(arg):]
+            elif kind == 27:
+                require(layouts.pointer(types[-1]) == (arg, 0) and self.blocks[index+1].exit[:2] == (28, arg),
+                        'pointer destination')
+            elif kind == 28:
+                require(self.blocks[index-1].exit[:2] == (27, arg) and arg == types[-1], 'pointer store')
             elif kind == 24:
-                require(types[-1] in WRITABLE and field_type(layouts, types[-1], arg) in SCALARS
+                require(types[-1] in WRITABLE and field_type(layouts, types[-1], arg) in TYPES
                         and self.blocks[index+1].exit[:2] == (25, arg), 'field destination')
             elif kind == 25:
                 require(self.blocks[index-1].exit[:2] == (24, arg)
                         and types[-1] == field_type(layouts, self.blocks[index-1].values[-1][2], arg),
                         'field store')
             elif kind in (21, 22):
-                view = collection(arg)
-                require(view in MUTABLE, 'writable view')
+                dest = collection(arg)
+                require((arg < 0 or arg >= self.arity) if kind_of(dest) == 3 else view(dest)[1] == 0, 'writable collection')
                 if kind == 21:
                     require(types[-1] in INTEGERS and self.blocks[index+1].exit[:2] == (22, arg),
                             'checked destination')
                 else:
                     require(self.blocks[index-1].exit[:2] == (21, arg)
-                            and types[-1] == VIEWS[view], 'indexed store')
+                            and types[-1] == element(dest), 'indexed store')
             elif kind == 19:
                 require(not self.nopoll and arg >= 0 and types[-1] == 1, 'write')
             elif kind == 17:
-                require(arg >= 0 and types[-1] < 128, 'static store')
+                require(arg >= 0 and (types[-1] in SCALARS or types[-1] in DATA or types[-1] in POINTERS), 'static store')
             elif kind == 13:
-                require(arg == 0 and (self.result == 0 or accepts(types[-1], self.result)), 'return')
+                require(arg == 0 and (self.result == 0 or compatible(types[-1], self.result)), 'return')
             elif kind == 26:
-                require(arg == 0 and types[-1] in SCALARS and block.values[-1][1] == 3, 'discarded call')
+                require(arg == 0 and kind_of(types[-1]) != 0 and block.values[-1][1] in (3, 24, 75, 85), 'discarded call')
             elif kind == 20:
                 require(arg == 0, 'next')
             elif kind == 15:
                 require(1 <= arg < index and (self.nopoll or self.blocks[index-1].exit[0] == 11)
                         and self.blocks[arg].exit[0] in (14, 18), 'unpolled back edge')
             else:
-                require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] not in (22, 25)
+                require(index < arg < len(self.blocks) and self.blocks[arg].exit[0] not in (22, 25, 28)
                         and (self.nopoll or self.blocks[arg].exit[0] != 15)
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
-            ordered = kind in (10, 11, 12, 17, 19, 21, 22, 24, 25)
+            ordered = kind in (10, 11, 12, 17, 19, 21, 22, 24, 25, 27, 28)
             effect += ordered
             require(fall == (effect if ordered or kind in (14, 18, 20, 23, 26) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
@@ -256,6 +450,8 @@ class Function:
         for block in self.blocks:
             kind, target = block.exit[:2]
             if kind in (14, 15, 16, 18):
+                values = self.blocks[target].values
+                require(not values or values[0][1] != 87, 'branch into unwind')
                 source = entry_live[block.number]
                 dest = entry_live[target]
                 require((source[:len(dest)] if kind == 16 else source) == dest, 'skipped initialization')
@@ -263,7 +459,7 @@ class Function:
 
 def parse(text):
     functions = []
-    layouts = {}
+    layouts = Layouts()
     fn = block = None
     for line in text.splitlines():
         tag, *fields = line.split()
@@ -271,7 +467,24 @@ def parse(text):
         if nopoll:
             tag, *fields = fields
             require(tag == 'func', 'attribute')
-        if tag == 'array' and not functions and fn is None:
+        if tag == 'shape' and fn is None:
+            ty, kind, elem, length, flags = map(int, fields)
+            require(ty not in layouts.shapes and elem in TYPES and (
+                (kind == 0 and flags == 0 and 0 < length < 2**63 and
+                 (ty in VOID_RESULTS if elem == 0 else 128 <= ty < 4096 and ty not in layouts)) or
+                (ty in DATA and (
+                    (kind == 1 and elem and length == 0 and 0 <= flags <= 3) or
+                    (kind == 2 and elem and length == 0 and flags in (0, 2)) or
+                    (kind == 4 and elem in CALLBACKS and length == 0 and flags == 1) or
+                    (kind == 3 and elem and 0 <= length < 2**31 and flags == 0) or
+                    (kind == 5 and elem == flags == 0 and 0 < length < 2**63)))), 'shape')
+            layouts.shapes[ty] = kind, elem, length, flags
+            layouts.before.setdefault(len(functions), []).append(ty)
+        elif tag == 'fixed' and not functions and fn is None:
+            number, ty = map(int, fields)
+            require(0 <= number < 4096 and -1-number not in layouts and ty in DATA, 'fixed layout')
+            layouts[-1-number] = (ty,)
+        elif tag == 'array' and not functions and fn is None:
             number, elem, length = map(int, fields)
             require(0 <= number < 4096 and -1-number not in layouts and elem in SCALARS
                     and 0 < length < 2**31, 'array layout')
@@ -279,8 +492,8 @@ def parse(text):
         elif tag == 'callback' and not functions and fn is None:
             number, result, *params = map(int, fields)
             ty = CALLBACK_BASE + number
-            require(ty in CALLBACKS and ty not in layouts and result in SCALARS
-                    and len(params) <= 32 and all(t in SCALARS for t in params), 'callback signature')
+            require(ty in CALLBACKS and ty not in layouts and result in TYPES
+                    and len(params) <= 32 and all(t and t in TYPES for t in params), 'callback signature')
             layouts[ty] = (result, *params)
         elif tag == 'record' and not functions and fn is None:
             ty, size, align, packed, base, *members = map(int, fields)
@@ -318,7 +531,7 @@ def parse(text):
             fn = None
         else:
             raise ValueError(line)
-    require(fn is None and functions, 'incomplete dump')
+    require(fn is None and functions and len(functions) not in layouts.before, 'incomplete dump')
     signatures = {f.number: (f.result, f.slots[:f.arity], f.nopoll) for f in functions}
     require(len(signatures) == len(functions), 'duplicate function')
     for f in functions:
@@ -330,13 +543,17 @@ def render(module):
     layouts, functions = module
     lines = []
     for ty, fields in layouts.items():
-        if ty < 0:
+        if ty < 0 and len(fields) == 1:
+            lines.append(('fixed', -1-ty, *fields))
+        elif ty < 0:
             lines.append(('array', -1-ty, VIEWS[fields[0]], fields[1]))
         elif ty in CALLBACKS:
             lines.append(('callback', ty - CALLBACK_BASE, *fields))
         else:
             lines.append(('record', ty, *fields))
-    for f in functions:
+    for index, f in enumerate(functions):
+        for ty in layouts.before.get(index, ()):
+            lines.append(('shape', ty, *layouts.shapes[ty]))
         lines.append(('nopoll func' if f.nopoll else 'func', f.name, f.number, TYPES[f.result], f.arity, *(TYPES[t] for t in f.slots)))
         for b in f.blocks:
             lines.append(('block', b.number, b.token))

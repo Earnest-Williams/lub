@@ -242,5 +242,38 @@ systems function main(): i32
     ir_right[1] = -1
     static_len[0] = 0
     if ir_verify(0, 2, 0, 1, false) then return 54 end
+    local array: i32 = t_array(1, 2)
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 5, 0)
+    ir_add(2, 1, 0, 8, 0)
+    ir_add(31, array, 0, 0, 2)
+    if not ir_verify(0, 3, 0, 1, false) then return 55 end
+    ir_type[1] = 2
+    if ir_verify(0, 3, 0, 1, false) then return 56 end
+    ir_type[1] = 1
+    ir_right[2] = 1
+    if ir_verify(0, 3, 0, 1, false) then return 57 end
+    ir_count = 0
+    ir_effect = 0
+    m_type_payload[128] = 1
+    local_type[1] = 128
+    ir_add(1, 128, 0, 1, 0)
+    ir_add(27, 1, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 2, false) then return 58 end
+    ir_type[1] = 2
+    if ir_verify(0, 2, 0, 2, false) then return 59 end
+    ir_op[1] = 28
+    ir_type[1] = m_error_value(1)
+    if not ir_verify(0, 2, 0, 2, false) then return 60 end
+    ir_type[1] = m_error_value(3)
+    if ir_verify(0, 2, 0, 2, false) then return 61 end
+    ir_type[1] = m_error_value(1)
+    ir_add(29, 129, 0, 1, 0)
+    if ir_verify(0, 3, 0, 3, false) then return 62 end
+    ir_type[2] = 128
+    if not ir_verify(0, 3, 0, 3, false) then return 63 end
+    ir_token[2] = -1
+    if ir_verify(0, 3, 0, 3, false) then return 64 end
     return 0
 end

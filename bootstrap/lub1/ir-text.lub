@@ -1,4 +1,38 @@
 systems function ir_print_op(code: i32)
+    if code == 150 then send_all(2, " bool.or") return end
+    if code == 151 then send_all(2, " bool.and") return end
+    if code == 88 then send_all(2, " bool.join") return end
+    if code == 87 then send_all(2, " unwind.error") return end
+    if code == 86 then send_all(2, " field.init") return end
+    if code == 80 then send_all(2, " avx.load.chk") return end
+    if code == 81 then send_all(2, " avx.xor") return end
+    if code == 82 then send_all(2, " avx.addr.chk") return end
+    if code == 83 then send_all(2, " avx.store") return end
+    if code == 84 then send_all(2, " avx.local") return end
+    if code == 85 then send_all(2, " system") return end
+    if code == 79 then send_all(2, " view.sub.chk") return end
+    if code == 70 then send_all(2, " ptr.load") return end
+    if code == 71 then send_all(2, " ptr.field") return end
+    if code == 72 then send_all(2, " ptr.index.chk") return end
+    if code == 73 then send_all(2, " view.index.chk") return end
+    if code == 74 then send_all(2, " array.view") return end
+    if code == 75 then send_all(2, " call.value") return end
+    if code == 76 then send_all(2, " bitcast") return end
+    if code == 77 then send_all(2, " zero") return end
+    if code == 78 then send_all(2, " array.len") return end
+    if code == 153 then send_all(2, " quot.chk") return end
+    if code == 154 then send_all(2, " rem.chk") return end
+    if code == 26 then send_all(2, " result.failed") return end
+    if code == 27 then send_all(2, " result.payload") return end
+    if code == 28 then send_all(2, " result.tag") return end
+    if code == 29 then send_all(2, " raise") return end
+    if code == 30 then send_all(2, " widen") return end
+    if code == 31 then send_all(2, " array.make") return end
+    if code == 32 then send_all(2, " array.index.chk") return end
+    if code == 33 then send_all(2, " static.addr") return end
+    if code == 34 then send_all(2, " must.chk") return end
+    if code == 35 then send_all(2, " nil") return end
+    if code == 36 then send_all(2, " tag") return end
     if code == 299 then send_all(2, " fadd") return end
     if code == 301 then send_all(2, " fsub") return end
     if code == 298 then send_all(2, " fmul") return end
@@ -58,6 +92,8 @@ systems function ir_print_op(code: i32)
 end
 
 systems function ir_print_flow(code: i32)
+    if code == 27 then send_all(2, " ptr.addr") return end
+    if code == 28 then send_all(2, " ptr.store") return end
     if code == 10 then send_all(2, " stack.check") return end
     if code == 11 then send_all(2, " poll") return end
     if code == 12 then send_all(2, " store") return end
@@ -84,6 +120,11 @@ systems function ir_print_type(code: i32)
         ir_number(i64(t_elem[code]))
         return
     end
+    if t_is(code, 3) or t_is(code, 5) or t_is(code, 1) or t_nullable(code) or (t_is(code, 2) and not ir_scalar(t_elem[code])) then
+        send_all(2, " data.")
+        ir_number(i64(code))
+        return
+    end
     if ir_callback(code) then
         send_all(2, " callback.")
         ir_number(i64(code))
@@ -94,6 +135,7 @@ systems function ir_print_type(code: i32)
         ir_number(i64(t_elem[code]))
         return
     end
+    if code == 10 then send_all(2, " v256") return end
     if code == 0 then send_all(2, " void") return end
     if ir_record_type(code) or ir_union(code) then
         if ir_union(code) and m_type_payload[code] == 0 then send_all(2, " result.void.")
@@ -141,6 +183,7 @@ end
 systems function ir_dump(fn: i64)
     if not ir_requested() then return end
     ir_layouts()
+    ir_shapes()
     local name: i64 = i64(function_tok[fn])
     if function_nopoll[fn] then send_all(2, "nopoll ") end
     send_all(2, "func ")
@@ -177,7 +220,8 @@ systems function ir_dump(fn: i64)
         end
         send_all(2, "endblock")
         ir_print_flow(flow_kind[n])
-        ir_field(flow_arg[n])
+        if flow_kind[n] == 27 or flow_kind[n] == 28 then ir_field(ir_layout_id(i32(flow_arg[n])))
+        else ir_field(flow_arg[n]) end
         ir_field(flow_out[n])
         ir_field(flow_fall[n])
         ir_field(flow_taken[n])
@@ -195,7 +239,12 @@ systems function ir_layouts()
     ir_printed_layouts = true
     local idx: i64 = 0
     while idx < static_count do
-        if static_len[idx] > 0 and ir_scalar(static_type[idx]) then
+        if t_is(static_type[idx], 3) then
+            send_all(2, "fixed")
+            ir_field(idx)
+            ir_field(ir_layout_id(static_type[idx]))
+            send_all(2, "\n")
+        elseif static_len[idx] > 0 and ir_scalar(static_type[idx]) then
             send_all(2, "array")
             ir_field(idx)
             ir_field(i64(static_type[idx]))
@@ -209,10 +258,10 @@ systems function ir_layouts()
         if ir_callback(i32(ty)) then
             send_all(2, "callback")
             ir_field(ty)
-            ir_field(i64(t_elem[ty]))
+            ir_field(ir_layout_id(t_elem[ty]))
             local arg: i64 = 0
             while arg < i64(m_type_fields[ty]) do
-                ir_field(i64(m_param(ty, arg)))
+                ir_field(ir_layout_id(m_param(ty, arg)))
                 arg = arg+1
             end
             send_all(2, "\n")
@@ -227,11 +276,7 @@ systems function ir_layouts()
             local limit: i64 = member+i64(m_type_fields[ty])
             while member < limit do
                 local item: i32 = m_field_type[member]
-                if ir_view(item) and item >= 128 then
-                    local id: i64 = 4096+i64(t_elem[item])
-                    if t_const(item) then id = id+32 end
-                    ir_field(id)
-                else ir_field(i64(item)) end
+                ir_field(ir_layout_id(item))
                 ir_field(i64(m_field_off[member]))
                 ir_field(m_width(item))
                 ir_field(m_alignment(item))
@@ -240,5 +285,46 @@ systems function ir_layouts()
             send_all(2, "\n")
         end
         ty = ty+1
+    end
+end
+
+systems static ir_shape_next: i64 = 128
+
+systems function ir_layout_id(ty: i32): i64
+    if ir_record_pointer(ty) then
+        if t_const(ty) then return 16384+i64(t_elem[ty]) end
+        return 12288+i64(t_elem[ty])
+    end
+    if ir_callback(ty) then return 20480+i64(ty) end
+    if t_is(ty, 3) or t_is(ty, 5) or t_is(ty, 1) or t_nullable(ty) or (t_is(ty, 2) and not ir_scalar(t_elem[ty])) then return 24576+i64(ty) end
+    if ir_view(ty) and ty >= 128 then
+        if t_const(ty) then return 4128+i64(t_elem[ty]) end
+        return 4096+i64(t_elem[ty])
+    end
+    if ir_union(ty) and m_type_payload[ty] == 0 then return 8192+i64(ty) end
+    return i64(ty)
+end
+
+systems function ir_shapes()
+    while ir_shape_next < m_type_count do
+        local ty: i32 = i32(ir_shape_next)
+        if ir_union(ty) or ir_layout_id(ty) >= 24576 then
+            send_all(2, "shape")
+            ir_field(ir_layout_id(ty))
+            ir_field(i64(t_kind[ty]))
+            if ir_union(ty) then
+                ir_field(ir_layout_id(m_type_payload[ty]))
+                ir_field(m_type_errors[ty])
+            elseif t_is(ty, 4) then
+                ir_field(ir_layout_id(t_nonnull(ty)))
+                ir_field(0)
+            else
+                ir_field(ir_layout_id(t_elem[ty]))
+                ir_field(t_len[ty])
+            end
+            ir_field(i64(t_flag[ty]))
+            send_all(2, "\n")
+        end
+        ir_shape_next = ir_shape_next+1
     end
 end

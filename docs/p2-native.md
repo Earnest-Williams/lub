@@ -11,9 +11,11 @@ still lower individual expressions through the IR. Verification failure stops co
 
 Run `python3 -B tests/p2/check.py` from the repository root. This
 builds a seed, a native verifier harness, Linux scalar and AVX2 compilers
-and the Eidolon compiler in a temporary directory. Only the new Linux
-scalar programs and native harness run. The other targets are built
-twice per fixture and their dumps compared with the scalar dump.
+and the Eidolon compiler in a temporary directory. The Linux scalar fixtures and native verifier run on the host. The gate
+requires deterministic IR and ELF output for the systems forms, L8 and
+L9 programs and P2 fixtures. It compares dumps across all three builds.
+The J7 scalar and AVX2 sources each use their matching hardware profile.
+The J7 runtime suite checks output and vector register liveness.
 
 The bootstrap gate builds a second compiler with the dump unit replaced
 by `tests/p2/native/coverage.lub`. It refuses fallback and lists each
@@ -91,7 +93,9 @@ checks and prints these records. It never executes imported IR.
 | --- | --- |
 | array | Static index, scalar element type number and element count |
 | record | Type number, size, alignment, packed flag, first field number, then type number, offset, width and alignment per field |
-| callback | Signature number, scalar result type number and scalar parameter type numbers |
+| fixed | Static index and fixed array type number |
+| shape | Type number, kind, element or payload type, length or error mask, flags |
+| callback | Signature number, result type number and parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
 | block | Block number and incoming effect parameter |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
@@ -117,9 +121,10 @@ zero tag with `ok.void`. A statement-level `try void` consumes a result,
 propagates a nonzero tag through the caller’s return ABI and continues
 with `next` on success. The native verifier checks error-set inclusion.
 
-A scalar call used as a statement ends in `drop`. Its result is discarded
+A non-void call used as a statement ends in `drop`. Its result is discarded
 after the call consumes its arguments and advances the effect token.
-An error union cannot be discarded this way.
+An error union cannot be discarded this way. A systems I/O call uses
+`system` with a negative stub number and a checked argument list.
 
 Grouped Boolean conditions preserve short-circuit evaluation. During
 lowering, a pending false edge uses 0 and a pending true edge uses -1.
@@ -127,7 +132,9 @@ An `and` connects true edges to the next operand. An `or` connects false
 edges there. Negation swaps pending destinations. The verifier sees
 only resolved edges. Boolean returns and stores select between the two
 literal results. A new local gets a slot before branching but its name
-stays out of scope until the initializer is complete.
+stays out of scope until the initializer is complete. In value contexts
+`bool.and` and `bool.or` guard the right operand. Each guard names the
+matching `bool.join`, which consumes the same guard and the right result.
 
 An `elseif` starts another condition at the same nesting depth. A false
 condition enters the next arm. Normal exits from taken arms branch to
@@ -147,7 +154,7 @@ pure. All three preserve the operand type. The integer-only `as` operator
 lowers to a pure `cast.wrap`. The checked conversion `conv.chk` retains
 its effect token and range trap.
 
-## Scalar array views
+## Arrays and views
 
 The verified path accepts scalar views, including read-only arguments,
 and `:view()` on static scalar arrays. The dump keeps `bytes` and
@@ -177,10 +184,10 @@ writable pointer uses consecutive `field.addr` and `field.store` blocks
 with the same field number. The first saves the destination across calls
 in the right-hand side. Branches cannot enter the second block.
 
-A non-null function parameter with scalar arguments and a scalar result
-uses `callback.N`. A direct call can pass a named function with `func.addr`
+A non-null function value uses `callback.N`. A direct call can pass a named function with `func.addr`
 or forward a callback parameter. `call.indirect` identifies an immutable
-parameter slot and argument count. Both verifiers check the signature
+parameter slot and argument count. For a computed callee, `call.value`
+takes the callee definition followed by its arguments. Both verifiers check the signature
 and forbid indirect calls in `@nopoll` functions.
 
 The P2 gate appends its driver to all of `systems/array.lub` and requires
@@ -188,19 +195,52 @@ a complete dump for the combined program on all three targets. It runs
 the scalar driver. The separate array oracle can still use the direct
 compiler for its generated callers.
 
+## Systems values and cleanup
+
+A `shape` precedes the first function needing that type. Kind 0 describes
+a result with its payload and accepted error mask. Kinds 1 through 5
+describe pointers, views, fixed arrays, nullable callbacks and error
+values. Flag bit 0 denotes nullable and bit 1 denotes read-only.
+`data.N` has numeric ID 24576 + N. Record fields and signatures use the
+same numeric IDs as the corresponding values.
+
+`array.make` consumes the initializer values or zero-fills a zeroable
+element type. `field.init` identifies a record field in evaluation order.
+The verifier requires each field exactly once, including explicit zero
+values for omitted fields. The operand table is bounded by the expression
+arena. The 32-argument call limit does not apply to aggregate literals.
+`ptr.addr` and `ptr.store` preserve a checked destination across the
+right-hand side, including nested field, element and dereference paths.
+`must.chk` checks nullable values. Narrowing uses the same operation.
+
+A catch evaluates the result once into a hidden slot. The result ABI
+zeroes the payload on failure. `result.payload` initializes the binding,
+`result.failed` guards the handler and `result.tag` supplies its scoped
+error value. `widen` preserves bits while checking type compatibility.
+`raise` checks that all possible tags belong to the caller's error set.
+
+Deferred statements run in reverse registration order on the exits
+that cross their scopes. Returns save the complete value first.
+Error-only statements test the saved result. A nonzero second operand
+of `try` names an earlier `unwind.error` block for the active cleanup
+scope. Failure discards outstanding expression pushes, passes the tag
+in EAX and transfers to that block. Ordinary branches skip the entry.
+A zero second operand uses direct error propagation without cleanup.
+
+The AVX2 profile keeps `v256` local. Loads and stores check a 32-byte
+range before accessing memory. An ordered `avx.addr.chk` checks a
+writable destination before the store value is evaluated. Both emitters
+use the same YMM allocator and post-emission liveness check.
+
 ## Remaining work against the IR specification
 
-This path covers scalar arithmetic, checked casts, direct calls, scalar
-view lengths, slices, checked reads and writes, declaration-order record construction,
-field reads, checked results and propagation, scalar statics, block-scoped
-locals, branches including `elseif`, loops, breaks, literal writes,
-void functions and direct calls to them. It still uses
-memory homes for locals across blocks. General SSA block arguments,
-arbitrary control flow, general pointer operations, vector operations,
-nullable and non-scalar callbacks,
-local array construction, non-scalar views, discarded aggregate calls and other unsupported
-forms need further lowering. The dump is not yet the standalone
-version 1 module syntax with complete module data, source spans,
-reverse-postorder numbering and check logs. No check removal is
-implemented. The source compiler has no extern declaration mechanism
-for a foreign-reserve check. Full corpus and ABI parity remain open.
+The gate measures whole-function coverage for its input corpus. The
+direct compiler remains available outside dump mode, including when
+the fixed arenas run out of slots, values or blocks. A passing corpus
+does not prove coverage of every valid combination of source forms.
+
+Locals still use memory homes across blocks. General SSA block arguments,
+the standalone version 1 module format, complete source spans,
+reverse-postorder numbering, check logs and check removal remain open.
+The source compiler has no extern declaration mechanism for a
+foreign-reserve check.

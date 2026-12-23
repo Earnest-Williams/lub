@@ -23,7 +23,7 @@ systems function flow_start(kind: i32, arg: i64): i64
 end
 
 systems function flow_effectful(kind: i32): bool
-    return kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25
+    return kind == 27 or kind == 28 or kind == 10 or kind == 11 or kind == 12 or kind == 17 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25
 end
 
 systems function flow_finish(n: i64)
@@ -41,8 +41,8 @@ systems function flow_value(wanted: i32): i32
     ir_record = true
     local ty: i32 = compile_prec(1, wanted)
     ir_record = false
-    if ty < 0 or (wanted ~= 0 and wanted ~= ty) then return -1 end
-    return ty
+    if ir_union(ty) then return ty end
+    return ir_fit(ty, wanted)
 end
 
 systems function flow_test(first: i64, level: i32): i64
@@ -117,8 +117,13 @@ end
 
 systems function flow_nested(depth: i64, enclosing: i64): bool
     local slot: i64 = local_count
-    if not flow_body(depth, enclosing) then return false end
-    while slot < local_count and local_tok[slot] < 0 do slot = slot+1 end
+    if not flow_body(depth, enclosing, false) then return false end
+    return flow_leave(slot)
+end
+
+systems function flow_leave(first: i64): bool
+    local slot: i64 = first
+    while slot < local_count and local_tok[slot] == -1 do slot = slot+1 end
     if slot == local_count then return true end
     if flow_size >= 4094 then return false end
     local exit_block: i64 = flow_start(23, slot)
@@ -134,8 +139,14 @@ systems function flow_arms(start: i64, depth: i64, enclosing: i64): bool
     local first: i64 = start
     local exits: i64 = -1
     while true do
+        local slot: i64 = -1
+        if m_mode then slot = t_narrow_probe() end
         local last: i64 = flow_condition(first)
-        if last < 0 or not eat(15) or not flow_nested(depth+1, enclosing) then return false end
+        if last < 0 or not eat(15) then return false end
+        if slot >= 0 then ir_narrow[slot] = true end
+        local ok: bool = flow_nested(depth+1, enclosing)
+        if slot >= 0 then ir_narrow[slot] = false end
+        if not ok then return false end
         if peek() == 13 then
             flow_false_edges(first, last)
             break
@@ -191,33 +202,195 @@ systems function flow_static_bool(at: i64): bool
     return idx >= 0 and static_len[idx] == 0 and static_type[idx] == 3
 end
 
-systems function flow_body(depth: i64, enclosing: i64): bool
+systems static flow_handler: [256]i64 = {..zero}
+systems static flow_cleanup: [256]i64 = {..zero}
+systems static flow_on_error: [256]bool = {..zero}
+systems static flow_loop_base: [4096]i64 = {..zero}
+systems static flow_cleanups: i64 = 0
+systems static flow_unwinding: bool = false
+
+systems function flow_replay(at: i64, depth: i64): bool
+    local first: i64 = local_count
+    cursor = at
+    flow_unwinding = true
+    local ok: bool = flow_body(depth+1, -1, true)
+    flow_unwinding = false
+    return ok and flow_leave(first)
+end
+
+systems function flow_read(slot: i64, op: i32, ty: i32): bool
+    local site: i64 = i64(token_lo[cursor])
+    if ir_add(1, local_type[slot], site, slot, 0) < 0 then return false end
+    return op == 1 or ir_add(op, ty, site, ir_count-1, 0) >= 0
+end
+
+systems function flow_unwind(low: i64, hold: i64, depth: i64): bool
+    local saved: i64 = cursor
+    local idx: i64 = flow_cleanups
+    while idx > low do
+        idx = idx-1
+        if not flow_on_error[idx] or hold >= 0 then
+            if flow_size >= 4094 then return false end
+            local cond: i64 = -1
+            if flow_on_error[idx] then
+                cond = flow_start(14, 0)
+                if not flow_read(hold, 26, 3) then return false end
+                flow_finish(cond)
+            end
+            if not flow_replay(flow_cleanup[idx], depth) then return false end
+            if cond >= 0 then flow_arg[cond] = flow_size end
+            cursor = saved
+        end
+    end
+    return true
+end
+
+systems function flow_return(n: i64, ret: i32, depth: i64): bool
+    if flow_cleanups == 0 then
+        flow_finish(n)
+        return true
+    end
+    local hold: i64 = -1
+    if ret ~= 0 then
+        if local_count >= 128 then return false end
+        hold = open_local(-2, ret)
+        flow_kind[n] = 12
+        flow_arg[n] = hold
+        flow_finish(n)
+    else flow_size = n end
+    if not flow_unwind(0, hold, depth) or flow_size >= 4094 then return false end
+    local done: i64 = flow_start(13, 0)
+    if hold >= 0 and not flow_read(hold, 1, ret) then return false end
+    flow_finish(done)
+    return true
+end
+
+systems function flow_catch(n: i64, ty: i32, name: i64, wanted: i32, depth: i64, enclosing: i64): bool
+    if local_count > 125 or flow_size >= 4089 or not ir_union(ty) then return false end
+    local payload: i32 = m_type_payload[ty]
+    local slot: i64 = open_local(-2, ty)
+    flow_arg[n] = slot
+    flow_finish(n)
+    if name >= 0 then
+        if payload == 0 or not ir_value_type(payload) then return false end
+        local init: i64 = flow_start(12, local_count)
+        if not flow_read(slot, 27, payload) then return false end
+        local bound: i32 = ir_fit(payload, wanted)
+        if bound < 0 then return false end
+        open_local(name, bound)
+        flow_finish(init)
+    end
+    local cond: i64 = flow_start(14, 0)
+    if not flow_read(slot, 26, 3) then return false end
+    flow_finish(cond)
+    local start: i64 = local_count
+    local tag: i32 = m_error_value(m_type_errors[ty])
+    local bind: i64 = flow_start(12, start)
+    if not flow_read(slot, 28, tag) then return false end
+    if not eat(178) or not eat(1) then return false end
+    check_free(cursor-1)
+    open_local(cursor-1, tag)
+    flow_finish(bind)
+    if not flow_body(depth+1, enclosing, false) or not eat(13) then return false end
+    if not flow_leave(start) then return false end
+    flow_arg[cond] = flow_size
+    return true
+end
+
+systems function flow_failure(depth: i64): bool
+    local ret: i32 = function_result[active_function]
+    if not ir_union(ret) then return true end
+    local saved: i64 = local_count
+    local skip: i64 = flow_start(16, 0)
+    flow_finish(skip)
+    local entry: i64 = flow_start(13, 0)
+    flow_handler[flow_cleanups-1] = entry
+    if ir_add(87, ret, i64(token_lo[cursor]), 0, 0) < 0 then return false end
+    if not flow_return(entry, ret, depth) or not flow_leave(saved) then return false end
+    flow_arg[skip] = flow_size
+    return true
+end
+
+systems function flow_body(depth: i64, enclosing: i64, single: bool): bool
+    local base: i64 = flow_cleanups
+    local ok: bool = flow_statements(depth, enclosing, single, base)
+    flow_cleanups = base
+    return ok
+end
+
+systems function flow_whole(at: i64, slot: i64): bool
+    if slot >= 0 then return m_is_aggregate(local_type[slot]) end
+    local idx: i64 = -1-i64(lookup_global(at))
+    return idx >= 0 and (static_len[idx] > 0 or m_is_aggregate(static_type[idx]))
+end
+
+systems function flow_complex_place(): bool
+    if peek() == 46 then return token_kind[cursor+1] == 42 or token_kind[cursor+2] ~= 61 end
+    if peek() ~= 91 then return false end
+    local pos: i64 = cursor+1
+    local depth: i64 = 1
+    while pos < token_count and depth > 0 do
+        if token_kind[pos] == 91 then depth = depth+1 end
+        if token_kind[pos] == 93 then depth = depth-1 end
+        pos = pos+1
+    end
+    return pos < token_count and token_kind[pos] ~= 61
+end
+
+systems function flow_statements(depth: i64, enclosing: i64, single: bool, base: i64): bool
     if depth > 64 then return false end
     while not ends_block() do
         if flow_size >= 4094 then return false end
         local at: i64 = cursor
         local n: i64 = flow_start(12, 0)
-        if eat(21) then
+        if m_mode and (peek() == 180 or peek() == 181) then
+            if flow_unwinding or flow_cleanups >= 256 then return false end
+            local on_error: bool = peek() == 181
+            if on_error and not ir_union(function_result[active_function]) then return false end
+            cursor = cursor+1
+            if peek() == 20 or peek() == 21 or peek() == 22 or ends_block() then return false end
+            local saved: i64 = local_count
+            if not flow_replay(cursor, depth) then return false end
+            local_count = saved
+            flow_size = n
+            ir_effect = flow_in[n]
+            ir_count = flow_begin[n]
+            flow_cleanup[flow_cleanups] = at+1
+            flow_on_error[flow_cleanups] = on_error
+            flow_cleanups = flow_cleanups+1
+            if not flow_failure(depth) then return false end
+        elseif eat(21) then
+            if flow_unwinding then return false end
             flow_kind[n] = 13
             local ret: i32 = function_result[active_function]
-            if ret == 3 then return flow_boolean(n, 13, 0) and ends_block() end
+            if ret == 3 and flow_cleanups == 0 then return flow_boolean(n, 13, 0) and ends_block() end
             if ir_union(ret) then
                 if eat(157) then
-                    local tag: i64 = m_tag(m_type_errors[ret])
-                    if ir_add(9, ret, i64(token_lo[at]), tag, 0) < 0 then return false end
+                    if token_kind[cursor+1] == 1 and token_kind[cursor+2] == 46 and m_error_group(cursor+1) >= 0 then
+                        local tag: i64 = m_tag(m_type_errors[ret])
+                        if ir_add(9, ret, i64(token_lo[at]), tag, 0) < 0 then return false end
+                    else
+                        if not eat(40) then return false end
+                        local raised: i32 = flow_value(0)
+                        if not t_is(raised, 5) or t_len[raised] & ~m_type_errors[ret] ~= 0 or not eat(41) then return false end
+                        if ir_add(29, ret, i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                    end
                 elseif m_type_payload[ret] == 0 then
                     if ir_add(20, ret, i64(token_lo[at]), 0, 0) < 0 then return false end
                 else
                     local payload: i32 = m_type_payload[ret]
-                    if not ir_value_type(payload) or flow_value(payload) < 0 then return false end
-                    if ir_add(8, ret, i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                    local actual: i32 = flow_value(payload)
+                    if actual ~= ret then
+                        if actual ~= payload or not ir_value_type(payload) then return false end
+                        if ir_add(8, ret, i64(token_lo[at]), ir_count-1, 0) < 0 then return false end
+                    end
                 end
             elseif ir_view(ret) then
                 if not ir_accepts(flow_value(0), ret) then return false end
-            elseif ret ~= 0 and flow_value(ret) < 0 then return false end
-            flow_finish(n)
-            return ends_block()
+            elseif ret ~= 0 and flow_value(ret) ~= ret then return false end
+            return ends_block() and flow_return(n, ret, depth)
         elseif eat(158) then
+            if flow_unwinding then return false end
             ir_record = true
             local input: i32 = ir_primary(0)
             ir_record = false
@@ -226,15 +399,18 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             flow_finish(n)
         elseif eat(22) then
             if enclosing < 0 or not ends_block() then return false end
-            flow_kind[n] = 16
-            flow_arg[n] = -1-enclosing
+            flow_size = n
+            if not flow_unwind(flow_loop_base[enclosing], -1, depth) or flow_size >= 4094 then return false end
+            n = flow_start(16, -1-enclosing)
             flow_finish(n)
             return true
         elseif eat(14) then
             if not flow_arms(n, depth, enclosing) then return false end
         elseif eat(18) then
             local last: i64 = flow_condition(n)
-            if last < 0 or not eat(19) or not flow_nested(depth+1, last) or not eat(13) then return false end
+            if last < 0 then return false end
+            flow_loop_base[last] = flow_cleanups
+            if not eat(19) or not flow_nested(depth+1, last) or not eat(13) then return false end
             if flow_size >= 4094 then return false end
             if not function_nopoll[active_function] then
                 local poll: i64 = flow_start(11, 0)
@@ -243,19 +419,19 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             local back: i64 = flow_start(15, n)
             flow_finish(back)
             flow_false_edges(n, last)
-        elseif not m_mode and (eat(32) or eat(33) or eat(34)) then
+        elseif avx_token(at) == 3 then
+            ir_record = true
+            local result: i32 = ir_vector(at, 3, true)
+            ir_record = false
+            if result ~= 0 then return false end
+            flow_kind[n] = 20
+            flow_finish(n)
+        elseif eat(32) or eat(33) or eat(34) then
             ir_record = true
             local result: i32 = ir_system(at)
             ir_record = false
             if result < 0 then return false end
             if result == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
-            flow_finish(n)
-        elseif m_mode and eat(33) then
-            if function_nopoll[active_function] then invalid() end
-            if not eat(40) or flow_value(1) ~= 1 or not eat(44) then return false end
-            flow_kind[n] = 19
-            flow_arg[n] = cursor
-            if not eat(3) or not eat(41) then return false end
             flow_finish(n)
         elseif eat(20) then
             if local_count >= 128 then return false end
@@ -264,7 +440,10 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             check_free(name_at)
             local ty: i32 = 0
             if eat(58) then
-                if not m_mode and peek() == 91 then ty = read_type()
+                if m_mode then
+                    ty = avx_local_type()
+                    if ty ~= 10 and not ir_value_type(ty) then return false end
+                elseif peek() == 91 then ty = read_type()
                 else
                     ty = type_token(peek())
                     if not ir_value_type(ty) then return false end
@@ -274,7 +453,9 @@ systems function flow_body(depth: i64, enclosing: i64): bool
             if not eat(61) then return false end
             local start: i64 = cursor
             local actual: i32 = flow_value(ty)
-            if actual < 0 and (ty == 0 or ty == 3) then
+            if peek() == 178 then
+                if not flow_catch(n, actual, name_at, ty, depth, enclosing) then return false end
+            elseif actual < 0 and (ty == 0 or ty == 3) then
                 cursor = start
                 ir_count = flow_begin[n]
                 ir_effect = flow_in[n]
@@ -285,7 +466,7 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if not flow_boolean(first, 12, local_count) then return false end
                 open_local(name_at, 3)
             else
-                if not ir_value_type(actual) then return false end
+                if (actual ~= 10 and not ir_value_type(actual)) or (ty ~= 0 and ty ~= actual) then return false end
                 flow_arg[n] = open_local(name_at, actual)
                 flow_finish(n)
             end
@@ -299,30 +480,60 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if not flow_boolean(n, 17, -1-i64(lookup_global(at))) then return false end
             elseif slot < 0 and eat(40) then
                 local fn: i64 = i64(lookup_global(at))-1
-                if fn < 0 or (function_result[fn] ~= 0 and not ir_scalar(function_result[fn])) then return false end
+                if fn < 0 or (function_result[fn] ~= 0 and not ir_value_type(function_result[fn])) then return false end
                 ir_record = true
                 local result: i32 = ir_call(fn, at)
                 ir_record = false
                 if result < 0 then return false end
-                if result == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
+                if ir_union(result) then
+                    if not flow_catch(n, result, -1, 0, depth, enclosing) then return false end
+                else
+                    if result == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
+                    flow_finish(n)
+                end
+            elseif slot >= 0 and peek() == 40 and t_is(local_type[slot], 4) then
+                cursor = at
+                local actual: i32 = flow_value(0)
+                if actual < 0 or ir_union(actual) or (ir_op[ir_count-1] ~= 24 and ir_op[ir_count-1] ~= 75) then return false end
+                if actual == 0 then flow_kind[n] = 20 else flow_kind[n] = 26 end
                 flow_finish(n)
-            elseif slot >= 0 and ir_record_pointer(local_type[slot]) and eat(46) then
-                local ptr: i32 = local_type[slot]
+            elseif m_mode and (flow_complex_place() or (peek() == 61 and flow_whole(at, slot))) then
+                ir_record = true
+                local dest: i32 = ir_place(at, false)
+                ir_record = false
+                if dest < 0 or t_const(dest) or not eat(61) then return false end
+                flow_kind[n] = 27
+                flow_arg[n] = i64(t_elem[dest])
+                flow_finish(n)
+                local store: i64 = flow_start(28, i64(t_elem[dest]))
+                if flow_value(t_elem[dest]) ~= t_elem[dest] then return false end
+                flow_finish(store)
+            elseif eat(46) then
+                local ptr: i32 = 0
+                if slot < 0 then
+                    local idx: i64 = -1-i64(lookup_global(at))
+                    if idx < 0 or static_len[idx] ~= 0 or not ir_record_type(static_type[idx]) then return false end
+                    ptr = ir_add(33, t_pointer(static_type[idx], false, false), i64(token_lo[at]), idx, 0)
+                elseif ir_record_pointer(local_type[slot]) or ir_narrow[slot] then
+                    ptr = ir_load(slot, i64(token_lo[at]))
+                elseif slot >= locals_params and ir_record_type(local_type[slot]) then
+                    ptr = ir_add(22, t_pointer(local_type[slot], false, false), i64(token_lo[at]), slot, 0)
+                end
+                if not ir_record_pointer(ptr) then return false end
                 if t_const(ptr) or not eat(1) then return false end
                 local field: i64 = m_field_lookup(t_elem[ptr], cursor-1)
-                if not ir_scalar(m_field_type[field]) or not eat(61) then return false end
+                if not ir_value_type(m_field_type[field]) or not eat(61) then return false end
                 flow_kind[n] = 24
                 flow_arg[n] = field
-                if ir_add(1, ptr, i64(token_lo[at]), slot, 0) < 0 then return false end
                 flow_finish(n)
                 local store: i64 = flow_start(25, field)
-                if flow_value(m_field_type[field]) < 0 then return false end
+                if flow_value(m_field_type[field]) ~= m_field_type[field] then return false end
                 flow_finish(store)
             elseif eat(91) then
                 if slot < 0 then
                     slot = i64(lookup_global(at))
                     if slot >= 0 then return false end
-                elseif t_const(local_type[slot]) then return false end
+                elseif t_const(local_type[slot]) or (slot < locals_params and t_is(local_type[slot], 3)) then return false end
                 local elem: i32 = ir_element(slot)
                 if elem == 0 then return false end
                 flow_kind[n] = 21
@@ -331,24 +542,26 @@ systems function flow_body(depth: i64, enclosing: i64): bool
                 if not integer_kind(flow_value(0)) or not eat(93) or not eat(61) then return false end
                 flow_finish(n)
                 local store: i64 = flow_start(22, slot)
-                if flow_value(elem) < 0 then return false end
+                if flow_value(elem) ~= elem then return false end
                 flow_finish(store)
             elseif not eat(61) then return false
             elseif slot < 0 then
                 local index: i64 = -i64(lookup_global(at))-1
-                if index < 0 or static_len[index] ~= 0 or m_is_aggregate(static_type[index]) or not ir_scalar(static_type[index]) or flow_value(static_type[index]) < 0 then return false end
+                if index < 0 or static_len[index] ~= 0 or m_is_aggregate(static_type[index]) or not ir_value_type(static_type[index]) or flow_value(static_type[index]) ~= static_type[index] then return false end
                 flow_kind[n] = 17
                 flow_arg[n] = index
                 flow_finish(n)
             else
-                if slot < locals_params or m_is_aggregate(local_type[slot]) then return false end
+                if slot < locals_params or m_is_aggregate(local_type[slot]) or ir_narrow[slot] then return false end
                 flow_arg[n] = slot
-                if flow_value(local_type[slot]) < 0 then return false end
+                if flow_value(local_type[slot]) ~= local_type[slot] then return false end
                 flow_finish(n)
             end
         else return false
         end
+        if single then return true end
     end
+    if single or not flow_unwind(base, -1, depth) or flow_size >= 4095 then return false end
     if depth == 0 then
         if function_result[active_function] ~= 0 then return false end
         local done: i64 = flow_start(13, 0)
@@ -376,7 +589,7 @@ systems function flow_lower(fn: i64): bool
         local poll: i64 = flow_start(11, 0)
         flow_finish(poll)
     end
-    if not flow_body(0, -1) or peek() ~= 13 then return false end
+    if not flow_body(0, -1, false) or peek() ~= 13 then return false end
     local n: i64 = 0
     while n < flow_size do
         if flow_kind[n] == 16 and flow_arg[n] < 0 then flow_arg[n] = flow_arg[-1-flow_arg[n]] end
@@ -410,15 +623,24 @@ systems function flow_verify(fn: i64): bool
         local first: i64 = flow_begin[n]
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
-        if flow_in[n] ~= effect or first > limit or limit > ir_count then return false end
+        if flow_in[n] ~= effect or first < 0 or first > limit or limit > ir_count then return false end
         if kind == 14 or kind == 16 or kind == 18 then
             if arg <= n or arg >= flow_size then return false end
-            if flow_kind[arg] == 22 or flow_kind[arg] == 25 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
+            if flow_begin[arg] < 0 then return false end
+            if flow_kind[arg] == 12 and flow_begin[arg] < ir_count and ir_op[flow_begin[arg]] == 87 then return false end
+            if flow_kind[arg] == 28 or flow_kind[arg] == 22 or flow_kind[arg] == 25 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
         end
         flow_live[n] = top
         local v: i64 = first
         while v < limit do
-            if (ir_op[v] == 1 or (ir_op[v] == 15 and ir_left[v] >= 0) or ir_op[v] == 22) and not flow_visible(top, ir_left[v]) then return false end
+            if ir_op[v] == 87 then
+                if kind ~= 12 or v ~= first or limit ~= first+1 or n == 0 or flow_kind[n-1] ~= 16 then return false end
+            elseif ir_op[v] == 10 and ir_right[v] ~= 0 then
+                local entry: i64 = ir_right[v]
+                if entry <= 0 or entry >= n or flow_kind[entry] ~= 12 or flow_begin[entry] >= first or ir_op[flow_begin[entry]] ~= 87 then return false end
+                if flow_live[entry] >= locals_params and not flow_visible(top, flow_live[entry]) then return false end
+            end
+            if (ir_op[v] == 84 or ir_op[v] == 24 or ir_op[v] == 1 or (ir_op[v] == 15 and ir_left[v] >= 0) or ir_op[v] == 22) and not flow_visible(top, ir_left[v]) then return false end
             if ir_op[v] == 14 and ir_right[v] >= 0 and not flow_visible(top, ir_right[v]) then return false end
             v = v+1
         end
@@ -426,11 +648,11 @@ systems function flow_verify(fn: i64): bool
             if first ~= limit or arg ~= 0 or effect ~= flow_out[n] then return false end
         elseif kind == 20 then
             if arg ~= 0 or not ir_verify(first, limit, effect, flow_out[n], true) then return false end
-        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25 or kind == 26 then
+        elseif (kind >= 12 and kind <= 14) or kind == 17 or kind == 18 or kind == 19 or kind == 21 or kind == 22 or kind == 24 or kind == 25 or kind == 26 or kind == 27 or kind == 28 then
             if not ir_verify(first, limit, effect, flow_out[n], false) then return false end
             local ty: i32 = ir_type[limit-1]
             if kind == 26 then
-                if arg ~= 0 or not ir_scalar(ty) or (ir_op[limit-1] ~= 3 and ir_op[limit-1] ~= 25) then return false end
+                if arg ~= 0 or ir_union(ty) or (ir_op[limit-1] ~= 3 and ir_op[limit-1] ~= 25 and ir_op[limit-1] ~= 85 and ir_op[limit-1] ~= 24 and ir_op[limit-1] ~= 75) then return false end
             elseif kind == 12 then
                 if arg < locals_params or arg > live or arg >= local_count or local_type[arg] ~= ty then return false end
                 if arg == live then
@@ -438,15 +660,19 @@ systems function flow_verify(fn: i64): bool
                     top = live
                     live = live+1
                 elseif not flow_visible(top, arg) then return false end
+            elseif kind == 27 then
+                if not t_is(ty, 1) or t_flag[ty] ~= 0 or i64(t_elem[ty]) ~= arg or flow_kind[n+1] ~= 28 or flow_arg[n+1] ~= arg then return false end
+            elseif kind == 28 then
+                if flow_kind[n-1] ~= 27 or i64(ty) ~= arg then return false end
             elseif kind == 24 then
                 if not ir_record_pointer(ty) or t_const(ty) or flow_kind[n+1] ~= 25 or flow_arg[n+1] ~= arg then return false end
                 local record: i32 = t_elem[ty]
                 local base: i64 = i64(m_type_begin[record])
-                if arg < base or arg >= base+i64(m_type_fields[record]) or not ir_scalar(m_field_type[arg]) then return false end
+                if arg < base or arg >= base+i64(m_type_fields[record]) or not ir_value_type(m_field_type[arg]) then return false end
             elseif kind == 25 then
                 if flow_kind[n-1] ~= 24 or ty ~= m_field_type[arg] then return false end
             elseif kind == 21 or kind == 22 then
-                if arg >= 0 and (not flow_visible(top, arg) or t_const(local_type[arg])) then return false end
+                if arg >= 0 and (not flow_visible(top, arg) or t_const(local_type[arg]) or (arg < locals_params and t_is(local_type[arg], 3))) then return false end
                 if ir_element(arg) == 0 then return false end
                 if kind == 21 then
                     if not integer_kind(ty) or flow_kind[n+1] ~= 22 or flow_arg[n+1] ~= arg then return false end
@@ -508,6 +734,7 @@ systems function flow_emit(fn: i64)
     else s3_incoming(fn) end
     local_count = slots
     local n: i64 = 1
+    local introduced: i64 = locals_params
     while n < flow_size do
         flow_pc[n] = text_size
         local kind: i32 = flow_kind[n]
@@ -517,7 +744,15 @@ systems function flow_emit(fn: i64)
         if kind == 11 then fast_poll()
         elseif kind == 16 then flow_fix[n] = x_jmp()
         elseif kind == 15 then x_go(flow_pc[arg])
-        elseif kind ~= 23 then
+        elseif kind == 23 then
+            if avx_active then
+                local slot: i64 = flow_live[n]
+                while slot >= arg do
+                    if local_type[slot] == 10 then avx_release(i64(avx_local[slot])) end
+                    slot = flow_parent[slot]
+                end
+            end
+        else
             d_mark(flow_at[n])
             fast_emit(flow_begin[n], limit)
             if kind == 12 then
@@ -527,7 +762,12 @@ systems function flow_emit(fn: i64)
                     m_mem_copy(disp, m_width(ty))
                     m_addr(disp)
                 end
-                x_store_slot(arg, ty)
+                if ty == 10 then
+                    if arg == introduced then avx_bind_local(arg) else avx_set_local(arg) end
+                else x_store_slot(arg, ty) end
+                if arg == introduced then introduced = introduced+1 end
+            elseif kind == 27 then x_push_rax()
+            elseif kind == 28 then t_store(i32(arg))
             elseif kind == 24 then
                 m_plus_offset(i64(m_field_off[arg]))
                 x_push_rax()

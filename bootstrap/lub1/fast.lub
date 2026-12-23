@@ -14,16 +14,19 @@ systems function fast_allocate(first: i64, limit: i64)
     while n > first do
         n = n-1
         fast_call[n] = next_call
-        if ir_op[n] == 3 or ir_op[n] == 24 or ir_op[n] == 25 then next_call = n end
+        if ir_op[n] == 85 or ir_op[n] == 75 or ir_op[n] == 3 or ir_op[n] == 24 or ir_op[n] == 25 then next_call = n end
     end
     while n+1 < limit do
         fast_reg[n] = -1
         local use: i32 = ir_op[ir_end[n]]
-        if use == 15 then
+        if use == 150 or use == 151 or use == 88 or ir_type[n] == 10 then fast_reg[n] = -2
+        elseif use == 80 or use == 82 or use == 83 then
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
-        elseif use == 3 or use == 5 or use == 24 or use == 25 then
+        elseif use == 79 or use == 15 or use == 32 or use == 72 or use == 73 then
+            if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
+        elseif use == 85 or use == 75 or use == 3 or use == 5 or use == 31 or use == 24 or use == 25 then
             fast_reg[n] = -3
-        elseif use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or use == 21 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
+        elseif use == 86 or (use >= 70 and use <= 78) or (use >= 26 and use <= 30) or use == 34 or use == 4 or use == 6 or use == 8 or use == 10 or use == 11 or use == 13 or use == 14 or use == 21 or (use >= 17 and use <= 19) or ir_right[ir_end[n]] == n then
             fast_reg[n] = -2
         else
             r = 0
@@ -77,10 +80,20 @@ end
 systems function fast_index(slot: i64, site: i64)
     x_blob("\x48\x89\xc1")
     x_array(slot, i32(slot))
+    if slot < 0 and t_is(static_type[-1-slot], 3) then
+        x_byte(186)
+        x_word(t_len[static_type[-1-slot]])
+    elseif slot >= 0 and t_is(local_type[slot], 3) then
+        x_byte(186)
+        x_word(t_len[local_type[slot]])
+    end
     x_blob("\x48\x39\xd1")
     x_trap_if(3, "index out of bounds", "", site)
     t_scale(m_width(ir_element(slot)))
 end
+
+systems static fast_vector: [8192]i64 = {..zero}
+systems static fast_temp: [8192]bool = {..zero}
 
 systems function fast_emit(first: i64, limit: i64)
     fast_allocate(first, limit)
@@ -94,9 +107,70 @@ systems function fast_emit(first: i64, limit: i64)
             x_byte(133+8*fast_reg[n])
             x_word(x_stack_slot(a))
             t_set_value()
-        elseif op == 22 then x_load_slot(a, 1)
+        elseif op == 150 or op == 151 then
+            x_test_rax()
+            if op == 150 then fast_call[n] = x_jump(5) else fast_call[n] = x_jump(4) end
+        elseif op == 88 then x_bind(fast_call[a])
+        elseif op == 86 then t_set_value()
+        elseif op == 84 then
+            avx_value = i64(avx_local[a])
+            avx_temp = false
+        elseif op == 80 or op == 82 then
+            avx_checked_address(ir_site[n])
+            if op == 80 then avx_load() else x_blob("\x48\x89\xc8") end
+        elseif op == 81 then avx_xor(fast_vector[a], fast_temp[a])
+        elseif op == 83 then
+            x_pop_low(1)
+            avx_store()
+        elseif op == 70 then m_load_value(ir_type[n])
+        elseif op == 71 then m_plus_offset(i64(m_field_off[ir_right[n]]))
+        elseif op == 74 then
+            local src: i32 = ir_type[a]
+            if t_is(src, 1) then src = t_elem[src] end
+            x_byte(186)
+            x_word(t_len[src])
+        elseif op == 76 then
+            if ir_type[n] == 16 then x_blob("\x89\xc0") else t_normalize(ir_type[n]) end
+        elseif op == 77 then
+            local ty: i32 = ir_type[n]
+            if m_is_aggregate(ty) then
+                local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
+                m_mem_zero(disp, m_width_words(ty)*8)
+                m_addr(disp)
+            else x_blob("\x31\xc0\x31\xd2") end
+        elseif op == 78 then x_imm(t_len[ir_type[a]])
+        elseif op == 26 then x_blob("\x83\x38\x00\x0f\x95\xc0\x0f\xb6\xc0")
+        elseif op == 27 then
+            m_plus_offset(i64(m_type_value_off[ir_type[a]]))
+            m_load_value(ir_type[n])
+        elseif op == 28 then x_blob("\x8b\x00")
+        elseif op == 30 then t_set_value()
+        elseif op == 32 or op == 72 or op == 73 then
+            x_blob("\x48\x89\xc1")
+            if op == 73 then x_pop_low(2)
+            else
+                local src: i32 = ir_type[a]
+                if op == 72 then src = t_elem[src] end
+                x_byte(186)
+                x_word(t_len[src])
+            end
+            x_pop_low(0)
+            x_blob("\x48\x39\xd1")
+            x_trap_if(3, "index out of bounds", "", ir_site[n])
+            if op == 32 then
+                t_scale(m_width(ir_type[n]))
+                m_load_value(ir_type[n])
+            else t_scale(m_width(t_elem[ir_type[n]])) end
+        elseif op == 33 then x_data_rax(i64(static_data[a]))
+        elseif op == 34 then
+            x_test_rax()
+            x_trap_if(4, "nil", "must", ir_site[n])
+        elseif op == 35 or op == 36 then x_imm(a)
+        elseif op == 22 then
+            if m_is_aggregate(local_type[a]) then x_load_slot(a, 1)
+            else m_reg_mem(141, 0, x_stack_slot(a)) end
         elseif op == 23 then t_function_value(a)
-        elseif (op == 3 or op == 25) and not m_mode then
+        elseif op == 85 or ((op == 3 or op == 25) and not m_mode) then
             local arg: i64 = ir_right[n]
             local words: i64 = arg
             while arg > 0 do
@@ -104,15 +178,16 @@ systems function fast_emit(first: i64, limit: i64)
                 if is_view_ty(type_arg(a, arg)) then words = words+1 end
             end
             s3_invoke(a, ir_call_at[n], words)
-        elseif op == 3 or op == 24 then
+        elseif op == 3 or op == 24 or op == 75 then
             local layer: i64 = m_actual_depth
             if layer+32 > i64(#m_actual) then day_limit() end
             local arg: i64 = 0
             while arg < ir_right[n] do
-                m_actual[layer+arg] = fast_arg[ir_arg[n*32+arg]]
+                m_actual[layer+arg] = fast_arg[ir_arg[ir_args_begin[n]+arg]]
                 arg = arg+1
             end
-            if op == 24 then m_emit_call(i64(local_type[a]), -1, x_stack_slot(a), ir_call_at[n], layer)
+            if op == 75 then m_emit_call(i64(ir_type[a]), -1, i64(fast_arg[a]), ir_call_at[n], layer)
+            elseif op == 24 then m_emit_call(i64(local_type[a]), -1, x_stack_slot(a), ir_call_at[n], layer)
             else m_emit_call(i64(function_sig[a]), a, 0, ir_call_at[n], layer) end
         elseif op == 12 then
             x_constant_rax(a)
@@ -122,10 +197,17 @@ systems function fast_emit(first: i64, limit: i64)
             x_blob("\x48\x89\xd0")
         elseif op == 16 then
             x_array(-1, -1-i32(a))
-        elseif op == 15 then
+        elseif op == 15 or op == 79 then
             x_blob("\x48\x89\xc6")
             x_pop_low(1)
-            x_array(a, i32(a))
+            if op == 79 then
+                x_pop_low(2)
+                x_pop_low(0)
+            else x_array(a, i32(a)) end
+            if op == 15 and a >= 0 and t_is(local_type[a], 3) then
+                x_byte(186)
+                x_word(t_len[local_type[a]])
+            end
             x_blob("\x48\x39\xce")
             x_trap_if(2, "index out of bounds", "", ir_site[n])
             x_blob("\x48\x39\xd6")
@@ -136,7 +218,7 @@ systems function fast_emit(first: i64, limit: i64)
             t_set_value()
         elseif op == 14 then
             fast_index(ir_right[n], ir_site[n])
-            x_load_mem(ir_type[n])
+            m_load_value(ir_type[n])
             t_set_value()
         elseif op == 21 then m_modular_cast(ir_type[n])
         elseif op == 6 then
@@ -148,10 +230,11 @@ systems function fast_emit(first: i64, limit: i64)
             else t_convert(to, from, ir_site[n]) end
         elseif op == 7 then
             x_data_rax(i64(static_data[a]))
-            x_load_mem(ir_type[n])
-        elseif op == 8 or op == 9 or op == 20 then
+            m_load_value(ir_type[n])
+        elseif op == 8 or op == 9 or op == 29 or op == 87 or op == 20 then
             local ty: i32 = ir_type[n]
             local disp: i64 = m_alloc(m_width(ty), m_alignment(ty))
+            if op == 29 or op == 87 then x_push_rax() end
             if op == 8 then
                 x_push_rax()
                 if is_view_ty(m_type_payload[ty]) then x_push_rdx() end
@@ -161,11 +244,25 @@ systems function fast_emit(first: i64, limit: i64)
                 if is_view_ty(m_type_payload[ty]) then x_pop_low(2) end
                 x_pop_low(0)
                 m_store_field(disp+i64(m_type_value_off[ty]), m_type_payload[ty])
-            elseif op == 9 then
-                x_imm(a)
+            elseif op == 9 or op == 29 or op == 87 then
+                if op ~= 9 then x_pop_low(0) else x_imm(a) end
                 m_store_field(disp, 1)
             end
             m_addr(disp)
+        elseif op == 10 and ir_right[n] ~= 0 then
+            x_blob("\x8b\x08\x85\xc9")
+            local good: i64 = x_jump(4)
+            x_blob("\x89\xc8")
+            if stack_words > 0 then
+                x_blob("\x48\x81\xc4")
+                x_word(stack_words*8)
+            end
+            x_go(flow_pc[ir_right[n]])
+            x_bind(good)
+            if ir_type[n] ~= 0 then
+                m_plus_offset(i64(m_type_value_off[ir_type[a]]))
+                m_load_value(ir_type[n])
+            end
         elseif op == 10 then m_emit_try(ir_type[a])
         elseif op == 17 or op == 19 then emit_negate(ir_type[n], ir_site[n])
         elseif op == 18 then emit_complement(ir_type[n])
@@ -174,20 +271,27 @@ systems function fast_emit(first: i64, limit: i64)
             m_plus_offset(i64(m_field_off[ir_right[n]]))
             m_load_value(ir_type[n])
             t_set_value()
-        elseif op == 5 then
+        elseif op == 5 or op == 31 then
             local record: i32 = ir_type[n]
             local dest: i64 = m_alloc(m_width(record), m_alignment(record))
             m_mem_zero(dest, 8*m_width_words(record))
             local field: i64 = 0
             while field < ir_right[n] do
-                local src: i64 = i64(fast_arg[ir_arg[n*32+field]])
-                local ty: i32 = m_field_type[a+field]
+                local value: i64 = i64(ir_arg[ir_args_begin[n]+field])
+                local src: i64 = i64(fast_arg[value])
+                local ty: i32 = t_elem[record]
+                local delta: i64 = 0
+                if op == 31 then delta = field*m_width(ty)
+                else
+                    ty = m_field_type[ir_right[value]]
+                    delta = i64(m_field_off[ir_right[value]])
+                end
                 if m_is_aggregate(ty) then m_addr(src)
                 else
                     m_reg_mem(139, 0, src)
                     if is_view_ty(ty) then m_reg_mem(139, 2, src+8) end
                 end
-                m_store_field(dest+i64(m_field_off[a+field]), ty)
+                m_store_field(dest+delta, ty)
                 field = field+1
             end
             m_addr(dest)
@@ -212,7 +316,10 @@ systems function fast_emit(first: i64, limit: i64)
         end
         if n+1 < limit then
             local dest: i64 = fast_reg[n]
-            if dest == -3 and not m_mode then
+            if ir_type[n] == 10 then
+                fast_vector[n] = avx_value
+                fast_temp[n] = avx_temp
+            elseif dest == -3 and (not m_mode or ir_op[ir_end[n]] == 85) then
                 x_push_rax()
                 if is_view_ty(ir_type[n]) then x_push_rdx() end
             elseif dest == -3 then
@@ -225,7 +332,9 @@ systems function fast_emit(first: i64, limit: i64)
                 end
                 m_save_value(disp, ty)
                 fast_arg[n] = i32(disp)
-            elseif dest == -1 then x_push_rax()
+            elseif dest == -1 then
+                x_push_rax()
+                if ir_op[ir_end[n]] == 80 or ir_op[ir_end[n]] == 82 or ir_op[ir_end[n]] == 73 or (ir_op[ir_end[n]] == 79 and ir_view(ir_type[n])) then x_push_rdx() end
             elseif dest >= 0 and not (op == 1 and signed_kind(ir_type[n])) then
                 x_blob("\x49\x89")
                 x_byte(192+dest)

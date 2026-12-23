@@ -480,6 +480,20 @@ def native_verifier(directory):
     return seed
 
 
+def reject_value(dump, op, field, replacement):
+    lines = dump.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith('value ') and line.split()[2] == op)
+    fields = lines[index].split()
+    assert fields[field] != replacement
+    fields[field] = replacement
+    lines[index] = ' '.join(fields)
+    try:
+        parse('\n'.join(lines) + '\n')
+    except ValueError:
+        return
+    raise AssertionError((op, field, replacement))
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         compiler = Path(tmp) / 'compiler'
@@ -491,16 +505,34 @@ def main():
         vector = Path(tmp) / 'avx2'
         run(['sh', 'tools/build_lub1_eidolon.sh', eidolon, seed])
         run(['env', 'LUB1_HARDWARE_PROFILE=avx2', 'sh', 'tools/build_lub1.sh', vector, seed])
-        for path in sorted(Path(__file__).parent.glob('*.lub')):
+        fixtures = sorted(Path(__file__).parent.glob('*.lub'))
+        forms = [ROOT / 'tests/forms' / f'{name}.lub' for name in
+                 ('catch', 'catch_payloads', 'defer', 'error_values', 'literals', 'records', 'statics')]
+        systems = [ROOT / 'tests' / path for path in
+                   ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
+        for path in fixtures + forms + systems:
             stack = path.stem == 'stack'
             dump = check(compiler, image, path.read_bytes(), 134 if stack else 0,
-                         b'mixed ok\n' if path.stem == 'mixed' else b'',
+                         {'m1_smoke': b'm1 ok\n', 'mixed': b'mixed ok\n', 'hash_table': b'hash table ok\n'}.get(path.stem, b''),
                          b'stack exhausted' if stack else None)
             data = path.read_bytes().replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
             for target in (eidolon, vector):
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'unwind':
+                reject_value(dump, 'try', 5, '1')
+                reject_value(dump, 'unwind.error', 3, 'i64')
+                reject_value(dump, 'result.payload', 3, 'i32')
+                reject_value(dump, 'field.init', 5, '999')
+                reject_value(dump, 'bool.or', 5, '0')
+            if path.stem == 'error_values':
+                reject_value(dump, 'raise', 6, '-1')
+                reject_value(dump, 'array.make', 5, '1')
+                reject_value(dump, 'result.tag', 3, 'i32')
+            if path.stem == 'hash_table':
+                reject_value(dump, 'must.chk', 3, 'i64')
+                reject_value(dump, 'call.value', 4, '-1')
             if path.stem == 'callbacks':
                 callback_cases(compiler, image, dump)
             if path.stem == 'conditions':
@@ -525,8 +557,22 @@ def main():
                 assert b'%r11,%rcx' not in asm and b'%r8d,%eax' in asm
                 assert b'.debug_line' in run(['readelf', '-SW', image])[0]
             assert dump.count('func ') == path.read_text().count('systems function ')
-        fallback = (b'--!lub\nsystems function helper() local xs: [2]i32 = {1, 2} end\n'
-                    b'systems function main(): i32 helper() return 0 end\n')
+        print('P2 forms: all seven systems programs verified on three targets and executed on Linux scalar')
+        print('P2 L8/L9: six programs verified on three targets and executed on Linux scalar')
+        common = (ROOT / 'tests/j7/xor-common.lub').read_bytes()
+        for target, profile in ((compiler, 'scalar'), (vector, 'avx2')):
+            source = common + (ROOT / f'tests/j7/xor-{profile}.lub').read_bytes()
+            binary, trace = run([target], source.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1))
+            assert (binary, b'') == run([target], source.replace(b'--!lub', b'--!lub\n-- dump', 1))
+            assert render(parse(trace.decode())).encode() == trace
+            assert (b'avx.store' in trace) == (profile == 'avx2')
+            if profile == 'avx2':
+                reject_value(trace.decode(), 'avx.xor', 3, 'u64')
+                reject_value(trace.decode(), 'avx.store', 4, '-1')
+        check(compiler, image, b'--!lub\nsystems function main(): i32 local xs: [33]i32 = {'
+              + b'1,'*32 + b'2} return xs[32]-2 end\n')
+        fallback = (b'--!lub\nsystems function helper() local x = 0\n' + b'x = x+1\n'*4096 +
+                    b'end\nsystems function main(): i32 helper() return 0 end\n')
         image.write_bytes(run([compiler], fallback)[0])
         run([image])
         assert b'full IR unavailable for helper' in run([compiler], fallback.replace(

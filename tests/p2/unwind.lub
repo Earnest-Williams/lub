@@ -1,0 +1,50 @@
+--!lub
+error Failure Bad end
+struct Pair
+    a: i64
+    b: i64
+end
+systems static trace: i64 = 0
+systems function mark(n: i64): i64
+    trace = trace * 10 + n
+    return n
+end
+systems function read(k: i64): !Failure(i64)
+    if k == 0 then return error(Failure.Bad) end
+    return k
+end
+systems function step(k: i64): !Failure(i64)
+    defer mark(3)
+    if k >= 0 then
+        errdefer mark(2)
+        local xs: [2]i64 = {..zero}
+        xs[0] = mark(1) + try read(k)
+        return xs[0] + try read(k)
+    end
+    return try read(0)
+end
+systems function select_value(x: bool): bool
+    defer mark(7)
+    return x or mark(8) == 8
+end
+systems function main(): i32
+    local bad = step(0) catch e
+        if e ~= Failure.Bad then return 1 end
+    end
+    if bad ~= 0 or trace ~= 123 then return 2 end
+    trace = 0
+    local good = step(4) catch e return 3 end
+    if good ~= 9 or trace ~= 13 then return 4 end
+    trace = 0
+    local outer = step(-1) catch e outer = 8 end
+    if outer ~= 8 or trace ~= 3 then return 5 end
+    trace = 0
+    local p = Pair{b = mark(4), a = mark(5)}
+    if p.a ~= 5 or p.b ~= 4 or trace ~= 45 then return 6 end
+    local q = &p
+    p = Pair{b = 9, ..zero}
+    if q.a ~= 0 or q.b ~= 9 then return 7 end
+    trace = 0
+    if not select_value(true or mark(9) == 9) or trace ~= 7 then return 8 end
+    return 0
+end
