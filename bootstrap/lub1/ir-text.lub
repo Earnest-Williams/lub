@@ -69,6 +69,7 @@ systems function ir_print_flow(code: i32)
     if code == 21 then send_all(2, " index.addr") return end
     if code == 24 then send_all(2, " field.addr") return end
     if code == 25 then send_all(2, " field.store") return end
+    if code == 26 then send_all(2, " drop") return end
     if code == 23 then send_all(2, " leave") return end
     if code == 22 then send_all(2, " index.store") return end
     if code == 20 then send_all(2, " next") return end
@@ -192,6 +193,17 @@ systems static ir_printed_layouts: bool = false
 systems function ir_layouts()
     if ir_printed_layouts then return end
     ir_printed_layouts = true
+    local idx: i64 = 0
+    while idx < static_count do
+        if static_len[idx] > 0 and ir_scalar(static_type[idx]) then
+            send_all(2, "array")
+            ir_field(idx)
+            ir_field(i64(static_type[idx]))
+            ir_field(i64(static_len[idx]))
+            send_all(2, "\n")
+        end
+        idx = idx+1
+    end
     local ty: i64 = 128
     while ty < m_type_count do
         if ir_callback(i32(ty)) then

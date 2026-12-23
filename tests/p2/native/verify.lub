@@ -217,5 +217,30 @@ systems function main(): i32
     ir_left[1] = 0
     ir_type[0] = 1
     if ir_verify(0, 2, 0, 1, false) then return 48 end
+    m_mode = false
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 1, 0)
+    ir_add(12, 7, 0, 0, 0)
+    ir_add(25, 2, 0, -2, 2)
+    if not ir_verify(0, 3, 0, 1, false) then return 49 end
+    ir_left[2] = -1
+    if ir_verify(0, 3, 0, 1, false) then return 50 end
+    ir_left[2] = -2
+    m_mode = true
+    if ir_verify(0, 3, 0, 1, false) then return 51 end
+    static_count = 1
+    static_len[0] = 2
+    static_type[0] = 2
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 0, 0)
+    ir_add(14, 2, 0, 0, -1)
+    if not ir_verify(0, 2, 0, 1, false) then return 52 end
+    ir_right[1] = -2
+    if ir_verify(0, 2, 0, 1, false) then return 53 end
+    ir_right[1] = -1
+    static_len[0] = 0
+    if ir_verify(0, 2, 0, 1, false) then return 54 end
     return 0
 end

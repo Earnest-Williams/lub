@@ -49,6 +49,19 @@ systems function type_arg(callee: i64, argno: i64): i32
     return 7
 end
 
+systems function s3_invoke(callee: i64, at: i64, count: i64)
+    local words: i64 = count
+    while words > 0 do
+        words = words-1
+        x_pop_argument(words)
+    end
+    if callee >= 0 then x_invoke_at(callee, at)
+    elseif callee == -1 then x_call_at(read_stub, at, false)
+    elseif callee == -2 then x_call_at(write_stub, at, false)
+    else x_call_at(exit_stub, at, true)
+    end
+end
+
 systems function compile_call(at: i64, is_statement: bool): i32
     local callee: i64 = 0
     local argc: i64 = 2
@@ -79,15 +92,7 @@ systems function compile_call(at: i64, is_statement: bool): i32
         n = n+1
     end
     need(41)
-    while words > 0 do
-        words = words-1
-        x_pop_argument(words)
-    end
-    if callee >= 0 then x_invoke_at(callee, at)
-    elseif callee == -1 then x_call_at(read_stub, at, false)
-    elseif callee == -2 then x_call_at(write_stub, at, false)
-    else x_call_at(exit_stub, at, true)
-    end
+    s3_invoke(callee, at, words)
     return result
 end
 

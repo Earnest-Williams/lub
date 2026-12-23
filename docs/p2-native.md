@@ -1,11 +1,11 @@
 # Native P2 lowering and x86-64 emission
 
-The S3 seed builds the compiler from the manifest as before. For a
-`--!lub` chunk the compiler attempts whole-function lowering before
+The frozen assembly seed builds the first compiler. For both S3 and
+`--!lub` chunks, lub1 attempts whole-function lowering before
 emitting its prologue. A successful lowering always goes through the
 native verifier. Unsupported forms reset the parser to the start of the
-function and use the direct compiler, which can still lower individual
-expressions through the IR. Verification failure stops compilation.
+function and use the direct compiler. In `--!lub` mode the direct path can
+still lower individual expressions through the IR. Verification failure stops compilation.
 
 ## Reproduce locally
 
@@ -15,7 +15,14 @@ and the Eidolon compiler in a temporary directory. Only the new Linux
 scalar programs and native harness run. The other targets are built
 twice per fixture and their dumps compared with the scalar dump.
 
-To require whole-function coverage and inspect one program, put
+The bootstrap gate builds a second compiler with the dump unit replaced
+by `tests/p2/native/coverage.lub`. It refuses fallback and lists each
+verified function in declaration order. It compiles the original Linux,
+AVX2 and Eidolon source manifests and compares every name and the entire
+output ELF with the ordinary build. These are builds of compiler variants
+on Linux. Running the compiler inside Eidolon is a separate milestone.
+
+To require whole-function coverage and inspect one systems program, put
 `--!dump` immediately after the first line, using LF line endings.
 
 ```sh
@@ -64,6 +71,16 @@ dump can already be on standard error.
   `@nopoll systems function` retains the stack check. Calls from it to
   polling functions, unknown indirect targets or raw I/O are rejected.
 
+## S3 emission
+
+S3 keeps the bootstrap ABI. Calls evaluate arguments left to right, push
+one word per scalar and two per byte view, then pop them into up to six
+registers. The same helpers handle call alignment, platform I/O stubs,
+incoming arguments and conversion traps on both emission paths. S3 uses
+its existing stack guard and has no M1 poll counter. The native verifier
+checks S3 read, write and exit signatures. A read needs a mutable buffer.
+The text dump remains specific to `--!lub` chunks.
+
 ## Dump fields
 
 The compact development format uses decimal identifiers and byte
@@ -72,6 +89,7 @@ checks and prints these records. It never executes imported IR.
 
 | Record | Fields in order |
 | --- | --- |
+| array | Static index, scalar element type number and element count |
 | record | Type number, size, alignment, packed flag, first field number, then type number, offset, width and alignment per field |
 | callback | Signature number, scalar result type number and scalar parameter type numbers |
 | func | Name, declaration number, result, parameter count, then parameter and local slot types. An optional nopoll precedes func |
@@ -99,6 +117,18 @@ zero tag with `ok.void`. A statement-level `try void` consumes a result,
 propagates a nonzero tag through the caller’s return ABI and continues
 with `next` on success. The native verifier checks error-set inclusion.
 
+A scalar call used as a statement ends in `drop`. Its result is discarded
+after the call consumes its arguments and advances the effect token.
+An error union cannot be discarded this way.
+
+Grouped Boolean conditions preserve short-circuit evaluation. During
+lowering, a pending false edge uses 0 and a pending true edge uses -1.
+An `and` connects true edges to the next operand. An `or` connects false
+edges there. Negation swaps pending destinations. The verifier sees
+only resolved edges. Boolean returns and stores select between the two
+literal results. A new local gets a slot before branching but its name
+stays out of scope until the initializer is complete.
+
 An `elseif` starts another condition at the same nesting depth. A false
 condition enters the next arm. Normal exits from taken arms branch to
 the shared continuation. A `break` still targets the enclosing loop.
@@ -125,7 +155,10 @@ and `:view()` on static scalar arrays. The dump keeps `bytes` and
 `const.view.N` use the scalar type number N. In record layout rows the
 corresponding type numbers are 4096 + N and 4128 + N.
 
-`static.view` names the static and its length. `slice.chk` names the view
+`static.view` names the static and its length. For checked indexing,
+slicing and indexed stores, nonnegative operands name local view slots.
+A negative operand denotes static array number `-1 - operand`. The
+verifiers check the element type against the declaration. `slice.chk` names the view
 slot and the upper bound. It consumes the last two operands in source
 order and checks the half-open interval before scaling by the element
 width. `index.chk` checks and reads an element. The ordered terminators
@@ -165,7 +198,7 @@ void functions and direct calls to them. It still uses
 memory homes for locals across blocks. General SSA block arguments,
 arbitrary control flow, general pointer operations, vector operations,
 nullable and non-scalar callbacks,
-local array construction, non-scalar views, discarded non-void calls and other unsupported
+local array construction, non-scalar views, discarded aggregate calls and other unsupported
 forms need further lowering. The dump is not yet the standalone
 version 1 module syntax with complete module data, source spans,
 reverse-postorder numbering and check logs. No check removal is

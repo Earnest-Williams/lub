@@ -1,5 +1,6 @@
 from collections.abc import Callable
 import operator
+import re
 from pathlib import Path
 from random import Random
 import subprocess
@@ -269,6 +270,22 @@ systems function main(): i32 return 0 end
         assert not out and b'invalid' in err, (decl, err)
 
 
+def condition_cases(compiler, image, dump):
+    for old, new in [('array 2 1 4', 'array 2 4 4'), ('array 2 1 4', 'array 2 1 0'),
+                     ('slice.chk view.1 -3', 'slice.chk view.1 -4'),
+                     ('index.addr -3', 'index.addr -4'), ('index.store -3', 'index.store -4'),
+                     ('endblock drop 0', 'endblock drop 1')]:
+        assert old in dump
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    prefix = b'--!lub\nsystems static a: [2]i32 = {3, 4}\nsystems function main(): i32 '
+    for statement in (b'a[-1] = 1//0', b'a[2] = 1//0', b'local x = a:sub(1, 3)', b'local x = a[-1]'):
+        check(compiler, image, prefix + statement + b' return 0 end\n', 134, trap=b'index out of bounds')
+
+
 def result_cases(compiler, image, dump):
     assert dump.count(' try void ') == 2 and dump.count(' ok.void ') == 3
     for old, new in [('ok.void result.void.', 'ok.void record.'), ('try void ', 'try i32 '),
@@ -425,6 +442,28 @@ def overflows() -> list[tuple[bytes, bytes]]:
             for ty, expr, args in cases]
 
 
+def bootstrap_coverage(directory, seed, compiler):
+    root = ROOT / 'bootstrap/lub1'
+    units = (root / 'manifest').read_text().splitlines()
+    sources = {unit: (root / unit).read_bytes() for unit in units if unit != '@platform'}
+    sources['@platform'] = (root / 'linux.lub').read_bytes()
+    probe = (ROOT / 'tests/p2/native/coverage.lub').read_bytes()
+    strict = directory / 'strict'
+    strict.write_bytes(run([seed], b''.join(probe if u == 'ir-text.lub' else sources[u] for u in units))[0])
+    strict.chmod(0o700)
+    for target, overrides in (
+        ('linux', {}),
+        ('avx2', {'hardware.lub': (root / 'hardware-avx2.lub').read_bytes()}),
+        ('eidolon', {'@platform': (ROOT / 'platform/eidolon/s3.lub').read_bytes()}),
+    ):
+        source = b''.join(overrides.get(u, sources[u]) for u in units)
+        expected = re.findall(rb'^systems function (\w+)\(', source, re.M)
+        image, names = run([strict], source)
+        assert expected and names.splitlines() == expected, target
+        assert image.startswith(b'\x7fELF') and run([compiler], source) == (image, b''), target
+        print(f'P2 bootstrap {target}: {len(expected)} functions verified, no fallback')
+
+
 def native_verifier(directory):
     seed = directory / 'seed'
     obj = directory / 'seed.o'
@@ -447,6 +486,7 @@ def main():
         image = Path(tmp) / 'image'
         seed = native_verifier(Path(tmp))
         run(['sh', 'tools/build_lub1.sh', compiler, seed])
+        bootstrap_coverage(Path(tmp), seed, compiler)
         eidolon = Path(tmp) / 'eidolon'
         vector = Path(tmp) / 'avx2'
         run(['sh', 'tools/build_lub1_eidolon.sh', eidolon, seed])
@@ -463,6 +503,8 @@ def main():
                 assert (binary, trace) == run([target], data)
             if path.stem == 'callbacks':
                 callback_cases(compiler, image, dump)
+            if path.stem == 'conditions':
+                condition_cases(compiler, image, dump)
             if path.stem == 'results':
                 result_cases(compiler, image, dump)
             if path.stem == 'scopes':

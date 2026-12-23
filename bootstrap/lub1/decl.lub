@@ -128,7 +128,8 @@ systems function declaration_func(start_at: i64): i64
     local bucket: i64 = symbol_slot(at)
     if symbols[bucket] ~= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
     if idx >= 4096 then day_limit() end
-    function_nopoll[idx] = m_mode and start_at >= 2 and token_kind[start_at-2] == 64 and word_is(start_at-1, "nopoll")
+    local no_poll: bool = not m_mode or (start_at >= 2 and token_kind[start_at-2] == 64 and word_is(start_at-1, "nopoll"))
+    function_nopoll[idx] = no_poll
     function_tok[idx] = i32(at)
     function_pos[idx] = i32(start_at)
     need(40)

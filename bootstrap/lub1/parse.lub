@@ -234,6 +234,21 @@ systems function compile_block(): bool
     return false
 end
 
+systems function s3_incoming(fn: i64)
+    local param_count: i64 = 0
+    local words: i64 = 0
+    while param_count < locals_params do
+        local pos: i64 = i64(function_param[fn*32+param_count])
+        check_free(pos)
+        local ty: i32 = function_pcm[fn*32+param_count]
+        local slot: i64 = open_local(pos, ty)
+        x_import_slot(slot, words, ty)
+        param_count = param_count+1
+        words = words+1
+        if ty >= 6 then words = words+1 end
+    end
+end
+
 systems function compile_proc(fn: i64)
     active_function = fn
     avx_begin(fn)
@@ -247,7 +262,7 @@ systems function compile_proc(fn: i64)
     function_code[fn] = i32(text_size)
     d_start(fn)
     locals_params = i64(function_arity[fn])
-    if m_mode and flow_lower(fn) then
+    if flow_lower(fn) then
         if not flow_verify(fn) then ir_failed("function", i64(function_pos[fn])) end
         ir_dump(fn)
         flow_emit(fn)
@@ -272,18 +287,7 @@ systems function compile_proc(fn: i64)
         m_incoming(fn)
         f_function_begin()
     else
-    local param_count: i64 = 0
-    local words: i64 = 0
-    while param_count < locals_params do
-        local pos: i64 = i64(function_param[fn*32+param_count])
-        check_free(pos)
-        local ty: i32 = function_pcm[fn*32+param_count]
-        local slot: i64 = open_local(pos, ty)
-        x_import_slot(slot, words, ty)
-        param_count = param_count+1
-        words = words+1
-        if ty >= 6 then words = words+1 end
-    end
+        s3_incoming(fn)
     end
     local last_return: bool = compile_block()
     if function_result[fn] ~= 0 and not last_return then invalid() end
