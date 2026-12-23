@@ -56,6 +56,47 @@ def malformed(dump):
         raise AssertionError(altered[at])
 
 
+def void_cases(compiler, image, dump):
+    assert dump.count(' call void ') == dump.count('endblock next ') == 7
+    assert 'func empty 0 void 0' in dump and 'void 5 i8 i16 f64 const.bytes record.' in dump
+    for old, new in (
+        ('func empty 0 void', 'func empty 0 i32'),
+        ('func note 1 i32 1 i32', 'func note 1 i32 1 void'),
+        ('call void 0 0', 'call i32 0 0'),
+        ('call void 0 0', 'call void 3 0'),
+        ('call void 4 0', 'call void 0 0'),
+        ('endblock next 0', 'endblock ret 0'),
+        ('endblock next 0', 'endblock next 1'),
+        ('const i32', 'const void'),
+    ):
+        assert old in dump
+        try:
+            parse(dump.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+    for body in (
+        'local x = sink(1) return 0', 'return sink(1)', 'sink() return 0',
+        'sink(true) return 0', 'sink(sink(1)) return 0', 'sink(1, 2) return 0',
+    ):
+        data = ('--!lub\nsystems function sink(x: i32) end\n'
+                f'systems function main(): i32 {body} end\n').encode()
+        out, err = run([compiler], data, status=1)
+        assert not out and b'invalid' in err
+    for source in (
+        'systems function f() return 1 end\nsystems function main(): i32 f() return 0 end',
+        'systems function f() end\n@nopoll systems function main(): i32 f() return 0 end',
+        'systems function f(): i32 end\nsystems function main(): i32 return f() end',
+    ):
+        out, err = run([compiler], b'--!lub\n' + source.encode(), status=1)
+        assert not out and b'invalid' in err
+    check(compiler, image, b'--!lub\nsystems function f() f() end\n'
+          b'systems function main(): i32 f() return 0 end\n', 134, trap=b'stack exhausted')
+    check(compiler, image, b'--!lub\nsystems function f(a:i32,b:i32) end\n'
+          b'systems function main(): i32 f(1//0,2147483647+1) return 0 end\n',
+          134, trap=b'zero divisor')
+
+
 def generated():
     rng = Random(20261221)
 
@@ -188,6 +229,8 @@ def main():
                 binary, trace = run([target], data)
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
+            if path.stem == 'void':
+                void_cases(compiler, image, dump)
             if path.stem == 'loop':
                 malformed(dump)
             if path.stem == 'direct':
@@ -200,7 +243,8 @@ def main():
                 assert b'%r11,%rcx' not in asm and b'%r8d,%eax' in asm
                 assert b'.debug_line' in run(['readelf', '-SW', image])[0]
             assert dump.count('func ') == path.read_text().count('systems function ')
-        fallback = b'--!lub\nsystems function helper() end\nsystems function main(): i32 helper() return 0 end\n'
+        fallback = (b'--!lub\nsystems function helper() local xs: [2]i32 = {1, 2} end\n'
+                    b'systems function main(): i32 helper() return 0 end\n')
         image.write_bytes(run([compiler], fallback)[0])
         run([image])
         assert b'full IR unavailable for helper' in run([compiler], fallback.replace(
@@ -212,6 +256,23 @@ def main():
         assert 'endblock poll' not in dump and dump.count('stack.check') == 2
         bounds = (ROOT / 'tests/p2/view.lub').read_bytes().replace(b'pos < #data', b'pos <= #data')
         check(compiler, image, bounds, 134, trap=b'index out of bounds')
+        arms = '\n'.join(f'elseif n == {i} then result = {i}' for i in range(1, 257))
+        check(compiler, image, f"""--!lub
+systems static result: i32 = 0
+systems function choose(n: i32)
+    if n == 0 then return
+    {arms}
+    else result = -1 end
+end
+systems function main(): i32
+    choose(256)
+    if result ~= 256 then return 1 end
+    choose(3)
+    if result ~= 3 then return 2 end
+    choose(257)
+    return result+1
+end
+""".encode())
         check(compiler, image, pressure())
         asm = run(['objdump', '-d', image])[0]
         for reg in range(8, 12):
@@ -227,7 +288,7 @@ def main():
                             ('1 << 32', b'shift count')]:
             check(compiler, image, f'--!lub\nsystems function main(): i32 return {expr} end\n'.encode(),
                   134, trap=error)
-        print('P2 native fixtures, register operands, overflow traps, 64 generated trees, '
+        print('P2 native fixtures, void calls, elseif chains, register operands, overflow traps, 64 generated trees, '
               'trap order and malformed dumps passed')
 
 

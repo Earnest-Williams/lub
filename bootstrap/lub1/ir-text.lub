@@ -56,12 +56,14 @@ systems function ir_print_flow(code: i32)
     if code == 15 then send_all(2, " back") return end
     if code == 18 then send_all(2, " cbr.true") return end
     if code == 19 then send_all(2, " write.literal") return end
+    if code == 20 then send_all(2, " next") return end
     if code == 17 then send_all(2, " static.store") return end
     if code == 16 then send_all(2, " br") return end
     invalid()
 end
 
 systems function ir_print_type(code: i32)
+    if code == 0 then send_all(2, " void") return end
     if ir_record_type(code) or ir_union(code) then
         send_all(2, " record.")
         ir_number(i64(code))
@@ -74,12 +76,6 @@ systems function ir_print_type(code: i32)
     if code == 1 then send_all(2, " i32") return end
     if code == 2 then send_all(2, " i64") return end
     if code == 3 then send_all(2, " i1") return end
-    if code == 6 then send_all(2, " conv.chk") return end
-    if code == 7 then send_all(2, " static.load") return end
-    if code == 8 then send_all(2, " ok") return end
-    if code == 9 then send_all(2, " error") return end
-    if code == 10 then send_all(2, " try") return end
-    if code == 11 then send_all(2, " not") return end
     if code == 4 then send_all(2, " u8") return end
     if code == 5 then send_all(2, " usize") return end
     if code == 9 then send_all(2, " i8") return end

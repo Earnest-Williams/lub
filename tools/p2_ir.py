@@ -2,7 +2,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-TYPES = {1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
+TYPES = {0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
 OPS = {12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
@@ -12,7 +12,7 @@ OPS = {12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.
        131: 'cmp.ne', 60: 'cmp.lt', 62: 'cmp.gt', 132: 'cmp.le', 133: 'cmp.ge'}
 OPS.update({299: 'fadd', 301: 'fsub', 298: 'fmul', 303: 'fdivf', 395: 'ffloordiv', 293: 'ffmod', 386: 'fcmp.oeq', 387: 'fcmp.une', 316: 'fcmp.olt', 318: 'fcmp.ogt', 388: 'fcmp.ole', 389: 'fcmp.oge'})
 FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
-        14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal'}
+        14: 'cbr', 15: 'back', 16: 'br', 17: 'static.store', 18: 'cbr.true', 19: 'write.literal', 20: 'next'}
 
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
@@ -46,7 +46,7 @@ class Function:
 
     def verify(self, signatures, layouts):
         require(self.result in TYPES and 0 <= self.arity <= len(self.slots) <= 128
-                and all(t in TYPES for t in self.slots), 'signature')
+                and all(t != 0 and t in TYPES for t in self.slots), 'signature')
         require(len(self.blocks) >= 2 and self.blocks[0].exit[0] == 10
                 and (self.nopoll or self.blocks[1].exit[0] == 11) and self.blocks[-1].exit[0] == 13,
                 'entry stack.check, poll or final return')
@@ -55,7 +55,9 @@ class Function:
         for index, block in enumerate(self.blocks):
             require((block.number, block.token) == (index, effect), 'block parameter')
             stack = []
+            void_call = False
             for number, op, ty, a, b, token, site in block.values:
+                require(not void_call and (ty != 0 or op == 3), 'void call position')
                 require(number == len(types) and ty in TYPES and site >= 0, 'definition')
                 name = OPS[op]
                 ordered = name.endswith('.chk') or op == 1 or 3 <= op <= 10
@@ -107,11 +109,15 @@ class Function:
                             (types[a] != 3 or op in (130, 131)) and
                             (op in (134, 135) or types[a] == types[b]), 'operand type')
                     require(ty == (3 if name.startswith(('cmp.', 'fcmp.')) else types[a]), 'result type')
-                stack.append(number)
+                void_call = ty == 0
+                if not void_call:
+                    stack.append(number)
                 types.append(ty)
             kind, arg, token, fall, taken, site = block.exit
             require(kind in FLOW and token == effect and site >= 0, 'terminator token')
-            require(len(stack) == int(kind in (12, 13, 14, 17, 18, 19)), 'unused or missing value')
+            require(void_call == (kind == 20), 'void call terminator')
+            needs_value = kind in (12, 14, 17, 18, 19) or (kind == 13 and self.result != 0)
+            require(len(stack) == int(needs_value), 'unused or missing value')
             if kind == 10:
                 require(index == 0 and arg == 0, 'stack.check')
             elif kind == 11:
@@ -123,7 +129,9 @@ class Function:
             elif kind == 17:
                 require(arg >= 0 and types[-1] < 128, 'static store')
             elif kind == 13:
-                require(types[-1] == self.result and arg == 0, 'return')
+                require(arg == 0 and (self.result == 0 or types[-1] == self.result), 'return')
+            elif kind == 20:
+                require(arg == 0, 'next')
             elif kind == 15:
                 require(1 <= arg < index and (self.nopoll or self.blocks[index-1].exit[0] == 11)
                         and self.blocks[arg].exit[0] in (14, 18), 'unpolled back edge')
@@ -132,7 +140,7 @@ class Function:
                         and (kind not in (14, 18) or types[-1] == 3), 'branch')
             ordered = kind in (10, 11, 12, 17, 19)
             effect += ordered
-            require(fall == (effect if ordered or kind in (14, 18) else -1), 'fallthrough token')
+            require(fall == (effect if ordered or kind in (14, 18, 20) else -1), 'fallthrough token')
             require(taken == (effect if kind in (14, 15, 16, 18) else -1), 'branch token')
             effect += 1
 

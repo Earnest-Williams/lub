@@ -77,6 +77,25 @@ systems function ir_constructor(ty: i32, at: i64): i32
     return ir_fields(ir_add(5, ty, i64(token_lo[at]), first, count))
 end
 
+systems function ir_call(fn: i64, at: i64): i32
+    if function_nopoll[active_function] and not function_nopoll[fn] then invalid() end
+    local arg: i64 = 0
+    expression_depth = expression_depth+1
+    while arg < i64(function_arity[fn]) do
+        local ty: i32 = function_pcm[fn*32+arg]
+        if not ir_value_type(ty) or (arg > 0 and not eat(44)) or compile_prec(1, ty) ~= ty then
+            expression_depth = expression_depth-1
+            return -1
+        end
+        arg = arg+1
+    end
+    expression_depth = expression_depth-1
+    if not eat(41) then return -1 end
+    if ir_count >= i64(#ir_op) then return -1 end
+    ir_call_at[ir_count] = at
+    return ir_add(3, function_result[fn], i64(token_lo[at]), fn, arg)
+end
+
 systems function ir_primary(wanted: i32): i32
     if expression_depth >= 128 then return -1 end
     local at: i64 = cursor
@@ -131,22 +150,9 @@ systems function ir_primary(wanted: i32): i32
         if slot < 0 and eat(40) then
             local fn: i64 = i64(lookup_global(at))-1
             if fn < 0 or not ir_value_type(function_result[fn]) then return -1 end
-            if function_nopoll[active_function] and not function_nopoll[fn] then invalid() end
-            local arg: i64 = 0
-            expression_depth = expression_depth+1
-            while arg < i64(function_arity[fn]) do
-                local ty: i32 = function_pcm[fn*32+arg]
-                if not ir_value_type(ty) or (arg > 0 and not eat(44)) or compile_prec(1, ty) ~= ty then
-                    expression_depth = expression_depth-1
-                    return -1
-                end
-                arg = arg+1
-            end
-            expression_depth = expression_depth-1
-            if not eat(41) then return -1 end
-            if ir_count >= i64(#ir_op) then return -1 end
-            ir_call_at[ir_count] = at
-            return ir_fields(ir_add(3, function_result[fn], i64(token_lo[at]), fn, arg))
+            local result: i32 = ir_call(fn, at)
+            if result < 0 then return -1 end
+            return ir_fields(result)
         end
         if peek() == 123 or peek() == 165 then return -1 end
         if slot < 0 then
@@ -199,7 +205,7 @@ systems function ir_fits(ty: i32, a: i64): bool
     return ir_scalar(ty)
 end
 
-systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64): bool
+systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, void_call: bool): bool
     local n: i64 = first
     local depth: i64 = 0
     local effect: i64 = initial
@@ -257,7 +263,7 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64): bo
         elseif op == 3 or op == 5 then
             if b < 0 or b > 32 or depth < b then return false end
             if op == 3 then
-                if a < 0 or a >= function_count or function_result[a] ~= ty or not ir_value_type(ty) then return false end
+                if a < 0 or a >= function_count or function_result[a] ~= ty or (ty ~= 0 and not ir_value_type(ty)) then return false end
                 if b ~= i64(function_arity[a]) or (function_nopoll[active_function] and not function_nopoll[a]) then return false end
             elseif not ir_record_type(ty) or a ~= i64(m_type_begin[ty]) or b ~= i64(m_type_fields[ty]) then return false end
             depth = depth-b
@@ -290,11 +296,14 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64): bo
             ir_end[a] = n
             ir_end[b] = n
         end
+        if ty == 0 then
+            return void_call and op == 3 and n+1 == limit and depth == 0 and effect == final
+        end
         ir_pending[depth] = n
         depth = depth+1
         n = n+1
     end
-    return depth == 1 and effect == final
+    return not void_call and depth == 1 and effect == final
 end
 
 systems function ir_attempt(wanted: i32): i32
@@ -308,7 +317,7 @@ systems function ir_attempt(wanted: i32): i32
         cursor = saved
         return -1
     end
-    if not ir_verify(0, ir_count, 0, ir_effect) then ir_failed("expression", saved) end
+    if not ir_verify(0, ir_count, 0, ir_effect, false) then ir_failed("expression", saved) end
     fast_emit(0, ir_count)
     return ty
 end

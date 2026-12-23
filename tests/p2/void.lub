@@ -1,0 +1,44 @@
+--!lub
+systems static trace: i32 = 0
+systems static total: i32 = 0
+systems function empty() end
+systems function note(n: i32): i32
+    trace = trace*10+n
+    return n
+end
+systems function collect(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32)
+    total = a+b*2+c*3+d*4+e*5+f*6+g*7+h*8
+end
+systems function visit(n: i32)
+    if n == 0 then return end
+    visit(n-1)
+    total = total+n
+end
+@nopoll systems function tick()
+    total = total+1
+    return
+end
+@nopoll systems function repeat_tick()
+    local i: i32 = 0
+    while i < 5 do
+        tick()
+        i = i+1
+    end
+end
+struct Pair
+    x: i32
+    y: i32
+end
+systems function mixed(a: i8, b: i16, c: f64, bytes: []const u8, pair: Pair)
+    total = i32(a)+i32(b)+i32(c)+i32(bytes[0])+pair.x+pair.y
+end
+systems function main(): i32
+    empty()
+    collect(note(1), note(2), 3, 4, 5, 6, note(7), note(8))
+    if trace ~= 1278 or total ~= 204 then return 1 end
+    visit(3)
+    repeat_tick()
+    if total ~= 215 then return 2 end
+    mixed(-3, -400, 2.5, "A", Pair{x = 7, y = 9})
+    return total+320
+end

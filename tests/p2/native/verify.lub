@@ -62,5 +62,35 @@ systems function main(): i32
     if flow_verify(0) then return 14 end
     flow_fall[entry] = flow_out[entry]+1
     if not flow_verify(0) then return 15 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    function_result[0] = 0
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local call: i64 = flow_start(20, 0)
+    ir_add(3, 0, 0, 0, 0)
+    flow_finish(call)
+    done = flow_start(13, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 16 end
+    flow_fall[call] = flow_in[call]
+    if flow_verify(0) then return 17 end
+    flow_fall[call] = flow_out[call]
+    ir_token[0] = -1
+    if flow_verify(0) then return 18 end
+    ir_token[0] = flow_in[call]
+    if ir_verify(0, 1, flow_in[call], flow_out[call], false) then return 19 end
+    ir_type[0] = 1
+    if flow_verify(0) then return 20 end
+    ir_type[0] = 0
+    function_result[0] = 1
+    if flow_verify(0) then return 21 end
+    function_result[0] = 0
+    if not flow_verify(0) then return 22 end
+    ir_add(2, 1, 0, 0, 0)
+    if flow_verify(0) then return 23 end
     return 0
 end

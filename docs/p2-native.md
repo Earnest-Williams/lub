@@ -85,15 +85,27 @@ block. Branch arguments name the other target. A return consumes the
 last token and has no successors. Literal and static references are
 relative to the compiler's current module.
 
+A function with no result has result type `void`. Its `ret` consumes
+only the effect token, whether the source has a bare `return` or reaches
+the closing `end`. A direct `call void` takes a number in the instruction
+sequence but produces no operand. It consumes its arguments and advances
+the effect token. The following `endblock next` passes that token to the
+next block unchanged. Neither slots nor expressions can have type `void`.
+
+An `elseif` starts another condition at the same nesting depth. A false
+condition enters the next arm. Normal exits from taken arms branch to
+the shared continuation. A `break` still targets the enclosing loop.
+
 ## Remaining work against the IR specification
 
 This path covers scalar arithmetic, checked casts, direct calls, byte
 view lengths and checked reads, declaration-order record construction,
 field reads, checked results and propagation, scalar statics, simple
-locals, branches, loops, breaks and literal writes. It still uses
+locals, branches including `elseif`, loops, breaks, literal writes,
+void functions and direct calls to them. It still uses
 memory homes for locals across blocks. General SSA block arguments,
 arbitrary control flow, pointer and vector operations, indirect calls,
-general array and view operations, void functions and other unsupported
+general array and view operations, discarded non-void calls and other unsupported
 forms need further lowering. The dump is not yet the standalone
 version 1 module syntax with complete module data, source spans,
 reverse-postorder numbering and check logs. No check removal is
