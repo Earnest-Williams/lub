@@ -17,6 +17,7 @@ systems static d_reloc_count: i64 = 0
 systems static d_reloc_at: [32768]i32 = {..zero}
 systems static d_reloc_pc: [32768]i32 = {..zero}
 systems static d_check_words: [1572864]i32 = {..zero}
+systems static d_ranges: bool = false
 systems static d_checks: i64 = 0
 systems static d_sections: i64 = 9
 systems static d_shoff: i64 = 0
@@ -309,7 +310,7 @@ systems function d_build()
     if d_checks > 0 then
         d_sections = 10
         d_start_section(9)
-        d_nul("fixed-index-v1")
+        if d_ranges then d_nul("bounds-v2") else d_nul("fixed-index-v1") end
         local word: i64 = 0
         while word < d_checks do
             d_word(i64(d_check_words[word]), 4)

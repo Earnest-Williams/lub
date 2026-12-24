@@ -404,17 +404,42 @@ set only bits present in the nonnegative mask, so its value is at most
 `k`. Calls and other effects in `x` still execute. A write still computes
 its destination before evaluating its right-hand side.
 
-Dynamic views, unknown indices, negative constants and bounds at or
-above the extent retain their checks. Stack checks, polls, arithmetic
+The `bounds-v2` pass handles two more cases for `index.chk` and
+`index.addr` after verification of the SSA bindings and edges.
+
+- A true fallthrough from `i < #v` proves that a `usize` local `i` is
+  within the same view `v`. A positive constant or fixed array length
+  on the right can also prove an access to a fixed array at least that
+  long. A loop back edge clears the fact before the next test. Each
+  iteration gets a fresh proof, including after an index increment.
+- A successful read or destination check proves a subsequent access
+  to the same collection at the same local index or nonnegative view
+  constant. The first check remains in place. Only the comparison and
+  trap path disappear. Loads, stores and index evaluation still run.
+
+The analysis tracks one guard and one prior access along consecutive
+fallthrough edges. It clears facts at branch and unwind targets and
+after a break in fallthrough. Assigning the index or rebinding the view
+invalidates dependent facts. Dynamic indices and view descriptors must
+be promoted locals, so an address taken anywhere in the function
+prevents those proofs. After a short-circuit guard, the rest of the
+block cannot establish or use dynamic proofs. A signed index alone
+does not satisfy the unsigned loop rule.
+
+Stack checks, polls, arithmetic
 traps, effect links, S3 and expression-only fallback are unchanged.
 The ordinary dump describes the verified input to emission. The
 canonical module adds a record immediately after each affected row.
 
 ```text
 check-log index.chk span 9:12-9:25 pass fixed-index-v1 reason mask 3 < extent 4
+check-log index.chk span 7:25-7:29 pass bounds-v2 reason guard 6:11-6:17
+check-log index.addr span 8:9-8:13 pass bounds-v2 reason guard 6:11-6:17
 ```
 
-The reader reconstructs the log from the IR and requires an exact match.
+The reader reconstructs proofs in native control-flow order before
+reordering records for display. It requires an exact match, including
+the span of the comparison or earlier access supporting each removal.
 Module emission also compares those facts with the compiler's ELF log,
 accounting for the inserted directives. To check a separately compiled
 image against the original source, run
@@ -429,11 +454,15 @@ compiler that retains every comparison, counts the changed bounds
 branches in the two text sections and compares execution and trap bytes.
 
 When any checks were removed, `.debug_lub_checks` contains the NUL-terminated
-ASCII pass name `fixed-index-v1` followed by six little-endian 32-bit
+ASCII tag `bounds-v2` if any guard or prior proof was used, otherwise
+`fixed-index-v1`, followed by six little-endian 32-bit
 unsigned words per removal, in native emission order. The words are the
 function number, operation code, original half-open byte start and end,
 upper bound and extent. The codes are 14, 21, 32 and 72 respectively in
-the order listed above. Bit 8 marks a mask proof. The compiler reserves
+the order listed above. The high byte of the code is 0 for a constant,
+1 for a mask, 2 for a guard and 3 for a prior access. For 2 and 3 the
+last two words instead give the half-open byte range of the supporting
+expression. The compiler reserves
 262,144 records and reports a capacity error on overflow.
 
 ## Remaining work against the IR specification
@@ -444,6 +473,6 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Loop ranges and repeated dynamic checks remain outside the fixed-index pass.
+Combining proofs at joins and inferring general induction ranges remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

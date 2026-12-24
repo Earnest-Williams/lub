@@ -87,17 +87,109 @@ systems function fast_extent(slot: i64): i64
     return 0
 end
 
-systems function fast_proven(kind: i64, index: i64, extent: i64, lo: i32, hi: i32): bool
-    if not m_mode or extent <= 0 or extent > 2147483647 then return false end
-    local op: i64 = kind
-    local value: i64 = index
-    if ir_op[index] == 38 then
-        value = ir_right[index]
-        op = op+256
+systems static range_entry: [4096]bool = {..zero}
+systems static range_reason: [8192]i32 = {..zero}
+systems static range_lo: [8192]i32 = {..zero}
+systems static range_hi: [8192]i32 = {..zero}
+systems static range_guard: i64 = -1
+systems static range_slot: i64 = -1
+systems static range_prior: i64 = -1
+systems static range_base: i64 = -1
+systems static range_start: i32 = 0
+systems static range_stop: i32 = 0
+
+systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
+    local extent: i64 = fast_extent(base)
+    if extent == 0 and (base < 0 or not ssa_promoted[base]) then return end
+    local slot: i64 = ir_left[index]
+    if ir_op[index] == 1 then
+        if not ssa_promoted[slot] then return end
+    elseif ir_op[index] ~= 2 or extent > 0 or slot < 0 then return end
+    if range_guard >= 0 and ir_op[index] == 1 and slot == range_slot then
+        local right: i64 = ir_right[range_guard]
+        local fits: bool = false
+        if ir_op[right] == 13 then
+            local view: i64 = ir_left[right]
+            fits = ir_op[view] == 1 and ir_left[view] == base
+        elseif ir_op[right] == 2 then
+            fits = ir_left[right] > 0 and ir_left[right] <= extent
+        elseif ir_op[right] == 78 then
+            local length: i64 = t_len[ir_type[ir_left[right]]]
+            fits = length > 0 and length <= extent
+        end
+        if fits then
+            range_reason[index] = 512
+            range_lo[index] = ir_span_lo[range_guard]
+            range_hi[index] = ir_span_hi[range_guard]
+            return
+        end
     end
-    if ir_op[value] ~= 2 or not integer_kind(ir_type[value]) then return false end
-    local bound: i64 = ir_left[value]
-    if bound < 0 or bound >= extent then return false end
+    if range_prior >= 0 and range_base == base and ir_op[range_prior] == ir_op[index] and ir_left[range_prior] == slot then
+        range_reason[index] = 768
+        range_lo[index] = range_start
+        range_hi[index] = range_stop
+        return
+    end
+    range_prior = index
+    range_base = base
+    range_start = lo
+    range_stop = hi
+end
+
+systems function range_analyze()
+    local n: i64 = 0
+    while n < flow_size do
+        if n == 0 then range_entry[n] = true
+        else range_entry[n] = flow_fall[n-1] < 0 end
+        n = n+1
+    end
+    n = 0
+    while n < flow_size do
+        if flow_taken[n] >= 0 then range_entry[flow_arg[n]] = true end
+        n = n+1
+    end
+    local v: i64 = 0
+    while v < ir_count do
+        range_reason[v] = 0
+        if ir_op[v] == 10 and ir_right[v] ~= 0 then range_entry[ir_right[v]] = true end
+        v = v+1
+    end
+    n = 0
+    v = 0
+    while n < flow_size do
+        if range_entry[n] then
+            range_guard = -1
+            range_prior = -1
+        end
+        local limit: i64 = ir_count
+        if n+1 < flow_size then limit = flow_begin[n+1] end
+        local unconditional: bool = true
+        while v < limit do
+            if ir_op[v] == 150 or ir_op[v] == 151 then unconditional = false end
+            if unconditional and ir_op[v] == 14 then range_access(ir_left[v], ir_right[v], ir_span_lo[v], ir_span_hi[v]) end
+            v = v+1
+        end
+        local kind: i32 = flow_kind[n]
+        local arg: i64 = flow_arg[n]
+        if kind == 21 and unconditional then range_access(limit-1, arg, flow_span_lo[n], flow_span_hi[n])
+        elseif kind == 14 and unconditional and ir_op[limit-1] == 60 then
+            local left: i64 = ir_left[limit-1]
+            if ir_op[left] == 1 and ir_type[left] == 5 and ssa_promoted[ir_left[left]] then
+                range_slot = ir_left[left]
+                range_guard = limit-1
+            end
+        elseif kind == 12 then
+            if range_guard >= 0 then
+                local rhs: i64 = ir_right[range_guard]
+                if arg == range_slot or (ir_op[rhs] == 13 and ir_op[ir_left[rhs]] == 1 and ir_left[ir_left[rhs]] == arg) then range_guard = -1 end
+            end
+            if range_prior >= 0 and (arg == range_base or (ir_op[range_prior] == 1 and ir_left[range_prior] == arg)) then range_prior = -1 end
+        end
+        n = n+1
+    end
+end
+
+systems function fast_record(op: i64, lo: i32, hi: i32, bound: i64, extent: i64): bool
     if hi <= lo or d_checks+6 > i64(#d_check_words) then day_limit() end
     d_check_words[d_checks] = i32(active_function)
     d_check_words[d_checks+1] = i32(op)
@@ -107,6 +199,25 @@ systems function fast_proven(kind: i64, index: i64, extent: i64, lo: i32, hi: i3
     d_check_words[d_checks+5] = i32(extent)
     d_checks = d_checks+6
     return true
+end
+
+systems function fast_proven(kind: i64, index: i64, extent: i64, lo: i32, hi: i32): bool
+    if not m_mode then return false end
+    if range_reason[index] ~= 0 then
+        d_ranges = true
+        return fast_record(kind+i64(range_reason[index]), lo, hi, i64(range_lo[index]), i64(range_hi[index]))
+    end
+    if extent <= 0 or extent > 2147483647 then return false end
+    local op: i64 = kind
+    local value: i64 = index
+    if ir_op[index] == 38 then
+        value = ir_right[index]
+        op = op+256
+    end
+    if ir_op[value] ~= 2 or not integer_kind(ir_type[value]) then return false end
+    local bound: i64 = ir_left[value]
+    if bound < 0 or bound >= extent then return false end
+    return fast_record(op, lo, hi, bound, extent)
 end
 
 systems function fast_index(slot: i64, site: i64, proven: bool)

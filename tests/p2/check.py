@@ -173,7 +173,7 @@ def check_removal(seed, compiler, image):
     baseline.write_bytes(run([seed], b''.join(sources))[0])
     baseline.chmod(0o700)
 
-    def compare(source, count, status=0):
+    def compare(source, count, status=0, trap_at=None):
         module = p2_module.emit(compiler, source)
         text = module.print()
         assert text.count('check-log ') == count
@@ -196,7 +196,8 @@ def check_removal(seed, compiler, image):
         branch = bytes.fromhex('48 39 d1 0f 82')
         assert code[0].count(branch) - code[1].count(branch) == count
         if status:
-            assert outputs[1] == (b'', b'lub1: index out of bounds at byte %d\n' % source.rindex(b'['))
+            site = source.rindex(b'[') if trap_at is None else trap_at
+            assert outputs[1] == (b'', b'lub1: index out of bounds at byte %d\n' % site)
         if not count:
             assert code[0] == code[1]
         return text
@@ -240,6 +241,47 @@ end
     places = compare((ROOT / 'tests/p2/places.lub').read_bytes(), 4)
     assert 'check-log ptr.index.chk ' in places and 'check-log array.index.chk ' in places
     print('P2 fixed-index check logs, machine-code removals, retained traps and forged records passed')
+
+    loop = (ROOT / 'tests/p2/ranges.lub').read_bytes()
+    text = compare(loop, 6)
+    assert text.count('pass bounds-v2 reason prior') == 2
+    assert 'cmp.lt ' in text
+    reject_module(text.replace('cmp.lt ', 'cmp.le ', 1))
+    assert text.count('pass bounds-v2 reason guard 6:11-6:17') == 3
+    assert 'check-log index.addr span 8:9-8:13' in text
+    reject_module(text.replace('guard 6:11', 'guard 6:12', 1))
+    reject_module(text.replace('reason guard', 'reason prior', 1))
+    tag = b'bounds-v2\0'
+    damaged = bytearray(image.read_bytes())
+    damaged[damaged.index(tag)+len(tag)+16] ^= 1
+    image.write_bytes(damaged)
+    assert b'native check log' in run(command, text.encode(), status=1)[1]
+
+    def dynamic(body, count=0, status=0):
+        return compare(prefix+b'local v = a:view() local i: usize = 0\n'+body+b'\nend\n', count, status)
+
+    text = dynamic(b'v[i] = v[i]+1 return v[i]-1', 2)
+    assert text.count('pass bounds-v2 reason prior 5:1-5:5') == 2
+    reject_module(text.replace('prior 5:1-5:5', 'prior 5:8-5:12', 1))
+    dynamic(b'return v[i]+v[i]', 1)
+    first = prefix+b'local v = a:view() local i: usize = 4 return v[i]+v[i]\nend\n'
+    compare(first, 1, 134, first.index(b'[i]'))
+    dynamic(b'return v[0]+v[0]', 1)
+    dynamic(b'while i < 4 do a[i] = 0 i = i+1 end return 0', 1)
+    dynamic(b'while i < 5 do a[i] = 0 i = i+1 end return 0', 0, 134)
+    dynamic(b'while i < #v do i = 4 return v[i] end return 0', 0, 134)
+    dynamic(b'while i < #v do v = v:sub(0, 0) return v[i] end return 0', 0, 134)
+    dynamic(b'local x = v[i] i = 4 return x+v[i]', 0, 134)
+    dynamic(b'local x = v[i] v = v:sub(0, 0) return x+v[i]', 0, 134)
+    dynamic(b'local p = &i local x = v[i] p.* = 4 return x+v[i]', 0, 134)
+    dynamic(b'local w = a:sub(0, 0) if i < #v then return w[i] end return 0', 0, 134)
+    dynamic(b'i = 4 if i < #v then v[i] = 0 end return v[i]', 1, 134)
+    dynamic(b'i = 4 local x = false and v[i] == 0 return v[i]', 0, 134)
+    dynamic(b'i = 4 if i <= #v then return v[i] end return 0', 0, 134)
+    dynamic(b'while i < #v do i = i+1 end return v[i]', 0, 134)
+    dynamic(b'local x = v[i] if i == 0 then i = 4 end return x+v[i]', 0, 134)
+    dynamic(b'local j: i32 = -1 if j < 4 then return a[j] end return 0', 0, 134)
+    print('P2 guard and prior-access proofs, invalidation and trap sites passed')
 
 
 def span_cases(compiler):

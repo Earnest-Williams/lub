@@ -1031,6 +1031,7 @@ systems function ssa_verify(): bool
 end
 
 systems function flow_emit(fn: i64)
+    if m_mode then range_analyze() end
     local frame: i64 = fast_entry(fn)
     local slots: i64 = local_count
     local_count = 0

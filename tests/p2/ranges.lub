@@ -1,0 +1,22 @@
+--!lub
+systems static a: [4]i32 = {10, 20, 30, 40}
+systems function sum(v: []i32): i32
+    local i: usize = 0
+    local total: i32 = 0
+    while i < #v do
+        total = total + v[i]
+        v[i] = v[i]+1
+        i = i+1
+    end
+    return total
+end
+systems function bump(v: []i32, i: usize): i32
+    v[i] = v[i]+1
+    return v[i]
+end
+systems function main(): i32
+    if sum(a:sub(0, 0)) ~= 0 then return 1 end
+    if sum(a:view()) ~= 100 then return 2 end
+    if bump(a:view(), 3) ~= 42 then return 3 end
+    return a[0]-11
+end

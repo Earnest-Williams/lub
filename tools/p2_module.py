@@ -135,12 +135,43 @@ def check_log(layouts, functions):
         if operand[1] == 2 and 0 <= operand[3] < length:
             return fn.number, op, *span, operand[3], length
 
+    def access(op, index, slot, span):
+        nonlocal prior
+        size = extent(slot)
+        fixed = prove(op, index, size, span)
+        if fixed or conditional:
+            return fixed
+        _, source, _, arg, *_ = values[index]
+        if not size and slot in addressed:
+            return
+        if source == 1 and arg not in addressed:
+            key = slot, arg, None
+            if guard and guard[0] == arg:
+                _, view, upper, witness = guard
+                if view == slot or 0 < upper <= size:
+                    return fn.number, op+512, *span, *witness
+        elif source == 2 and not size and arg >= 0:
+            key = slot, None, arg
+        else:
+            return
+        if prior and prior[0] == key:
+            return fn.number, op+768, *span, *prior[1]
+        prior = key, span
+
     for fn in functions:
+        addressed = {a for b in fn.blocks for _, op, _, a, *_ in b.values if op == 22}
+        targets = {row[2 if row[0] == 'unwind' else 1] for b in fn.blocks
+                   for row in b.versions if row[0] in ('taken', 'unwind')}
+        guard = prior = None
         for block in fn.blocks:
+            if block.number in targets or (block.number and fn.blocks[block.number-1].exit[3] < 0):
+                guard = prior = None
+            conditional = False
             values = {row[0]: row for row in block.values}
             for (_, op, _, a, b, _, _), span in zip(block.values, block.spans):
+                conditional |= op in (150, 151)
                 if op == 14:
-                    yield prove(op, a, extent(b), span)
+                    yield access(op, a, b, span)
                 elif op in (32, 72):
                     ty = values[a][2]
                     if op == 72:
@@ -149,7 +180,31 @@ def check_log(layouts, functions):
                 else:
                     yield None
             kind, slot = block.exit[:2]
-            yield prove(kind, block.values[-1][0], extent(slot), block.spans[-1]) if kind == 21 else None
+            yield access(kind, block.values[-1][0], slot, block.spans[-1]) if kind == 21 else None
+            if kind == 12:
+                if guard and slot in guard[:2]:
+                    guard = None
+                if prior and slot in prior[0][:2]:
+                    prior = None
+            if kind == 14 and not conditional and block.values[-1][1] == 60:
+                left, right = (values[v] for v in block.values[-1][3:5])
+                if left[1:3] == (1, 5) and left[3] not in addressed:
+                    view, upper = None, 0
+                    if right[1] == 13 and values[right[3]][1] == 1:
+                        view = values[right[3]][3]
+                    elif right[1] == 2:
+                        upper = right[3]
+                    elif right[1] == 78:
+                        upper = layouts.shape(values[right[3]][2], 3)[1]
+                    guard = left[3], view, upper, block.spans[-2]
+
+
+def ordered_checks(layouts, functions, orders):
+    entries = check_log(layouts, functions)
+    for fn, order in zip(functions, orders):
+        blocks = [[next(entries) for _ in b.spans] for b in fn.blocks]
+        for n in order:
+            yield from blocks[n]
 
 
 def debug_checks(image):
@@ -166,13 +221,16 @@ def debug_checks(image):
             require(records is None and kind == 1 and flags == 0 and offset+length <= len(image), 'check section')
             data = image[offset:offset+length]
             tag, _, payload = data.partition(b'\0')
-            require(tag == b'fixed-index-v1' and payload and len(payload) % 24 == 0, 'check log format')
+            require(payload and len(payload) % 24 == 0, 'check log format')
             records = list(struct.iter_unpack('<6I', payload))
+            dynamic = any(row[1] >= 512 for row in records)
+            require(tag == (b'bounds-v2' if dynamic else b'fixed-index-v1'), 'check log version')
     return records or []
 
 
 def verify_checks(image, ir, delta):
-    expected = [(fn, op, lo+delta, hi+delta, bound, length)
+    expected = [(fn, op, lo+delta, hi+delta,
+                 bound+delta if op >= 512 else bound, length+delta if op >= 512 else length)
                 for fn, op, lo, hi, bound, length in filter(None, check_log(*ir))]
     require(debug_checks(image) == expected, 'native check log')
 
@@ -211,7 +269,7 @@ class Module:
         declarations = validate(self.ir, self.declarations)
         permutations = iter(orders)
         annotations = Contracts(self.ir).annotations(ordered)
-        checks = check_log(layouts, ordered)
+        checks = ordered_checks(layouts, functions, orders)
         ranges = iter(span for f in ordered for b in f.blocks for span in b.spans)
         for row in render((layouts, ordered)).splitlines():
             if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
@@ -234,9 +292,13 @@ class Module:
                 _, code, lo, hi, bound, length = entry
                 op = code % 256
                 name = 'index.addr' if op == 21 else OPS[op]
-                reason = 'mask' if code >= 256 else 'constant'
-                out.append(f'check-log {name} span {self.position(lo)}-{self.position(hi)}'
-                           f' pass fixed-index-v1 reason {reason} {bound} < extent {length}')
+                if code >= 512:
+                    reason = 'guard' if code < 768 else 'prior'
+                    proof = f'bounds-v2 reason {reason} {self.position(bound)}-{self.position(length)}'
+                else:
+                    reason = 'mask' if code >= 256 else 'constant'
+                    proof = f'fixed-index-v1 reason {reason} {bound} < extent {length}'
+                out.append(f'check-log {name} span {self.position(lo)}-{self.position(hi)} pass {proof}')
             if row.startswith(('func ', 'nopoll func ')):
                 out.append('layout ' + ' '.join(map(str, next(permutations))))
         return '\n'.join(out)+'\n'
