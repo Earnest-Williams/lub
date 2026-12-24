@@ -317,6 +317,33 @@ end
     compare(overflow, 1, 134, overflow.index(b'+'), b"i32 overflow '+'")
     print('P2 all-path joins, induction ranges, affine indices and invalidations passed')
 
+    source = (ROOT / 'tests/p2/multi_bounds.lub').read_bytes()
+    text = compare(source, 4)
+    assert text.count('reason induction [0,11]') == 2
+    assert text.count('reason join ') == 2
+    for old, new in [('cmp.le ', 'cmp.ge '), ('cmp.ge ', 'cmp.le '),
+                     ('induction [0,11]', 'induction [0,10]'), ('join 32:26', 'join 32:27')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+
+    dynamic(b'local j: usize = 1 local x = v[i]+v[j] i = 4 return x+v[j]+v[i]', 1, 134)
+    dynamic(b'local w = a:view() local x = v[i]+w[i] v = v:sub(0, 0) return x+w[i]+v[i]', 1, 134)
+    dynamic(b'local w = a:view() if i < #v then if i < #w then return v[i]+w[i] end end return 1', 2)
+    dynamic(b'local j: i32 = 0 while j < 2 do local k: i32 = 0 while k < 2 do '
+            b'j = 4 a[j*2+k] = 1 k = k+1 end j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 2 do local k: i32 = 0 while k < 3 do '
+            b'a[j*2+k] = 1 k = k+1 end j = j+1 end return 0', 0, 134)
+    dynamic(b'local step: usize = 2 while i <= 3 do a[i] = 1 i = i+step end return 0', 1)
+    dynamic(b'local step: i32 = -1 local j: i32 = 0 while j < 4 do a[j] = 1 j = j+step end return 0', 0, 134)
+    dynamic(b'local step: i32 = 1 if step <= 0 then return 1 end local j: i32 = 0 '
+            b'while j < 4 do a[j] = 1 step = -1 j = j+step end return 0', 0, 134)
+    dynamic(b'local step: i32 = 1 local p = &step if step <= 0 then return 1 end local j: i32 = 0 '
+            b'while j < 4 do a[j] = 1 p.* = -1 j = j+step end return 0', 0, 134)
+    indices = b''.join(b'local k%d: usize = 0 ' % n for n in range(17))
+    reads = b'+'.join(b'v[k%d]' % n for n in range(17))
+    dynamic(indices+b'return '+reads+b'+v[k0]+v[k16]', 1)
+    print('P2 nested indices, symbolic strides, concurrent proofs and capacity fallback passed')
+
 
 def span_cases(compiler):
     def slices(source):

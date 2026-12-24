@@ -90,47 +90,126 @@ end
 systems static range_reason: [8192]i32 = {..zero}
 systems static range_lo: [8192]i32 = {..zero}
 systems static range_hi: [8192]i32 = {..zero}
-systems static range_guard: i64 = -1
-systems static range_slot: i64 = -1
-systems static range_prior: i64 = -1
-systems static range_base: i64 = -1
-systems static range_start: i32 = 0
-systems static range_stop: i32 = 0
-
 systems static range_seen: [4096]bool = {..zero}
 systems static range_forward: [4096]i64 = {..zero}
 systems static range_back: [4096]i64 = {..zero}
-systems static range_guards: [4096]i64 = {..zero}
-systems static range_priors: [4096]i64 = {..zero}
-systems static range_bases: [4096]i64 = {..zero}
-systems static range_starts: [4096]i32 = {..zero}
-systems static range_stops: [4096]i32 = {..zero}
-systems static range_merged: [4096]bool = {..zero}
-systems static range_join: bool = false
+systems static range_block: i64 = 0
+systems static range_count: [4096]i64 = {..zero}
+systems static fact_kind: [65536]i32 = {..zero}
+systems static fact_value: [65536]i64 = {..zero}
+systems static fact_base: [65536]i64 = {..zero}
+systems static fact_start: [65536]i32 = {..zero}
+systems static fact_stop: [65536]i32 = {..zero}
+systems static fact_join: [65536]bool = {..zero}
 systems static iv_valid: [8192]bool = {..zero}
 systems static iv_low: [8192]i64 = {..zero}
 systems static iv_high: [8192]i64 = {..zero}
+systems static term_kind: [8192]i32 = {..zero}
+systems static term_low: [8192]i64 = {..zero}
+systems static term_high: [8192]i64 = {..zero}
+
+systems function fact_copy(dst: i64, src: i64)
+    fact_kind[dst] = fact_kind[src]
+    fact_value[dst] = fact_value[src]
+    fact_base[dst] = fact_base[src]
+    fact_start[dst] = fact_start[src]
+    fact_stop[dst] = fact_stop[src]
+    fact_join[dst] = fact_join[src]
+end
+
+systems function fact_find(kind: i32, value: i64, base: i64): i64
+    local i: i64 = range_block*16
+    while i < range_block*16+range_count[range_block] do
+        if fact_kind[i] == kind and fact_base[i] == base then
+            local old: i64 = fact_value[i]
+            if old == value or (kind == 2 and ir_op[old] == ir_op[value] and ir_left[old] == ir_left[value]) then return i end
+        end
+        i = i+1
+    end
+    return -1
+end
+
+systems function fact_add(kind: i32, value: i64, base: i64, lo: i32, hi: i32)
+    if range_count[range_block] >= 16 or fact_find(kind, value, base) >= 0 then return end
+    local i: i64 = range_block*16+range_count[range_block]
+    fact_kind[i] = kind
+    fact_value[i] = value
+    fact_base[i] = base
+    fact_start[i] = lo
+    fact_stop[i] = hi
+    fact_join[i] = false
+    range_count[range_block] = range_count[range_block]+1
+end
+
+systems function fact_forget(slot: i64)
+    local i: i64 = range_block*16
+    local keep: i64 = i
+    while i < range_block*16+range_count[range_block] do
+        local v: i64 = fact_value[i]
+        local drop: bool = fact_base[i] == slot
+        if fact_kind[i] == 1 then
+            local rhs: i64 = ir_right[v]
+            if ir_op[rhs] == 13 and ir_op[ir_left[rhs]] == 1 and ir_left[ir_left[rhs]] == slot then drop = true end
+        elseif fact_kind[i] == 2 and ir_op[v] == 1 and ir_left[v] == slot then drop = true end
+        if not drop then
+            if keep ~= i then fact_copy(keep, i) end
+            keep = keep+1
+        end
+        i = i+1
+    end
+    range_count[range_block] = keep-range_block*16
+end
 
 systems function range_send(dest: i64)
+    local i: i64 = 0
     if not range_seen[dest] then
         range_seen[dest] = true
-        range_guards[dest] = range_guard
-        range_priors[dest] = range_prior
-        range_bases[dest] = range_base
-        range_starts[dest] = range_start
-        range_stops[dest] = range_stop
-        range_merged[dest] = range_join
+        range_count[dest] = range_count[range_block]
+        while i < range_count[dest] do
+            fact_copy(dest*16+i, range_block*16+i)
+            i = i+1
+        end
         return
     end
-    if range_guards[dest] ~= range_guard then range_guards[dest] = -1 end
-    local prev: i64 = range_priors[dest]
-    if prev < 0 or range_prior < 0 or range_bases[dest] ~= range_base or ir_op[prev] ~= ir_op[range_prior] or ir_left[prev] ~= ir_left[range_prior] then
-        range_priors[dest] = -1
-    else
-        if range_start < range_starts[dest] then range_starts[dest] = range_start end
-        if range_stop > range_stops[dest] then range_stops[dest] = range_stop end
-        range_merged[dest] = true
+    local keep: i64 = dest*16
+    i = keep
+    while i < dest*16+range_count[dest] do
+        local other: i64 = fact_find(fact_kind[i], fact_value[i], fact_base[i])
+        if other >= 0 then
+            fact_copy(keep, i)
+            if fact_kind[i] == 2 then
+                if fact_start[other] < fact_start[keep] then fact_start[keep] = fact_start[other] end
+                if fact_stop[other] > fact_stop[keep] then fact_stop[keep] = fact_stop[other] end
+                fact_join[keep] = true
+            end
+            keep = keep+1
+        end
+        i = i+1
     end
+    range_count[dest] = keep-dest*16
+end
+
+systems function range_loop(head: i64, back: i64): bool
+    if back <= head then return false end
+    local n: i64 = head+1
+    while n <= back do
+        if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return false end
+        if flow_kind[n] == 12 then fact_forget(flow_arg[n]) end
+        n = n+1
+    end
+    return true
+end
+
+systems function range_sign(test: i64, truth: bool)
+    local op: i32 = ir_op[test]
+    if op ~= 60 and op ~= 62 and op ~= 132 and op ~= 133 then return end
+    local left: i64 = ir_left[test]
+    local right: i64 = ir_right[test]
+    if ir_op[left] ~= 1 or ir_op[right] ~= 2 or ir_left[right] ~= 0 then return end
+    local slot: i64 = ir_left[left]
+    if not ssa_promoted[slot] or not integer_kind(ir_type[left]) then return end
+    if (truth and (op == 62 or op == 133)) or (not truth and (op == 60 or op == 132)) then fact_add(3, 0, slot, 0, 0)
+    else fact_add(4, 0, slot, 0, 0) end
 end
 
 systems function iv_constant(v: i64): bool
@@ -153,13 +232,26 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
     local step: i64 = 0
     n = head+1
     while n <= back do
-        if range_forward[n] < head or range_back[n] ~= -1 then return false end
+        if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return false end
         if flow_kind[n] == 12 and flow_arg[n] == slot then
             local update: i64 = flow_begin[n+1]-1
             if step ~= 0 or (ir_op[update] ~= 43 and ir_op[update] ~= 45) then return false end
             local load: i64 = ir_left[update]
-            if ir_op[load] ~= 1 or ir_left[load] ~= slot or not iv_constant(ir_right[update]) then return false end
-            step = ir_left[ir_right[update]]
+            if ir_op[load] ~= 1 or ir_left[load] ~= slot then return false end
+            local delta: i64 = ir_right[update]
+            if iv_constant(delta) then step = ir_left[delta]
+            elseif ir_op[delta] == 1 then
+                local stride: i64 = ir_left[delta]
+                if not ssa_promoted[stride] or stride == slot then return false end
+                local stride_pos: i64 = head+1
+                while stride_pos <= back do
+                    if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return false end
+                    stride_pos = stride_pos+1
+                end
+                if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
+                elseif fact_find(4, 0, stride) >= 0 then step = -1
+                else return false end
+            else return false end
             if ir_op[update] == 45 then step = -step end
             if (up and step <= 0) or (not up and step >= 0) then return false end
         end
@@ -181,72 +273,91 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
     return true
 end
 
-systems function iv_access(index: i64, extent: i64): bool
-    local low: i64 = iv_low[range_guard]
-    local high: i64 = iv_high[range_guard]
-    local value: i64 = index
-    local op: i32 = ir_op[value]
-    if op == 43 or op == 45 then
-        if not iv_constant(ir_right[value]) then return false end
-        local shift: i64 = ir_left[ir_right[value]]
-        if op == 45 then shift = -shift end
-        low = low+shift
-        high = high+shift
-        value = ir_left[value]
+systems function range_term(v: i64)
+    term_kind[v] = 0
+    local op: i32 = ir_op[v]
+    local a: i64 = ir_left[v]
+    local b: i64 = ir_right[v]
+    if iv_constant(v) then
+        term_kind[v] = 1
+        term_low[v] = a
+        term_high[v] = a
+    elseif op == 1 then
+        local i: i64 = range_block*16
+        while i < range_block*16+range_count[range_block] do
+            local test: i64 = fact_value[i]
+            if fact_kind[i] == 1 and fact_base[i] == a and iv_valid[test] then
+                term_kind[v] = 2
+                term_low[v] = iv_low[test]
+                term_high[v] = iv_high[test]
+                return
+            end
+            i = i+1
+        end
+    elseif op == 43 or op == 45 or op == 42 then
+        if term_kind[a] == 0 or term_kind[b] == 0 or (term_kind[a] == 1 and term_kind[b] == 1) then return end
+        local low: i64 = 0
+        local high: i64 = 0
+        if op == 43 then
+            low = term_low[a]+term_low[b]
+            high = term_high[a]+term_high[b]
+        elseif op == 45 then
+            low = term_low[a]-term_high[b]
+            high = term_high[a]-term_low[b]
+        elseif term_kind[b] == 1 and term_low[b] > 0 then
+            low = term_low[a]*term_low[b]
+            high = term_high[a]*term_low[b]
+        else return end
+        if low < -2147483647 or high > 2147483647 then return end
+        term_kind[v] = 2
+        term_low[v] = low
+        term_high[v] = high
     end
-    if ir_op[value] == 42 then
-        if not iv_constant(ir_right[value]) then return false end
-        local scale: i64 = ir_left[ir_right[value]]
-        if scale <= 0 then return false end
-        low = low+iv_low[range_guard]*(scale-1)
-        high = high+iv_high[range_guard]*(scale-1)
-        value = ir_left[value]
-    end
-    if ir_op[value] ~= 1 or ir_left[value] ~= range_slot or low < 0 or high >= extent then return false end
-    range_reason[index] = 1280
-    range_lo[index] = i32(low)
-    range_hi[index] = i32(high)
-    return true
 end
 
 systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
     local extent: i64 = fast_extent(base)
     if extent == 0 and (base < 0 or not ssa_promoted[base]) then return end
-    if range_guard >= 0 and iv_valid[range_guard] and iv_access(index, extent) then return end
+    if term_kind[index] == 2 and term_low[index] >= 0 and term_high[index] < extent then
+        range_reason[index] = 1280
+        range_lo[index] = i32(term_low[index])
+        range_hi[index] = i32(term_high[index])
+        return
+    end
     local slot: i64 = ir_left[index]
     if ir_op[index] == 1 then
         if not ssa_promoted[slot] then return end
+        local i: i64 = range_block*16
+        while i < range_block*16+range_count[range_block] do
+            local test: i64 = fact_value[i]
+            if fact_kind[i] == 1 and fact_base[i] == slot and not iv_valid[test] then
+                local right: i64 = ir_right[test]
+                local fits: bool = false
+                if ir_op[right] == 13 then
+                    local view: i64 = ir_left[right]
+                    fits = ir_op[view] == 1 and ir_left[view] == base
+                elseif ir_op[right] == 2 then
+                    fits = ir_left[right] > 0 and ir_left[right] <= extent
+                elseif ir_op[right] == 78 then
+                    local length: i64 = t_len[ir_type[ir_left[right]]]
+                    fits = length > 0 and length <= extent
+                end
+                if fits then
+                    range_reason[index] = 512
+                    range_lo[index] = ir_span_lo[test]
+                    range_hi[index] = ir_span_hi[test]
+                    return
+                end
+            end
+            i = i+1
+        end
     elseif ir_op[index] ~= 2 or extent > 0 or slot < 0 then return end
-    if range_guard >= 0 and not iv_valid[range_guard] and ir_op[index] == 1 and slot == range_slot then
-        local right: i64 = ir_right[range_guard]
-        local fits: bool = false
-        if ir_op[right] == 13 then
-            local view: i64 = ir_left[right]
-            fits = ir_op[view] == 1 and ir_left[view] == base
-        elseif ir_op[right] == 2 then
-            fits = ir_left[right] > 0 and ir_left[right] <= extent
-        elseif ir_op[right] == 78 then
-            local length: i64 = t_len[ir_type[ir_left[right]]]
-            fits = length > 0 and length <= extent
-        end
-        if fits then
-            range_reason[index] = 512
-            range_lo[index] = ir_span_lo[range_guard]
-            range_hi[index] = ir_span_hi[range_guard]
-            return
-        end
-    end
-    if range_prior >= 0 and range_base == base and ir_op[range_prior] == ir_op[index] and ir_left[range_prior] == slot then
-        if range_join then range_reason[index] = 1024 else range_reason[index] = 768 end
-        range_lo[index] = range_start
-        range_hi[index] = range_stop
-        return
-    end
-    range_join = false
-    range_prior = index
-    range_base = base
-    range_start = lo
-    range_stop = hi
+    local prior: i64 = fact_find(2, index, base)
+    if prior >= 0 then
+        if fact_join[prior] then range_reason[index] = 1024 else range_reason[index] = 768 end
+        range_lo[index] = fact_start[prior]
+        range_hi[index] = fact_stop[prior]
+    else fact_add(2, index, base, lo, hi) end
 end
 
 systems function range_analyze()
@@ -277,46 +388,36 @@ systems function range_analyze()
     n = 0
     v = 0
     while n < flow_size do
-        if range_seen[n] and range_back[n] == -1 then
-            range_guard = range_guards[n]
-            if range_guard >= 0 then range_slot = ir_left[ir_left[range_guard]] end
-            range_prior = range_priors[n]
-            range_base = range_bases[n]
-            range_start = range_starts[n]
-            range_stop = range_stops[n]
-            range_join = range_merged[n]
-        else
-            range_guard = -1
-            range_prior = -1
-        end
+        range_block = n
+        if not range_seen[n] or (range_back[n] ~= -1 and not range_loop(n, range_back[n])) then range_count[n] = 0 end
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
         local unconditional: bool = true
         while v < limit do
             if ir_op[v] == 150 or ir_op[v] == 151 then unconditional = false end
+            if unconditional then range_term(v) end
             if unconditional and ir_op[v] == 14 then range_access(ir_left[v], ir_right[v], ir_span_lo[v], ir_span_hi[v]) end
             v = v+1
         end
         local kind: i32 = flow_kind[n]
         local arg: i64 = flow_arg[n]
-        if flow_taken[n] >= 0 and arg > n then range_send(arg) end
+        if flow_taken[n] >= 0 and arg > n then
+            local saved: i64 = range_count[n]
+            if unconditional and (kind == 14 or kind == 18) then range_sign(limit-1, kind == 18) end
+            range_send(arg)
+            range_count[n] = saved
+            if unconditional and (kind == 14 or kind == 18) then range_sign(limit-1, kind == 14) end
+        end
         if kind == 21 and unconditional then range_access(limit-1, arg, flow_span_lo[n], flow_span_hi[n])
         elseif kind == 14 and unconditional and (ir_op[limit-1] == 60 or ir_op[limit-1] == 62 or ir_op[limit-1] == 132 or ir_op[limit-1] == 133) then
             local left: i64 = ir_left[limit-1]
             if ir_op[left] == 1 and ssa_promoted[ir_left[left]] then
                 iv_valid[limit-1] = iv_analyze(n, limit-1, ir_left[left])
                 if iv_valid[limit-1] or (ir_type[left] == 5 and ir_op[limit-1] == 60) then
-                    range_slot = ir_left[left]
-                    range_guard = limit-1
+                    fact_add(1, limit-1, ir_left[left], 0, 0)
                 end
             end
-        elseif kind == 12 then
-            if range_guard >= 0 then
-                local rhs: i64 = ir_right[range_guard]
-                if arg == range_slot or (ir_op[rhs] == 13 and ir_op[ir_left[rhs]] == 1 and ir_left[ir_left[rhs]] == arg) then range_guard = -1 end
-            end
-            if range_prior >= 0 and (arg == range_base or (ir_op[range_prior] == 1 and ir_left[range_prior] == arg)) then range_prior = -1 end
-        end
+        elseif kind == 12 then fact_forget(arg) end
         if flow_fall[n] >= 0 then range_send(n+1) end
         n = n+1
     end

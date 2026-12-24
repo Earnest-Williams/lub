@@ -1,0 +1,41 @@
+--!lub
+systems static data: [12]i32 = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+
+systems function grid(step: i32): i32
+    if step <= 0 then return 0 end
+    local total: i32 = 0
+    local row: i32 = 0
+    while row < 3 do
+        local col: i32 = 0
+        while col < 4 do
+            total = total+data[row*4+col]
+            col = col+step
+        end
+        row = row+1
+    end
+    return total
+end
+
+systems function reverse(step: i32): i32
+    if step >= 0 then return 0 end
+    local total: i32 = 0
+    local index: i32 = 11
+    while index >= 0 do
+        total = total+data[index]
+        index = index+step
+    end
+    return total
+end
+
+systems function pair(a: []i32, b: []i32, i: usize, j: usize, flag: bool): i32
+    local total: i32 = 0
+    if flag then total = a[i]+b[j] else total = b[j]+a[i] end
+    return total-a[i]-b[j]
+end
+
+systems function main(): i32
+    if grid(2) ~= 36 or grid(1) ~= 78 or grid(0) ~= 0 then return 1 end
+    if reverse(-2) ~= 42 or reverse(-1) ~= 78 then return 2 end
+    if pair(data:view(), data:sub(1, 5), 3, 1, true) ~= 0 then return 3 end
+    return pair(data:view(), data:sub(1, 5), 3, 1, false)
+end

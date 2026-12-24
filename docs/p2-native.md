@@ -410,39 +410,60 @@ The `bounds-v2` pass handles two more cases for `index.chk` and
 - A true fallthrough from `i < #v` proves that a `usize` local `i` is
   within the same view `v`. A positive constant or fixed array length
   on the right can also prove an access to a fixed array at least that
-  long. A loop back edge clears the fact before the next test. Each
-  iteration gets a fresh proof, including after an index increment.
+  long. Updating the index invalidates this fact. The next iteration
+  gets a fresh proof from the loop test.
 - A successful read or destination check proves a subsequent access
   to the same collection at the same local index or nonnegative view
   constant. The first check remains in place. Only the comparison and
   trap path disappear. Loads, stores and index evaluation still run.
 
 The `bounds-v3` pass combines facts across forward edges. Each block
-receives at most one guard and one prior access. A guard survives a
+tracks up to 16 simultaneous comparisons, stride signs and prior
+accesses in total. When all slots are occupied, new facts are ignored
+and accesses without a proof keep their checks. A guard survives a
 join only when every incoming edge carries the same comparison. A
 prior access can come from different instructions on different paths,
 provided every edge proves the same collection and local index or
 constant. A missing proof on any edge discards the fact. The join
 record covers the source range from the earliest supporting access
 through the latest. The verifier reconstructs each predecessor's
-contribution before accepting that range. Back edges and unwind entries
-clear incoming facts.
+contribution before accepting that range.
+
+At a loop header the compiler scans the body through its back edge
+and discards incoming facts that depend on any local written in the
+loop. This includes writes in nested loops and conditional branches.
+An outer index can therefore retain its range throughout an inner
+loop that leaves it unchanged. An unwind entry, multiple back edges
+or a jump into the body from outside the loop clears incoming facts.
 
 For a loop with one back edge, the pass also recognizes an integer
 local initialized to a constant on the incoming path and updated by
-one checked addition or subtraction of a nonzero constant. The header
+one checked addition or subtraction. The header
 compares that local on the left with a constant using `<`, `<=`, `>`
 or `>=`. The step must point toward the bound. The pass rejects
-alternate entries, nested back edges, additional updates and wrapping
+alternate entries, crossing back edges, additional updates and wrapping
 arithmetic. It restricts the magnitudes of constants used in these
 proofs to at most 2³¹−1 so the proof arithmetic fits in signed 64 bits.
 
-The native pass rounds the last possible value toward the initializer
+For a runtime stride the operand must be a promoted local or parameter
+that the loop never writes. An unsigned operand is nonnegative. For a
+signed operand the pass needs a comparison with zero establishing the
+sign along every incoming path. For example, after `if step <= 0 then
+return 0 end`, a checked `i = i+step` can only increase `i` on success.
+The interval includes every integer between the initializer and the
+last value allowed by the guard. This conservative bound permits a
+zero stride without assuming progress. The emitted step and loop poll
+are unchanged.
+
+For constant steps the native pass rounds the last possible value toward the initializer
 to match the stride. The independent reader computes the endpoints
 with Python's `range`. For example, starting at zero and adding two
 while `i <= 7` gives the interval [0, 6]. Both `a[i]` and `a[i+1]` fit
-an eight-element array. The pass also handles `i * scale + offset` with
-a positive constant scale and a checked constant addition or subtraction.
+an eight-element array. Checked sums and differences can combine
+multiple induction ranges. Multiplication by a positive literal on
+the right scales a range. For example, `row*4+col` covers [0, 11] when
+`row` covers [0, 2] and `col` covers [0, 3]. Intermediate endpoints
+must remain within the same magnitude limit as the constants.
 The entire resulting interval must fit the fixed array. The update and
 index arithmetic retain their own overflow checks.
 
@@ -502,6 +523,7 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Symbolic strides, nested induction and multiple simultaneous facts remain open.
+Runtime array pitch, arbitrary symbolic loop endpoints and multiple updates
+to the same induction variable remain outside the interval analysis.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.
