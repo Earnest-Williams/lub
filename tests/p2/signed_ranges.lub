@@ -1,0 +1,58 @@
+--!lub
+systems static a: [17]i32 = {..zero}
+
+systems function polynomial(flag: bool): i32
+    local i: i32 = -1
+    local count: i32 = 0
+    while i < 5 do
+        a[i*i] = i
+        a[i*i-2*i+1] = i
+        count = count+1
+        if flag then i = i*i-i+1 else i = i*i+2 end
+    end
+    local j: i32 = 1
+    while j > -5 do
+        a[j+4] = j
+        count = count+1
+        j = -j*j+j-1
+    end
+    return count
+end
+
+systems function divide(d: i32): i32
+    if d < 2 then return 0 end
+    local i: i32 = -15
+    local count: i32 = 0
+    while i < 0 do
+        a[quot(i, d)+7] = i
+        a[i//d+8] = i
+        count = count+1
+        i = quot(i, d)
+    end
+    local j: i32 = 15
+    while j > 0 do
+        a[j] = j
+        count = count+1
+        j = j//d
+    end
+    return count
+end
+
+systems function reverse(d: i32): i32
+    if d > -2 then return 0 end
+    local i: i32 = -7
+    while i < 0 do
+        a[i//d] = i
+        i = quot(i, d)
+    end
+    return i
+end
+
+systems function main(): i32
+    if polynomial(true) ~= 5 then return 1 end
+    if polynomial(false) ~= 5 then return 2 end
+    if divide(2) ~= 8 then return 3 end
+    if divide(3) ~= 6 then return 4 end
+    if reverse(-2) ~= 3 then return 5 end
+    return 0
+end

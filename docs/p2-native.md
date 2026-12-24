@@ -445,13 +445,13 @@ index can retain its range throughout an inner loop that leaves it
 unchanged. Unwind entries, crossing edges and jumps from outside
 into the body invalidate incoming facts.
 
-The header compares an integer local on
-the left with an endpoint using `<`, `<=`, `>` or `>=`. Either endpoint
+The header compares an integer local on the left with an endpoint
+using `<`, `<=`, `>` or `>=`. Either endpoint
 can depend on runtime inputs. The pass learns one-sided bounds from
 comparisons on both outgoing edges. For an ascending loop it needs a
 lower bound on the initializer and an upper bound on the endpoint.
 For a descending loop it needs the opposite pair. It evaluates checked
-sums, differences and products of bounded terms. It keeps the check if
+sums, differences, products and quotients of bounded terms. It keeps the check if
 a required bound is missing. Numeric endpoints used as finite bounds
 have magnitude at most 2³¹−1 so proof arithmetic fits in signed 64 bits.
 
@@ -459,8 +459,8 @@ Every assignment to the index must preserve the bound opposite the
 guard, including assignments before an early back edge or after it on
 a different path. A path may also leave the index unchanged. Assigning
 to the index invalidates the current fact immediately. The next header
-test can establish a new one. Alternate entries, opposing steps, wrapping
-updates and unrecognized assignments prevent this induction proof.
+test can establish a new one. Alternate entries, wrapping updates and
+unrecognized assignments prevent this induction proof.
 
 For ascending loops with a nonnegative initial lower bound, a checked
 polynomial such as `i*i+1` or `i+i*i` preserves that bound. The expression
@@ -477,6 +477,38 @@ For descending loops with a nonnegative guard bound, `i//k` and
 upper bound. Neither rule assumes progress. Both use unit spacing
 and leave arithmetic traps intact. They can mix with checked additions
 and subtractions in the same direction.
+
+For signed recurrences the compiler can prove the whole interval
+directly when the simpler rules fail. The candidate range runs from
+the initial bound to the last integer allowed by the guard. On each
+path the final update must preserve the bound opposite the guard.
+If another assignment can follow before the next test, the earlier
+update must preserve both ends. A backward scan marks those paths
+and treats a nested back edge as a possible further update. The
+analysis accepts checked negation, addition, subtraction, multiplication
+and integer division. Other operands must be constants or promoted
+locals that the loop never writes. This proof uses unit spacing.
+
+The compiler bisects an inconclusive interval and tries both halves.
+For example, over `[-1,4]` the update `i*i-i+1` preserves the lower
+bound even though the product and subtraction depend on the same
+unknown. The same method applies to fixed-array indices. Over this
+range `i*i-2*i+1` fits `[0,9]`. The native pass reads the expression
+backwards from its result. The module reader walks operand references
+and reconstructs the interval using a work list. Each loop proof
+and each index refinement gets 8,192 value evaluations. A failed
+subinterval or exhausted budget leaves the runtime check in place.
+
+A divisor can be a runtime expression. Its negative and positive
+parts are considered separately. For each part the extrema occur at
+the numerator and denominator endpoints, including −1 or 1 where
+present. Zero never contributes a successful quotient. A zero-only
+range supplies no proof. Floor division rounds toward negative infinity
+and `quot` truncates toward zero. For instance, with `i` in `[-15,-1]`
+and `d >= 2`, `i//d` falls in `[-8,-1]` and `quot(i,d)` in `[-7,0]`.
+A finite numerator has magnitude below 2³¹, so larger denominator
+magnitudes give the same rounded result as magnitude 2³¹. Division
+by zero and signed minimum divided by −1 still trap at the operator.
 
 For a runtime stride the operand must be a promoted local or parameter
 that the loop never writes. An unsigned operand is nonnegative. For a
@@ -566,7 +598,8 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-The induction analysis does not infer general signed polynomial ranges,
-variable divisors or termination.
+The induction analysis does not prove termination. It can miss safe
+indices when several variables vary together or an intermediate range
+exceeds the finite proof limits.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

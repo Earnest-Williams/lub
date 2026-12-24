@@ -159,28 +159,92 @@ def growing_polynomial(values, slot):
     return product and values[-1][0] in depends
 
 
-def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, terms):
-    if writes is None or head in barriers or not edges[head] or min(edges[head]) <= head:
-        return
-    back = max(edges[head])
-    test = blocks[head].values[-1]
-    limit = terms.get(test[4])
-    if not limit:
-        return
-    for b in reversed(blocks[:head]):
-        if b.exit[:2] == (12, slot):
-            seed = terms.get(b.values[-1][0])
-            if not seed:
-                return
-            break
-        if edges[b.number] or b.number in barriers or b.exit[3] < 0:
+def cover(values, slot, low, high, floor, ceiling, budget, facts, addressed):
+    pending = [(low, high)]
+    minimum, maximum = INF, -INF
+    while pending:
+        left, right = pending.pop()
+        budget -= len(values)
+        if budget < 0:
             return
-    else:
-        return
-    ascending = test[1] in (60, 132)
-    start, bound = (seed[0], limit[1]) if ascending else (seed[1], limit[0])
-    if max(abs(start), abs(bound)) >= INF:
-        return
+        terms = {}
+        for row in values.values():
+            if row[1] == 1 and row[3] == slot:
+                terms[row[0]] = left, right, True
+            else:
+                terms[row[0]] = term(row, facts, terms, addressed, values)
+        result = terms[next(reversed(values))]
+        if result and result[2] and floor <= result[0] and result[1] <= ceiling:
+            minimum = min(minimum, result[0])
+            maximum = max(maximum, result[1])
+            continue
+        if left == right:
+            return
+        mid = (left+right)//2
+        pending.extend([(mid+1, right), (left, mid)])
+    return minimum, maximum, budget
+
+
+def refine_index(index, length, values, terms, facts, addressed):
+    work = [index]
+    nodes = set()
+    loads = []
+    nonlinear = False
+    while work:
+        v = work.pop()
+        nodes.add(v)
+        row = values[v]
+        _, op, _, a, b, *_ = row
+        if op == 1:
+            if terms[v] and terms[v][2]:
+                loads.append(v)
+        elif op == 17:
+            work.append(a)
+        elif op in (42, 43, 45, 139, 153):
+            nonlinear |= op in (42, 139, 153)
+            work.extend((a, b))
+        elif not iv_constant(row):
+            return
+    if nonlinear and loads:
+        load = min(loads)
+        expression = {v: values[v] for v in sorted(nodes)}
+        return cover(expression, values[load][3], *terms[load][:2], 0, min(length-1, INF-1),
+                     8192, facts, addressed)
+
+
+def interval_recurrence(blocks, head, back, slot, low, high, ascending, facts, addressed, writes):
+    budget = 8192
+    nonlinear = False
+    later = set()
+    for block in reversed(blocks[head+1:back+1]):
+        n = block.number
+        kind, dest, _, fall, taken, *_ = block.exit
+        if fall >= 0 and n+1 in later:
+            later.add(n)
+        if taken >= 0 and head < dest <= back and (dest <= n or dest in later):
+            later.add(n)
+        if (kind, dest) != (12, slot):
+            continue
+        values = {row[0]: row for row in block.values}
+        loads = {r[3] for r in block.values if r[1] == 1}
+        if slot not in loads or (loads-{slot}) & (addressed | writes):
+            return False
+        for row in block.values:
+            if row[1] in (42, 139, 153):
+                nonlinear = True
+            elif row[1] not in (1, 17, 43, 45) and not iv_constant(row):
+                return False
+        floor = low if ascending or n in later else -INF
+        ceiling = high if not ascending or n in later else INF
+        result = cover(values, slot, low, high, floor, ceiling, budget, facts, addressed)
+        if not result:
+            return False
+        budget = result[2]
+        later.add(n)
+    return nonlinear
+
+
+def recurrence_steps(blocks, head, back, slot, ascending, start, bound, addressed, writes, facts):
     steps = []
     for b in blocks[head+1:back+1]:
         if b.exit[:2] != (12, slot):
@@ -216,7 +280,39 @@ def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, ter
         if not step or (step > 0) != ascending:
             return
         steps.append(abs(step))
+    return steps
+
+
+def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, terms):
+    if writes is None or head in barriers or not edges[head] or min(edges[head]) <= head:
+        return
+    back = max(edges[head])
+    test = blocks[head].values[-1]
+    limit = terms.get(test[4])
+    if not limit:
+        return
+    for b in reversed(blocks[:head]):
+        if b.exit[:2] == (12, slot):
+            seed = terms.get(b.values[-1][0])
+            if not seed:
+                return
+            break
+        if edges[b.number] or b.number in barriers or b.exit[3] < 0:
+            return
+    else:
+        return
+    ascending = test[1] in (60, 132)
+    start, bound = (seed[0], limit[1]) if ascending else (seed[1], limit[0])
+    if max(abs(start), abs(bound)) >= INF:
+        return
+    steps = recurrence_steps(blocks, head, back, slot, ascending, start, bound, addressed, writes, facts)
     if not steps:
+        low, high = (start, bound) if ascending else (bound, start)
+        low += test[1] == 62
+        high -= test[1] == 60
+        if low <= high and interval_recurrence(blocks, head, back, slot, low, high, ascending,
+                                               facts, addressed, writes):
+            return low, high
         return
     stride = gcd(*steps) if seed[0] == seed[1] else 1
     stop = bound + {60: 0, 62: 0, 132: 1, 133: -1}[test[1]]
@@ -333,7 +429,7 @@ def comparison_edge(facts, test, values, addressed, truth, terms, span):
                 remember(facts, ('lower', slot, test[0]), bounds[0]+strict)
 
 
-def term(row, facts, terms, addressed):
+def term(row, facts, terms, addressed, values):
     _, op, ty, a, b, *_ = row
     if iv_constant(row):
         return a, a, False
@@ -353,15 +449,34 @@ def term(row, facts, terms, addressed):
         if low <= high and low < INF and high > -INF:
             return low, high, varying
         return
-    if op not in (43, 45, 42) or not terms.get(a) or not terms.get(b):
+    if op == 17 and terms.get(a) and ty not in (4, 5, 12, 13, 14):
+        low, high, varying = terms[a]
+        return -high, -low, varying
+    if op not in (43, 45, 42, 139, 153) or not terms.get(a) or not terms.get(b):
         return
     low, high, lhs = terms[a]
     start, stop, rhs = terms[b]
+    if op in (139, 153):
+        if low <= -INF or high >= INF:
+            return
+        divisors = {y for y in (start, stop, -1, 1) if start <= y <= stop and y}
+        if not divisors:
+            return
+        results = []
+        for y in divisors:
+            for x in (low, high):
+                if op == 139:
+                    results.append(x//y)
+                else:
+                    results.append((-1 if x*y < 0 else 1)*(abs(x)//abs(y)))
+        return min(results), max(results), lhs or rhs
     if op == 42:
         if max(map(abs, (low, high, start, stop))) >= INF:
             return
         products = [x*y for x in (low, high) for y in (start, stop)]
         lo, hi = min(products), max(products)
+        if values[a][1] == values[b][1] == 1 and values[a][3] == values[b][3]:
+            lo = max(lo, 0)
     else:
         if op == 45:
             start, stop = -stop, -start
@@ -406,6 +521,10 @@ def check_log(layouts, functions):
         interval = terms[index]
         if interval and interval[2] and 0 <= interval[0] <= interval[1] < size:
             return fn.number, op+1280, *span, *interval[:2]
+        if size:
+            refined = refine_index(index, size, values, terms, facts, addressed)
+            if refined:
+                return fn.number, op+1280, *span, *refined[:2]
         if source == 1 and arg not in addressed:
             key = 'access', slot, arg, None
             for fact, guard in facts.items():
@@ -452,7 +571,7 @@ def check_log(layouts, functions):
                 number, op, _, a, b, _, _ = row
                 conditional |= op in (150, 151)
                 if not conditional:
-                    terms[number] = term(row, facts, terms, addressed)
+                    terms[number] = term(row, facts, terms, addressed, values)
                 if op == 14:
                     yield access(op, a, b, span)
                 elif op in (32, 72):

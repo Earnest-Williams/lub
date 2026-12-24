@@ -341,6 +341,144 @@ systems function iv_decay(v: i64, slot: i64): bool
     return ir_op[a] == 1 and ir_left[a] == slot and iv_constant(b) and ir_left[b] > 0
 end
 
+systems function range_quotient(op: i32, x: i64, y: i64): i64
+    local q: i64 = x // y
+    if op == 153 and q < 0 and q*y ~= x then return q+1 end
+    return q
+end
+
+systems function range_divisor(v: i64, y: i64)
+    local a: i64 = ir_left[v]
+    local x: i64 = range_quotient(ir_op[v], term_low[a], y)
+    local z: i64 = range_quotient(ir_op[v], term_high[a], y)
+    if x < term_low[v] then term_low[v] = x end
+    if z < term_low[v] then term_low[v] = z end
+    if x > term_high[v] then term_high[v] = x end
+    if z > term_high[v] then term_high[v] = z end
+end
+
+systems static iv_later: [4096]bool = {..zero}
+systems static iv_budget: i64 = 0
+
+systems static iv_floor: i64 = 0
+systems static iv_ceil: i64 = 0
+systems static iv_min: i64 = 0
+systems static iv_max: i64 = 0
+
+systems function iv_cover(first: i64, limit: i64, slot: i64, low: i64, high: i64): bool
+    local v: i64 = first
+    iv_budget = iv_budget-(limit-v)
+    if iv_budget < 0 then return false end
+    while v < limit do
+        if ir_op[v] == 1 and ir_left[v] == slot then
+            term_kind[v] = 2
+            term_low[v] = low
+            term_high[v] = high
+        else range_term(v) end
+        v = v+1
+    end
+    local last: i64 = limit-1
+    if term_kind[last] == 2 and term_low[last] >= iv_floor and term_high[last] <= iv_ceil then
+        if term_low[last] < iv_min then iv_min = term_low[last] end
+        if term_high[last] > iv_max then iv_max = term_high[last] end
+        return true
+    end
+    if low == high then return false end
+    local mid: i64 = low+(high-low)//2
+    if not iv_cover(first, limit, slot, low, mid) then return false end
+    return iv_cover(first, limit, slot, mid+1, high)
+end
+
+systems function iv_interval(head: i64, slot: i64, low: i64, high: i64, up: bool): bool
+    local back: i64 = range_back[head]
+    local n: i64 = back
+    local nonlinear: bool = false
+    iv_budget = 8192
+    while n > head do
+        if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return false end
+        local later: bool = false
+        if flow_fall[n] >= 0 and n < back then later = iv_later[n+1] end
+        if flow_taken[n] >= 0 then
+            local dest: i64 = flow_arg[n]
+            if dest > head and dest <= back and (dest <= n or iv_later[dest]) then later = true end
+        end
+        if flow_kind[n] == 12 and flow_arg[n] == slot then
+            local v: i64 = flow_begin[n]
+            local depends: bool = false
+            while v < flow_begin[n+1] do
+                local op: i32 = ir_op[v]
+                if op == 1 then
+                    local source: i64 = ir_left[v]
+                    if source == slot then depends = true
+                    else
+                        if not ssa_promoted[source] then return false end
+                        local pos: i64 = head+1
+                        while pos <= back do
+                            if flow_kind[pos] == 12 and flow_arg[pos] == source then return false end
+                            pos = pos+1
+                        end
+                    end
+                elseif op == 42 or op == 139 or op == 153 then nonlinear = true
+                elseif op ~= 43 and op ~= 45 and op ~= 17 and not iv_constant(v) then return false end
+                v = v+1
+            end
+            if not depends then return false end
+            iv_floor = low
+            iv_ceil = high
+            if not later then
+                if up then iv_ceil = 2147483648 else iv_floor = -2147483648 end
+            end
+            if not iv_cover(flow_begin[n], flow_begin[n+1], slot, low, high) then return false end
+            later = true
+        end
+        iv_later[n] = later
+        n = n-1
+    end
+    return nonlinear
+end
+
+systems function iv_stride(head: i64, slot: i64, initial: i64, bound: i64, up: bool): i64
+    local back: i64 = range_back[head]
+    local stride_gcd: i64 = 0
+    local n: i64 = head+1
+    while n <= back do
+        if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return 0 end
+        if flow_kind[n] == 12 and flow_arg[n] == slot then
+            local update: i64 = flow_begin[n+1]-1
+            if up and initial >= 0 and iv_growth(flow_begin[n], update, slot) then
+                stride_gcd = 1
+            elseif not up and bound >= 0 and iv_decay(update, slot) then
+                stride_gcd = 1
+            else
+                local step: i64 = 0
+                if ir_op[update] ~= 43 and ir_op[update] ~= 45 then return 0 end
+                local load: i64 = ir_left[update]
+                if ir_op[load] ~= 1 or ir_left[load] ~= slot then return 0 end
+                local delta: i64 = ir_right[update]
+                if iv_constant(delta) then step = ir_left[delta]
+                elseif ir_op[delta] == 1 then
+                    local stride: i64 = ir_left[delta]
+                    if not ssa_promoted[stride] or stride == slot then return 0 end
+                    local stride_pos: i64 = head+1
+                    while stride_pos <= back do
+                        if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return 0 end
+                        stride_pos = stride_pos+1
+                    end
+                    if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
+                    elseif fact_find(4, 0, stride) >= 0 then step = -1
+                    else return 0 end
+                else return 0 end
+                if ir_op[update] == 45 then step = -step end
+                if (up and step <= 0) or (not up and step >= 0) then return 0 end
+                if step < 0 then step = -step end
+                stride_gcd = iv_gcd(stride_gcd, step)
+            end
+        end
+        n = n+1
+    end
+    return stride_gcd
+end
+
 systems function iv_analyze(head: i64, test: i64, slot: i64): bool
     local back: i64 = range_back[head]
     if back <= head or range_forward[head] < 4096 or term_kind[ir_right[test]] == 0 then return false end
@@ -362,44 +500,19 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
         bound = term_low[ir_right[test]]
     end
     if initial <= -2147483648 or initial >= 2147483648 or bound <= -2147483648 or bound >= 2147483648 then return false end
-    local stride_gcd: i64 = 0
-    n = head+1
-    while n <= back do
-        if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return false end
-        if flow_kind[n] == 12 and flow_arg[n] == slot then
-            local update: i64 = flow_begin[n+1]-1
-            if up and initial >= 0 and iv_growth(flow_begin[n], update, slot) then
-                stride_gcd = 1
-            elseif not up and bound >= 0 and iv_decay(update, slot) then
-                stride_gcd = 1
-            else
-                local step: i64 = 0
-                if ir_op[update] ~= 43 and ir_op[update] ~= 45 then return false end
-                local load: i64 = ir_left[update]
-                if ir_op[load] ~= 1 or ir_left[load] ~= slot then return false end
-                local delta: i64 = ir_right[update]
-                if iv_constant(delta) then step = ir_left[delta]
-                elseif ir_op[delta] == 1 then
-                    local stride: i64 = ir_left[delta]
-                    if not ssa_promoted[stride] or stride == slot then return false end
-                    local stride_pos: i64 = head+1
-                    while stride_pos <= back do
-                        if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return false end
-                        stride_pos = stride_pos+1
-                    end
-                    if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
-                    elseif fact_find(4, 0, stride) >= 0 then step = -1
-                    else return false end
-                else return false end
-                if ir_op[update] == 45 then step = -step end
-                if (up and step <= 0) or (not up and step >= 0) then return false end
-                if step < 0 then step = -step end
-                stride_gcd = iv_gcd(stride_gcd, step)
-            end
+    local stride_gcd: i64 = iv_stride(head, slot, initial, bound, up)
+    if stride_gcd == 0 then
+        local low: i64 = initial
+        local high: i64 = bound
+        if not up then
+            low = bound
+            high = initial
         end
-        n = n+1
+        if cmp == 60 then high = high-1 end
+        if cmp == 62 then low = low+1 end
+        if low > high or not iv_interval(head, slot, low, high, up) then return false end
+        stride_gcd = 1
     end
-    if stride_gcd == 0 then return false end
     if term_low[seed] ~= term_high[seed] then stride_gcd = 1 end
     if up then
         if cmp == 60 then bound = bound-1 end
@@ -444,6 +557,22 @@ systems function range_term(v: i64)
             end
             i = i+1
         end
+    elseif op == 17 then
+        if term_kind[a] == 0 or unsigned_kind(ir_type[v]) then return end
+        low = -term_high[a]
+        high = -term_low[a]
+        source = term_kind[a]
+    elseif op == 139 or op == 153 then
+        if term_kind[a] == 0 or term_kind[b] == 0 or term_low[a] <= -2147483648 or term_high[a] >= 2147483648 then return end
+        term_low[v] = 2147483648
+        term_high[v] = -2147483648
+        if term_low[b] ~= 0 then range_divisor(v, term_low[b]) end
+        if term_high[b] ~= 0 then range_divisor(v, term_high[b]) end
+        if term_low[b] <= -1 and term_high[b] >= -1 then range_divisor(v, -1) end
+        if term_low[b] <= 1 and term_high[b] >= 1 then range_divisor(v, 1) end
+        low = term_low[v]
+        high = term_high[v]
+        if term_kind[a] == 2 or term_kind[b] == 2 then source = 2 end
     elseif op == 43 or op == 45 or op == 42 then
         if term_kind[a] == 0 or term_kind[b] == 0 then return end
         if term_kind[a] == 2 or term_kind[b] == 2 then source = 2 end
@@ -466,6 +595,7 @@ systems function range_term(v: i64)
             x = term_high[a]*term_high[b]
             if x < low then low = x end
             if x > high then high = x end
+            if low < 0 and ir_op[a] == 1 and ir_op[b] == 1 and ir_left[a] == ir_left[b] then low = 0 end
         end
         if low < -2147483648 or high > 2147483648 then return end
     else return end
@@ -473,6 +603,39 @@ systems function range_term(v: i64)
     term_kind[v] = source
     term_low[v] = low
     term_high[v] = high
+end
+
+systems function range_refine(index: i64, extent: i64): bool
+    local first: i64 = index+1
+    local pending: i64 = 1
+    local load: i64 = -1
+    local nonlinear: bool = false
+    while pending > 0 do
+        if first <= flow_begin[range_block] then return false end
+        first = first-1
+        local op: i32 = ir_op[first]
+        if op == 1 or iv_constant(first) then
+            if op == 1 and term_kind[first] == 2 then load = first end
+            pending = pending-1
+        elseif op == 42 or op == 139 or op == 153 then
+            nonlinear = true
+            pending = pending+1
+        elseif op == 43 or op == 45 then pending = pending+1
+        elseif op ~= 17 then return false end
+    end
+    if not nonlinear or load < 0 then return false end
+    iv_floor = 0
+    iv_ceil = extent-1
+    if iv_ceil >= 2147483648 then iv_ceil = 2147483647 end
+    iv_min = 2147483648
+    iv_max = -2147483648
+    iv_budget = 8192
+    local ok: bool = iv_cover(first, index+1, ir_left[load], term_low[load], term_high[load])
+    while first <= index do
+        range_term(first)
+        first = first+1
+    end
+    return ok
 end
 
 systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
@@ -483,6 +646,12 @@ systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
         range_reason[index] = 1280
         range_lo[index] = i32(term_low[index])
         range_hi[index] = i32(term_high[index])
+        return
+    end
+    if extent > 0 and range_refine(index, extent) then
+        range_reason[index] = 1280
+        range_lo[index] = i32(iv_min)
+        range_hi[index] = i32(iv_max)
         return
     end
     local slot: i64 = ir_left[index]

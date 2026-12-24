@@ -382,7 +382,7 @@ end
     text = compare(source, 2)
     assert text.count('endblock back ') == 5 and text.count('endblock poll ') == 8
     assert 'induction [2,15]' in text and 'induction [1,15]' in text
-    for old, new in [('mul.chk ', 'mul.wrap '), ('add.chk i32 21 ', 'sub.chk i32 21 '),
+    for old, new in [('mul.chk ', 'mul.wrap '), ('add.chk i32 24 ', 'sub.chk i32 24 '),
                      ('quot.chk ', 'mul.chk '), ('induction [2,15]', 'induction [2,14]'),
                      ('endblock poll ', 'endblock br ')]:
         assert old in text
@@ -413,6 +413,42 @@ end
                 b'a[j-50000] = 1 j = j*j end return 0\nend\n')
     compare(overflow, 1, 134, overflow.index(b'*'), b"i32 overflow '*'")
     print('P2 polynomial growth, integer division and multiple back edges passed')
+
+    source = (ROOT / 'tests/p2/signed_ranges.lub').read_bytes()
+    text = compare(source, 7)
+    for interval in ('[0,16]', '[0,9]', '[0,5]', '[1,15]', '[0,3]'):
+        assert 'reason induction '+interval in text
+    assert text.count('reason induction [0,7]') == 2
+    for old, new in [('induction [0,9]', 'induction [0,8]'), ('mul.chk ', 'mul.wrap '),
+                     ('quot.chk ', 'fdiv.chk '), ('cmp.lt ', 'cmp.le ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+    dynamic(b'local j: i32 = 2 while j < 4 do a[j] = 1 j = j*j-1 end return 0', 1)
+    dynamic(b'local j: i32 = -1 while j < 2 do a[j+1] = 1 j = j*j*j+3 end return 0', 1)
+    dynamic(b'local j: i32 = -1 while j < 2 do a[j+1] = 1 j = j*j-3 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j*j-3*j+1] = 1 j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 2 while j < 4 do a[j-2] = 1 j = j*j j = 5-j end return 0', 0, 134)
+    dynamic(b'local d: i32 = 2 local j: i32 = 3 while j > 0 do a[j] = 1 '
+            b'j = j//d d = d+1 end return 0')
+    dynamic(b'local d: i32 = -1 local j: i32 = 1 while j < 4 do a[j] = 1 '
+            b'j = j//d end return 0', 0, 134)
+    dynamic(b'local d: i32 = 2 if d < 2 then return 1 end local j: i32 = -3 '
+            b'while j < 0 do a[j//d+1] = 1 j = j+1 end return 0', 0, 134)
+    dynamic(b'local d: i32 = 2 if d < 2 then return 1 end local j: i32 = -3 '
+            b'while j < 0 do a[quot(j, d)+1] = 1 j = j+1 end return 0', 1)
+    for expr, op in [(b'j//d', b'//'), (b'quot(j, d)', b'quot')]:
+        zero = (prefix+b'local d: i32 = 0 local j: i32 = 3 while j > 0 do a[j] = 1 j = '+
+                expr+b' end return 0\nend\n')
+        compare(zero, 1, 134, zero.index(op), b"zero divisor '"+op+b"'")
+        overflow = (prefix+b'local d: i32 = -1 local j: i32 = 3 while j > 0 do a[j] = 1 '
+                    b'local m: i32 = -2147483648 j = '+expr+b' return '+expr.replace(b'j', b'm')+
+                    b' end return 0\nend\n')
+        compare(overflow, 1, 134, overflow.rindex(op), b"i32 overflow '"+op+b"'")
+    dynamic(b'local j: i32 = -10000 while j < 10000 do a[(j-j)*j] = 1 '
+            b'j = j+1 break end return 0')
+    dynamic(b'local d: i32 = 2 if d < 1 or d > 3 then return 1 end local j: i32 = -1 '
+            b'while j < 3 do a[j+1] = 1 j = j*j+d end return 0', 1)
+    print('P2 signed polynomial ranges, split intervals and runtime divisors passed')
 
 
 def span_cases(compiler):
