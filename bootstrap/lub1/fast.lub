@@ -309,6 +309,38 @@ systems function iv_constant(v: i64): bool
     return ir_op[v] == 2 and (not unsigned_kind(ir_type[v]) or ir_left[v] >= 0) and ir_left[v] >= -2147483647 and ir_left[v] <= 2147483647
 end
 
+systems static iv_degree: [8192]i32 = {..zero}
+
+systems function iv_growth(first: i64, last: i64, slot: i64): bool
+    local v: i64 = first
+    local product: bool = false
+    while v <= last do
+        local a: i64 = ir_left[v]
+        local b: i64 = ir_right[v]
+        if ir_op[v] == 1 and a == slot then iv_degree[v] = 1
+        elseif iv_constant(v) and a >= 0 then
+            iv_degree[v] = 0
+            if a == 0 then iv_degree[v] = -1 end
+        elseif ir_op[v] == 43 then
+            iv_degree[v] = iv_degree[a]
+            if iv_degree[b] > iv_degree[v] then iv_degree[v] = iv_degree[b] end
+        elseif ir_op[v] == 42 then
+            product = true
+            iv_degree[v] = -1
+            if iv_degree[a] >= 0 and iv_degree[b] >= 0 then iv_degree[v] = iv_degree[a]+iv_degree[b] end
+        else return false end
+        v = v+1
+    end
+    return product and iv_degree[last] > 0
+end
+
+systems function iv_decay(v: i64, slot: i64): bool
+    if ir_op[v] ~= 139 and ir_op[v] ~= 153 then return false end
+    local a: i64 = ir_left[v]
+    local b: i64 = ir_right[v]
+    return ir_op[a] == 1 and ir_left[a] == slot and iv_constant(b) and ir_left[b] > 0
+end
+
 systems function iv_analyze(head: i64, test: i64, slot: i64): bool
     local back: i64 = range_back[head]
     if back <= head or range_forward[head] < 4096 or term_kind[ir_right[test]] == 0 then return false end
@@ -336,28 +368,34 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
         if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return false end
         if flow_kind[n] == 12 and flow_arg[n] == slot then
             local update: i64 = flow_begin[n+1]-1
-            local step: i64 = 0
-            if ir_op[update] ~= 43 and ir_op[update] ~= 45 then return false end
-            local load: i64 = ir_left[update]
-            if ir_op[load] ~= 1 or ir_left[load] ~= slot then return false end
-            local delta: i64 = ir_right[update]
-            if iv_constant(delta) then step = ir_left[delta]
-            elseif ir_op[delta] == 1 then
-                local stride: i64 = ir_left[delta]
-                if not ssa_promoted[stride] or stride == slot then return false end
-                local stride_pos: i64 = head+1
-                while stride_pos <= back do
-                    if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return false end
-                    stride_pos = stride_pos+1
-                end
-                if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
-                elseif fact_find(4, 0, stride) >= 0 then step = -1
+            if up and initial >= 0 and iv_growth(flow_begin[n], update, slot) then
+                stride_gcd = 1
+            elseif not up and bound >= 0 and iv_decay(update, slot) then
+                stride_gcd = 1
+            else
+                local step: i64 = 0
+                if ir_op[update] ~= 43 and ir_op[update] ~= 45 then return false end
+                local load: i64 = ir_left[update]
+                if ir_op[load] ~= 1 or ir_left[load] ~= slot then return false end
+                local delta: i64 = ir_right[update]
+                if iv_constant(delta) then step = ir_left[delta]
+                elseif ir_op[delta] == 1 then
+                    local stride: i64 = ir_left[delta]
+                    if not ssa_promoted[stride] or stride == slot then return false end
+                    local stride_pos: i64 = head+1
+                    while stride_pos <= back do
+                        if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return false end
+                        stride_pos = stride_pos+1
+                    end
+                    if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
+                    elseif fact_find(4, 0, stride) >= 0 then step = -1
+                    else return false end
                 else return false end
-            else return false end
-            if ir_op[update] == 45 then step = -step end
-            if (up and step <= 0) or (not up and step >= 0) then return false end
-            if step < 0 then step = -step end
-            stride_gcd = iv_gcd(stride_gcd, step)
+                if ir_op[update] == 45 then step = -step end
+                if (up and step <= 0) or (not up and step >= 0) then return false end
+                if step < 0 then step = -step end
+                stride_gcd = iv_gcd(stride_gcd, step)
+            end
         end
         n = n+1
     end
@@ -502,7 +540,7 @@ systems function range_analyze()
         if flow_taken[n] >= 0 then
             local dest: i64 = flow_arg[n]
             if dest <= n then
-                if range_back[dest] == -1 then range_back[dest] = n else range_back[dest] = -2 end
+                range_back[dest] = n
             elseif n < range_forward[dest] then range_forward[dest] = n end
         end
         n = n+1

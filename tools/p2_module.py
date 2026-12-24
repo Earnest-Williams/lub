@@ -131,10 +131,38 @@ def iv_constant(row):
             and (row[2] not in (4, 5, 12, 13, 14) or row[3] >= 0))
 
 
+def growing_polynomial(values, slot):
+    positive = set()
+    depends = set()
+    product = False
+    for row in values:
+        v, op, _, a, b, *_ = row
+        if op == 1 and a == slot:
+            depends.add(v)
+        elif iv_constant(row) and a >= 0:
+            if a:
+                positive.add(v)
+        elif op == 43:
+            if a in depends or b in depends:
+                depends.add(v)
+            if a in positive or b in positive:
+                positive.add(v)
+        elif op == 42:
+            product = True
+            if a in positive and b in positive:
+                positive.add(v)
+            if (a in depends and (b in positive or b in depends)
+                    or b in depends and a in positive):
+                depends.add(v)
+        else:
+            return False
+    return product and values[-1][0] in depends
+
+
 def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, terms):
-    if writes is None or head in barriers or len(edges[head]) != 1 or edges[head][0] <= head:
+    if writes is None or head in barriers or not edges[head] or min(edges[head]) <= head:
         return
-    back = edges[head][0]
+    back = max(edges[head])
     test = blocks[head].values[-1]
     limit = terms.get(test[4])
     if not limit:
@@ -158,12 +186,20 @@ def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, ter
         if b.exit[:2] != (12, slot):
             continue
         _, op, _, a, c, *_ = b.values[-1]
-        if op not in (43, 45):
+        if ascending and start >= 0 and growing_polynomial(b.values, slot):
+            steps.append(1)
+            continue
+        if op not in (43, 45, 139, 153):
             return
         local = {v[0]: v for v in b.values}
         if local[a][1] != 1 or local[a][3] != slot:
             return
         delta = local[c]
+        if op in (139, 153):
+            if ascending or bound < 0 or not iv_constant(delta) or delta[3] <= 0:
+                return
+            steps.append(1)
+            continue
         if iv_constant(delta):
             step = delta[3]
         elif delta[1] == 1 and delta[3] not in addressed and delta[3] not in writes:
@@ -193,8 +229,7 @@ def loop_writes(blocks, head, back, edges, barriers):
     writes = set()
     for b in blocks[head+1:back+1]:
         preds = edges[b.number]
-        if (b.number in barriers or any(p < head or p > back for p in preds)
-                or sum(p >= b.number for p in preds) > 1):
+        if b.number in barriers or any(p < head or p > back for p in preds):
             return None
         if b.exit[0] == 12:
             writes.add(b.exit[1])
@@ -405,8 +440,8 @@ def check_log(layouts, functions):
             facts = meet(incoming[n])
             backs = [p for p in edges[n] if p >= n]
             writes = None
-            if len(backs) == 1 and n not in barriers:
-                writes = loop_writes(fn.blocks, n, backs[0], edges, barriers)
+            if backs and n not in barriers:
+                writes = loop_writes(fn.blocks, n, max(backs), edges, barriers)
             if writes is not None:
                 forget(facts, writes)
             elif backs or n in barriers:

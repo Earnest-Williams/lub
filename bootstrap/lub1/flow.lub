@@ -744,6 +744,81 @@ systems function flow_verify(fn: i64): bool
     return effect == ir_effect and live == local_count
 end
 
+systems static flow_remap: [4096]i64 = {..zero}
+systems static flow_latch: [4096]i64 = {..zero}
+
+systems function flow_split_latches(fn: i64): bool
+    local polled: bool = not function_nopoll[fn]
+    local n: i64 = 0
+    local blocks: i64 = 0
+    local changed: bool = false
+    while n < flow_size do
+        flow_remap[n] = blocks
+        blocks = blocks+1
+        flow_latch[n] = -1
+        if flow_kind[n] == 16 then
+            local dest: i64 = flow_arg[n]
+            if polled and flow_kind[dest] == 11 then dest = dest+1 end
+            if flow_kind[dest] == 15 and flow_arg[dest] < n and flow_live[n] == flow_live[dest] then
+                flow_latch[n] = flow_arg[dest]
+                changed = true
+                if polled then blocks = blocks+1 end
+            end
+        end
+        n = n+1
+    end
+    if not changed or blocks > 4096 then return false end
+    local v: i64 = 0
+    while v < ir_count do
+        if ir_op[v] == 10 and ir_right[v] ~= 0 then ir_right[v] = flow_remap[ir_right[v]] end
+        v = v+1
+    end
+    while n > 0 do
+        n = n-1
+        local dst: i64 = flow_remap[n]
+        local kind: i32 = flow_kind[n]
+        local arg: i64 = flow_arg[n]
+        if flow_taken[n] >= 0 then arg = flow_remap[arg] end
+        if flow_latch[n] >= 0 then
+            if polled then
+                flow_kind[dst] = 11
+                flow_arg[dst] = 0
+                flow_begin[dst] = flow_begin[n]
+                flow_at[dst] = flow_at[n]
+                flow_span_lo[dst] = flow_span_lo[n]
+                flow_span_hi[dst] = flow_span_hi[n]
+                dst = dst+1
+            end
+            kind = 15
+            arg = flow_remap[flow_latch[n]]
+        end
+        flow_kind[dst] = kind
+        flow_arg[dst] = arg
+        flow_begin[dst] = flow_begin[n]
+        flow_at[dst] = flow_at[n]
+        flow_span_lo[dst] = flow_span_lo[n]
+        flow_span_hi[dst] = flow_span_hi[n]
+    end
+    flow_size = blocks
+    ir_effect = 0
+    v = 0
+    while n < blocks do
+        flow_in[n] = ir_effect
+        local limit: i64 = ir_count
+        if n+1 < blocks then limit = flow_begin[n+1] end
+        while v < limit do
+            if ir_token[v] >= 0 then
+                ir_token[v] = ir_effect
+                ir_effect = ir_effect+1
+            end
+            v = v+1
+        end
+        flow_finish(n)
+        n = n+1
+    end
+    return true
+end
+
 systems static ssa_promoted: [128]bool = {..zero}
 systems static ssa_param: [524288]bool = {..zero}
 systems static ssa_bind: [4096]i64 = {..zero}
@@ -1048,7 +1123,11 @@ systems function flow_emit(fn: i64)
         local arg: i64 = flow_arg[n]
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
-        if kind == 11 then fast_poll()
+        if kind == 11 then
+            if m_mode and n > 1 and range_back[flow_arg[n+1]] > n+1 then
+                flow_fix[n] = x_jmp()
+                n = n+1
+            else fast_poll() end
         elseif kind == 16 then flow_fix[n] = x_jmp()
         elseif kind == 15 then x_go(flow_pc[arg])
         elseif kind == 23 then
@@ -1113,7 +1192,12 @@ systems function flow_emit(fn: i64)
     end
     n = 1
     while n < flow_size do
-        if flow_kind[n] == 14 or flow_kind[n] == 16 or flow_kind[n] == 18 then x_patch32(flow_fix[n], flow_pc[flow_arg[n]]-flow_fix[n]-4) end
+        if flow_kind[n] == 14 or flow_kind[n] == 16 or flow_kind[n] == 18 then
+            x_patch32(flow_fix[n], flow_pc[flow_arg[n]]-flow_fix[n]-4)
+        elseif m_mode and n > 1 and flow_kind[n] == 11 then
+            local back: i64 = range_back[flow_arg[n+1]]
+            if back > n+1 then x_patch32(flow_fix[n], flow_pc[back-1]-flow_fix[n]-4) end
+        end
         n = n+1
     end
     if m_mode then f_function_end() end

@@ -378,6 +378,42 @@ end
     compare(overflow, 1, 134, overflow.index(b'*'), b"usize overflow '*'")
     print('P2 runtime pitch, symbolic endpoints and multiple updates passed')
 
+    source = (ROOT / 'tests/p2/recurrence.lub').read_bytes()
+    text = compare(source, 2)
+    assert text.count('endblock back ') == 5 and text.count('endblock poll ') == 8
+    assert 'induction [2,15]' in text and 'induction [1,15]' in text
+    for old, new in [('mul.chk ', 'mul.wrap '), ('add.chk i32 21 ', 'sub.chk i32 21 '),
+                     ('quot.chk ', 'mul.chk '), ('induction [2,15]', 'induction [2,14]'),
+                     ('endblock poll ', 'endblock br ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+    unpolled = compare(source.replace(b'systems function', b'@nopoll systems function'), 2)
+    assert unpolled.count('endblock back ') == 5 and 'endblock poll ' not in unpolled
+
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j] = 1 j = j*j+1 end return 0', 1)
+    dynamic(b'local j: i32 = 1 while j < 4 do a[j] = 1 j = j+j*j end return 0', 1)
+    dynamic(b'local j: i32 = 1 while j < 4 do a[j] = 1 '
+            b'if i == 0 then i = 1 j = j*j else j = j*2 end end return 0', 1)
+    dynamic(b'local j: i32 = 2 while j < 4 do a[j] = 1 '
+            b'if i == 0 then j = j*j else j = j-3 end end return 0')
+    dynamic(b'local j: i32 = 1 while j < 4 do j = j*j+3 a[j] = 1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 2 while j < 4 do a[j] = 1 j = j*%j end return 0')
+    dynamic(b'local j: i32 = -1 while j < 4 do a[j] = 1 j = j*j+1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 1 while j < 4 do a[j-1] = 1 j = j*j*0 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 2 while j < 4 do a[j-2] = 1 j = j//2 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 2 while j > 0 do a[j] = 1 j = j*j end return 0', 0, 134)
+    for condition in (b'i == 0', b'i ~= 0'):
+        unsafe = b'j = j-3'
+        safe = b'j = j*j'
+        left, right = (unsafe, safe) if condition == b'i == 0' else (safe, unsafe)
+        text = dynamic(b'local j: i32 = 2 while j < 4 do a[j] = 1 if '+condition+
+                       b' then '+left+b' else '+right+b' end end return 0', 0, 134)
+        assert text.count('endblock back ') == 2
+    overflow = (prefix+b'local j: i32 = 50000 while j <= 50000 do '
+                b'a[j-50000] = 1 j = j*j end return 0\nend\n')
+    compare(overflow, 1, 134, overflow.index(b'*'), b"i32 overflow '*'")
+    print('P2 polynomial growth, integer division and multiple back edges passed')
+
 
 def span_cases(compiler):
     def slices(source):

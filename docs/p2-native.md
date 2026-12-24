@@ -429,14 +429,23 @@ record covers the source range from the earliest supporting access
 through the latest. The verifier reconstructs each predecessor's
 contribution before accepting that range.
 
-At a loop header the compiler scans the body through its back edge
-and discards incoming facts that depend on any local written in the
-loop. This includes writes in nested loops and conditional branches.
-An outer index can therefore retain its range throughout an inner
-loop that leaves it unchanged. An unwind entry, multiple back edges
-or a jump into the body from outside the loop clears incoming facts.
+When an arm of a conditional jumps straight to the loop poll and
+has the same live slots, lowering gives that arm its own poll and
+back edge. In a function marked `@nopoll` the arm returns directly
+to the header. The compiler remaps branch and unwind destinations,
+renumbers effects and verifies the graph again before constructing
+SSA. If the extra blocks would exceed the arena, the original graph
+remains in use. Native emission shares the final poll for a header,
+so each continuing path still polls exactly once in a polled loop.
 
-For a loop with one back edge the header compares an integer local on
+At a loop header the compiler scans through the last back edge and
+discards incoming facts that depend on any local written in that
+region. This includes every returning arm and nested loop. An outer
+index can retain its range throughout an inner loop that leaves it
+unchanged. Unwind entries, crossing edges and jumps from outside
+into the body invalidate incoming facts.
+
+The header compares an integer local on
 the left with an endpoint using `<`, `<=`, `>` or `>=`. Either endpoint
 can depend on runtime inputs. The pass learns one-sided bounds from
 comparisons on both outgoing edges. For an ascending loop it needs a
@@ -446,13 +455,28 @@ sums, differences and products of bounded terms. It keeps the check if
 a required bound is missing. Numeric endpoints used as finite bounds
 have magnitude at most 2³¹−1 so proof arithmetic fits in signed 64 bits.
 
-Each update must be a checked addition or subtraction of a step that
-moves the index in the direction allowed by the loop test. Multiple
-updates can be sequential or on different branches. An assignment
-invalidates the current index fact immediately. The next header test
-can establish a new one. Alternate entries, crossing back edges,
-unrelated assignments, opposing steps and wrapping updates prevent
-this induction proof.
+Every assignment to the index must preserve the bound opposite the
+guard, including assignments before an early back edge or after it on
+a different path. A path may also leave the index unchanged. Assigning
+to the index invalidates the current fact immediately. The next header
+test can establish a new one. Alternate entries, opposing steps, wrapping
+updates and unrecognized assignments prevent this induction proof.
+
+For ascending loops with a nonnegative initial lower bound, a checked
+polynomial such as `i*i+1` or `i+i*i` preserves that bound. The expression
+may contain the index, nonnegative integer constants, checked addition
+and checked multiplication. It must include multiplication and retain
+a positive-degree term. For any integer `i >= 1` that term alone is
+at least `i`, and the result at zero is nonnegative. Native analysis
+tracks degree, treating the zero polynomial separately. The module
+reader independently tracks positive constant and variable terms.
+Multiplication by zero erases both kinds of terms.
+
+For descending loops with a nonnegative guard bound, `i//k` and
+`quot(i, k)` with a positive integer constant divisor preserve the
+upper bound. Neither rule assumes progress. Both use unit spacing
+and leave arithmetic traps intact. They can mix with checked additions
+and subtractions in the same direction.
 
 For a runtime stride the operand must be a promoted local or parameter
 that the loop never writes. An unsigned operand is nonnegative. For a
@@ -542,7 +566,7 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Nonlinear recurrences and loops with multiple back edges remain outside
-the induction analysis.
+The induction analysis does not infer general signed polynomial ranges,
+variable divisors or termination.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.
