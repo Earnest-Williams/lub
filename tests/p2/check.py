@@ -445,10 +445,41 @@ end
                     b' end return 0\nend\n')
         compare(overflow, 1, 134, overflow.rindex(op), b"i32 overflow '"+op+b"'")
     dynamic(b'local j: i32 = -10000 while j < 10000 do a[(j-j)*j] = 1 '
-            b'j = j+1 break end return 0')
+            b'j = j+1 break end return 0', 1)
     dynamic(b'local d: i32 = 2 if d < 1 or d > 3 then return 1 end local j: i32 = -1 '
             b'while j < 3 do a[j+1] = 1 j = j*j+d end return 0', 1)
     print('P2 signed polynomial ranges, split intervals and runtime divisors passed')
+
+    source = (ROOT / 'tests/p2/wide_ranges.lub').read_bytes()
+    text = compare(source, 5)
+    assert text.count('reason induction [0,3]') == 3
+    assert 'reason induction [0,0]' in text and 'reason induction [3,3]' in text
+    for old, new in [('const i64 4294967300 ', 'const i64 4294967301 '),
+                     ('const i64 -4611686018427387903 ', 'const i64 -4611686018427387904 '),
+                     ('induction [3,3]', 'induction [0,0]'), ('mul.chk ', 'mul.wrap ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+
+    for stop, removed in [(512, 1), (1024, 1), (2048, 0)]:
+        dynamic(b'local j: i32 = 0 while j < %d do a[(j//2)*2-j+(1+1-1)] = 1 '
+                b'j = j+1 end return 0' % stop, removed)
+    dynamic(b'local j: i64 = 4611686018427387900 while j <= 4611686018427387903 do '
+            b'a[4611686018427387903-j] = 1 j = j+1 end return 0', 1)
+    dynamic(b'local j: i64 = 4611686018427387904 while j <= 4611686018427387904 do '
+            b'a[j-4611686018427387904] = 1 j = j+1 end return 0')
+    dynamic(b'local j: i64 = -4611686018427387903 while j <= 4611686018427387903 do '
+            b'a[j-j] = 1 j = j+4611686018427387903 end return 0', 1)
+    dynamic(b'local j: i64 = 4294967296 while j < 4294967301 do '
+            b'a[j-4294967296] = 1 j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i64 = 0 while j < 10000 do a[(2*j+3)-(j+2*j)] = 1 '
+            b'j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i64 = 0 while j < 10000 do a[(j-1)*(j-1)] = 1 '
+            b'j = j+1 end return 0', 0, 134)
+    for op, expr in [(b'*', b'j*4'), (b'+', b'j+j+j')]:
+        overflow = (prefix+b'local j: i64 = 4611686018427387903 while j > 0 do '
+                    b'a['+expr+b'] = 1 j = j-1 end return 0\nend\n')
+        compare(overflow, 0, 134, overflow.rindex(op), b"i64 overflow '"+op+b"'")
+    print('P2 wide intervals, affine cancellation, sparse refinement and proof limits passed')
 
 
 def span_cases(compiler):

@@ -127,7 +127,7 @@ class Guard:
 
 
 def iv_constant(row):
-    return (row[1] == 2 and abs(row[3]) < 2**31
+    return (row[1] == 2 and abs(row[3]) < INF
             and (row[2] not in (4, 5, 12, 13, 14) or row[3] >= 0))
 
 
@@ -159,21 +159,64 @@ def growing_polynomial(values, slot):
     return product and values[-1][0] in depends
 
 
+def affine_endpoints(row, terms, endpoints):
+    v, op, _, a, b, *_ = row
+    if not terms[v]:
+        return
+    lo, hi, _ = terms[v]
+    if lo <= -INF or hi >= INF:
+        return
+    if lo == hi or op == 1:
+        return lo, hi
+    if op == 17 and endpoints[a]:
+        return tuple(-x for x in endpoints[a])
+    if op not in (42, 43, 45) or not endpoints[a] or not endpoints[b]:
+        return
+    pairs = zip(endpoints[a], endpoints[b])
+    if op == 43:
+        return tuple(x+y for x, y in pairs)
+    if op == 45:
+        return tuple(x-y for x, y in pairs)
+    if terms[a][0] == terms[a][1] or terms[b][0] == terms[b][1]:
+        return tuple(x*y for x, y in pairs)
+
+
 def cover(values, slot, low, high, floor, ceiling, budget, facts, addressed):
+    if len(values) > budget:
+        return
+    terms, endpoints, varying = {}, {}, {}
+    for v, row in values.items():
+        _, op, _, a, b, *_ = row
+        if op == 1:
+            depends = a == slot
+        elif op == 2:
+            depends = False
+        else:
+            depends = a in varying or (op != 17 and b in varying)
+        if depends:
+            varying[v] = row
+        else:
+            budget -= 1
+            terms[v] = term(row, facts, terms, addressed, values)
+            fixed = terms[v]
+            endpoints[v] = fixed[:2] if fixed and fixed[0] == fixed[1] else None
+    last = next(reversed(values))
+    if last not in varying:
+        return
     pending = [(low, high)]
     minimum, maximum = INF, -INF
     while pending:
         left, right = pending.pop()
-        budget -= len(values)
+        budget -= len(varying)
         if budget < 0:
             return
-        terms = {}
-        for row in values.values():
-            if row[1] == 1 and row[3] == slot:
-                terms[row[0]] = left, right, True
-            else:
-                terms[row[0]] = term(row, facts, terms, addressed, values)
-        result = terms[next(reversed(values))]
+        for v, row in varying.items():
+            terms[v] = ((left, right, True) if row[1] == 1 else
+                        term(row, facts, terms, addressed, values))
+            pair = endpoints[v] = affine_endpoints(row, terms, endpoints)
+            if pair:
+                terms[v] = min(pair), max(pair), terms[v][2]
+        result = terms[last]
         if result and result[2] and floor <= result[0] and result[1] <= ceiling:
             minimum = min(minimum, result[0])
             maximum = max(maximum, result[1])
@@ -205,10 +248,10 @@ def refine_index(index, length, values, terms, facts, addressed):
             work.extend((a, b))
         elif not iv_constant(row):
             return
-    if nonlinear and loads:
+    if loads and (nonlinear or len(loads) > 1):
         load = min(loads)
         expression = {v: values[v] for v in sorted(nodes)}
-        return cover(expression, values[load][3], *terms[load][:2], 0, min(length-1, INF-1),
+        return cover(expression, values[load][3], *terms[load][:2], 0, min(length-1, 2**31-1),
                      8192, facts, addressed)
 
 
@@ -366,7 +409,7 @@ def meet(incoming):
     return facts
 
 
-INF = 2**31
+INF = 2**62
 
 
 def usize_local(row, addressed):
@@ -519,7 +562,7 @@ def check_log(layouts, functions):
             if witness:
                 return fn.number, op+512, *span, *witness
         interval = terms[index]
-        if interval and interval[2] and 0 <= interval[0] <= interval[1] < size:
+        if interval and interval[2] and 0 <= interval[0] <= interval[1] < min(size, 2**31):
             return fn.number, op+1280, *span, *interval[:2]
         if size:
             refined = refine_index(index, size, values, terms, facts, addressed)

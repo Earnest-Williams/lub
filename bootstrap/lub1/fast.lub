@@ -98,7 +98,8 @@ systems static range_count: [4096]i64 = {..zero}
 systems static fact_kind: [65536]i32 = {..zero}
 systems static fact_value: [65536]i64 = {..zero}
 systems static fact_base: [65536]i64 = {..zero}
-systems static fact_start: [65536]i32 = {..zero}
+systems static proof_inf: i64 = 4611686018427387904
+systems static fact_start: [65536]i64 = {..zero}
 systems static fact_stop: [65536]i32 = {..zero}
 systems static fact_join: [65536]bool = {..zero}
 systems static iv_valid: [8192]bool = {..zero}
@@ -129,7 +130,7 @@ systems function fact_find(kind: i32, value: i64, base: i64): i64
     return -1
 end
 
-systems function fact_add(kind: i32, value: i64, base: i64, lo: i32, hi: i32)
+systems function fact_add(kind: i32, value: i64, base: i64, lo: i64, hi: i32)
     if range_count[range_block] >= 16 or fact_find(kind, value, base) >= 0 then return end
     local i: i64 = range_block*16+range_count[range_block]
     fact_kind[i] = kind
@@ -236,7 +237,7 @@ systems function range_rectangle(index: i64, base: i64): bool
             local height: i64 = ir_left[ir_left[area]]
             if ir_left[ir_right[area]] == width and fact_find(10, height, ir_left[row]) >= 0 then
                 range_reason[index] = 512
-                range_lo[index] = fact_start[i]
+                range_lo[index] = i32(fact_start[i])
                 range_hi[index] = fact_stop[i]
                 return true
             end
@@ -250,7 +251,7 @@ systems function range_limit(test: i64, left: i64, right: i64, upper: bool, stri
     if upper and ir_op[left] == 42 and ir_op[right] == 13 and ir_op[ir_left[right]] == 1 then
         local dest: i64 = ir_left[ir_left[right]]
         if ssa_promoted[dest] and range_local(ir_left[left]) and range_local(ir_right[left]) then
-            fact_add(9, left, dest, ir_span_lo[test], ir_span_hi[test])
+            fact_add(9, left, dest, i64(ir_span_lo[test]), ir_span_hi[test])
         end
     end
     if ir_op[left] ~= 1 or not integer_kind(ir_type[left]) then return end
@@ -261,24 +262,24 @@ systems function range_limit(test: i64, left: i64, right: i64, upper: bool, stri
     if upper and ir_type[left] == 5 then
         if ir_op[right] == 13 and ir_op[ir_left[right]] == 1 then
             local view: i64 = ir_left[ir_left[right]]
-            if ssa_promoted[view] then fact_add(7, view, slot, ir_span_lo[test], ir_span_hi[test]) end
+            if ssa_promoted[view] then fact_add(7, view, slot, i64(ir_span_lo[test]), ir_span_hi[test]) end
         elseif range_local(right) and strict then
-            fact_add(10, ir_left[right], slot, ir_span_lo[test], ir_span_hi[test])
+            fact_add(10, ir_left[right], slot, i64(ir_span_lo[test]), ir_span_hi[test])
             local i: i64 = range_block*16
             local end_at: i64 = i+range_count[range_block]
             while i < end_at do
                 if fact_kind[i] == 7 and fact_base[i] == ir_left[right] then
-                    fact_add(8, fact_value[i], slot, ir_span_lo[test], ir_span_hi[test])
+                    fact_add(8, fact_value[i], slot, i64(ir_span_lo[test]), ir_span_hi[test])
                 end
                 i = i+1
             end
         end
     end
     if term_kind[right] == 0 then return end
-    if upper and term_high[right] < 2147483648 then
-        fact_add(6, test, slot, i32(term_high[right]-adjust), 0)
-    elseif not upper and term_low[right] > -2147483648 and term_low[right]+adjust < 2147483648 then
-        fact_add(5, test, slot, i32(term_low[right]+adjust), 0)
+    if upper and term_high[right] < proof_inf then
+        fact_add(6, test, slot, term_high[right]-adjust, 0)
+    elseif not upper and term_low[right] > -proof_inf and term_low[right]+adjust < proof_inf then
+        fact_add(5, test, slot, term_low[right]+adjust, 0)
     end
 end
 
@@ -306,7 +307,7 @@ systems function iv_gcd(first: i64, second: i64): i64
 end
 
 systems function iv_constant(v: i64): bool
-    return ir_op[v] == 2 and (not unsigned_kind(ir_type[v]) or ir_left[v] >= 0) and ir_left[v] >= -2147483647 and ir_left[v] <= 2147483647
+    return ir_op[v] == 2 and (not unsigned_kind(ir_type[v]) or ir_left[v] >= 0) and ir_left[v] > -proof_inf and ir_left[v] < proof_inf
 end
 
 systems static iv_degree: [8192]i32 = {..zero}
@@ -365,19 +366,61 @@ systems static iv_ceil: i64 = 0
 systems static iv_min: i64 = 0
 systems static iv_max: i64 = 0
 
-systems function iv_cover(first: i64, limit: i64, slot: i64, low: i64, high: i64): bool
-    local v: i64 = first
-    iv_budget = iv_budget-(limit-v)
-    if iv_budget < 0 then return false end
-    while v < limit do
-        if ir_op[v] == 1 and ir_left[v] == slot then
+systems static iv_dependent: [8192]bool = {..zero}
+systems static iv_work: [8192]i64 = {..zero}
+systems static iv_affine: [8192]bool = {..zero}
+systems static iv_left: [8192]i64 = {..zero}
+systems static iv_right: [8192]i64 = {..zero}
+
+systems function iv_endpoints(v: i64)
+    iv_affine[v] = false
+    if term_kind[v] == 0 or term_low[v] <= -proof_inf or term_high[v] >= proof_inf then return end
+    local op: i32 = ir_op[v]
+    local a: i64 = ir_left[v]
+    local b: i64 = ir_right[v]
+    if term_low[v] == term_high[v] or op == 1 then
+        iv_left[v] = term_low[v]
+        iv_right[v] = term_high[v]
+    elseif op == 17 and iv_affine[a] then
+        iv_left[v] = -iv_left[a]
+        iv_right[v] = -iv_right[a]
+    elseif (op == 43 or op == 45 or op == 42) and iv_affine[a] and iv_affine[b] then
+        if op == 43 then
+            iv_left[v] = iv_left[a]+iv_left[b]
+            iv_right[v] = iv_right[a]+iv_right[b]
+        elseif op == 45 then
+            iv_left[v] = iv_left[a]-iv_left[b]
+            iv_right[v] = iv_right[a]-iv_right[b]
+        elseif term_low[a] == term_high[a] or term_low[b] == term_high[b] then
+            iv_left[v] = iv_left[a]*iv_left[b]
+            iv_right[v] = iv_right[a]*iv_right[b]
+        else return end
+    else return end
+    iv_affine[v] = true
+    if iv_left[v] <= iv_right[v] then
+        term_low[v] = iv_left[v]
+        term_high[v] = iv_right[v]
+    else
+        term_low[v] = iv_right[v]
+        term_high[v] = iv_left[v]
+    end
+end
+
+systems function iv_split(count: i64, low: i64, high: i64): bool
+    if iv_budget < count then return false end
+    iv_budget = iv_budget-count
+    local i: i64 = 0
+    while i < count do
+        local v: i64 = iv_work[i]
+        if ir_op[v] == 1 then
             term_kind[v] = 2
             term_low[v] = low
             term_high[v] = high
         else range_term(v) end
-        v = v+1
+        iv_endpoints(v)
+        i = i+1
     end
-    local last: i64 = limit-1
+    local last: i64 = iv_work[count-1]
     if term_kind[last] == 2 and term_low[last] >= iv_floor and term_high[last] <= iv_ceil then
         if term_low[last] < iv_min then iv_min = term_low[last] end
         if term_high[last] > iv_max then iv_max = term_high[last] end
@@ -385,8 +428,36 @@ systems function iv_cover(first: i64, limit: i64, slot: i64, low: i64, high: i64
     end
     if low == high then return false end
     local mid: i64 = low+(high-low)//2
-    if not iv_cover(first, limit, slot, low, mid) then return false end
-    return iv_cover(first, limit, slot, mid+1, high)
+    if not iv_split(count, low, mid) then return false end
+    return iv_split(count, mid+1, high)
+end
+
+systems function iv_cover(first: i64, limit: i64, slot: i64, low: i64, high: i64): bool
+    if limit-first > iv_budget then return false end
+    local v: i64 = first
+    local count: i64 = 0
+    while v < limit do
+        local op: i32 = ir_op[v]
+        if op == 1 then iv_dependent[v] = ir_left[v] == slot
+        elseif op == 2 then iv_dependent[v] = false
+        elseif op == 17 then iv_dependent[v] = iv_dependent[ir_left[v]]
+        else
+            iv_dependent[v] = iv_dependent[ir_left[v]]
+            if iv_dependent[ir_right[v]] then iv_dependent[v] = true end
+        end
+        if iv_dependent[v] then
+            iv_work[count] = v
+            count = count+1
+        else
+            iv_budget = iv_budget-1
+            range_term(v)
+            iv_affine[v] = false
+            if term_kind[v] ~= 0 and term_low[v] == term_high[v] then iv_endpoints(v) end
+        end
+        v = v+1
+    end
+    if count == 0 or not iv_dependent[limit-1] then return false end
+    return iv_split(count, low, high)
 end
 
 systems function iv_interval(head: i64, slot: i64, low: i64, high: i64, up: bool): bool
@@ -426,7 +497,7 @@ systems function iv_interval(head: i64, slot: i64, low: i64, high: i64, up: bool
             iv_floor = low
             iv_ceil = high
             if not later then
-                if up then iv_ceil = 2147483648 else iv_floor = -2147483648 end
+                if up then iv_ceil = proof_inf else iv_floor = -proof_inf end
             end
             if not iv_cover(flow_begin[n], flow_begin[n+1], slot, low, high) then return false end
             later = true
@@ -499,7 +570,7 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
         initial = term_high[seed]
         bound = term_low[ir_right[test]]
     end
-    if initial <= -2147483648 or initial >= 2147483648 or bound <= -2147483648 or bound >= 2147483648 then return false end
+    if initial <= -proof_inf or initial >= proof_inf or bound <= -proof_inf or bound >= proof_inf then return false end
     local stride_gcd: i64 = iv_stride(head, slot, initial, bound, up)
     if stride_gcd == 0 then
         local low: i64 = initial
@@ -528,6 +599,11 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
     return true
 end
 
+systems function range_magnitude(v: i64): i64
+    if -term_low[v] > term_high[v] then return -term_low[v] end
+    return term_high[v]
+end
+
 systems function range_term(v: i64)
     term_kind[v] = 0
     local op: i32 = ir_op[v]
@@ -539,8 +615,8 @@ systems function range_term(v: i64)
         term_high[v] = a
         return
     end
-    local low: i64 = -2147483648
-    local high: i64 = 2147483648
+    local low: i64 = -proof_inf
+    local high: i64 = proof_inf
     local source: i32 = 3
     if op == 1 and integer_kind(ir_type[v]) and ssa_promoted[a] then
         if unsigned_kind(ir_type[v]) then low = 0 end
@@ -552,8 +628,8 @@ systems function range_term(v: i64)
                     source = 2
                     if iv_low[test] > low then low = iv_low[test] end
                     if iv_high[test] < high then high = iv_high[test] end
-                elseif fact_kind[i] == 5 and i64(fact_start[i]) > low then low = i64(fact_start[i])
-                elseif fact_kind[i] == 6 and i64(fact_start[i]) < high then high = i64(fact_start[i]) end
+                elseif fact_kind[i] == 5 and fact_start[i] > low then low = fact_start[i]
+                elseif fact_kind[i] == 6 and fact_start[i] < high then high = fact_start[i] end
             end
             i = i+1
         end
@@ -563,9 +639,9 @@ systems function range_term(v: i64)
         high = -term_low[a]
         source = term_kind[a]
     elseif op == 139 or op == 153 then
-        if term_kind[a] == 0 or term_kind[b] == 0 or term_low[a] <= -2147483648 or term_high[a] >= 2147483648 then return end
-        term_low[v] = 2147483648
-        term_high[v] = -2147483648
+        if term_kind[a] == 0 or term_kind[b] == 0 or term_low[a] <= -proof_inf or term_high[a] >= proof_inf then return end
+        term_low[v] = proof_inf
+        term_high[v] = -proof_inf
         if term_low[b] ~= 0 then range_divisor(v, term_low[b]) end
         if term_high[b] ~= 0 then range_divisor(v, term_high[b]) end
         if term_low[b] <= -1 and term_high[b] >= -1 then range_divisor(v, -1) end
@@ -577,13 +653,15 @@ systems function range_term(v: i64)
         if term_kind[a] == 0 or term_kind[b] == 0 then return end
         if term_kind[a] == 2 or term_kind[b] == 2 then source = 2 end
         if op == 43 then
-            if term_low[a] > -2147483648 and term_low[b] > -2147483648 then low = term_low[a]+term_low[b] end
-            if term_high[a] < 2147483648 and term_high[b] < 2147483648 then high = term_high[a]+term_high[b] end
+            if term_low[a] > -proof_inf and term_low[b] > -proof_inf then low = term_low[a]+term_low[b] end
+            if term_high[a] < proof_inf and term_high[b] < proof_inf then high = term_high[a]+term_high[b] end
         elseif op == 45 then
-            if term_low[a] > -2147483648 and term_high[b] < 2147483648 then low = term_low[a]-term_high[b] end
-            if term_high[a] < 2147483648 and term_low[b] > -2147483648 then high = term_high[a]-term_low[b] end
+            if term_low[a] > -proof_inf and term_high[b] < proof_inf then low = term_low[a]-term_high[b] end
+            if term_high[a] < proof_inf and term_low[b] > -proof_inf then high = term_high[a]-term_low[b] end
         else
-            if term_low[a] <= -2147483648 or term_low[b] <= -2147483648 or term_high[a] >= 2147483648 or term_high[b] >= 2147483648 then return end
+            if term_low[a] <= -proof_inf or term_low[b] <= -proof_inf or term_high[a] >= proof_inf or term_high[b] >= proof_inf then return end
+            local magnitude: i64 = range_magnitude(a)
+            if magnitude > 0 and range_magnitude(b) > proof_inf//magnitude then return end
             low = term_low[a]*term_low[b]
             high = low
             local x: i64 = term_low[a]*term_high[b]
@@ -597,9 +675,9 @@ systems function range_term(v: i64)
             if x > high then high = x end
             if low < 0 and ir_op[a] == 1 and ir_op[b] == 1 and ir_left[a] == ir_left[b] then low = 0 end
         end
-        if low < -2147483648 or high > 2147483648 then return end
+        if low < -proof_inf or high > proof_inf then return end
     else return end
-    if low > high or low >= 2147483648 or high <= -2147483648 then return end
+    if low > high or low >= proof_inf or high <= -proof_inf then return end
     term_kind[v] = source
     term_low[v] = low
     term_high[v] = high
@@ -609,21 +687,24 @@ systems function range_refine(index: i64, extent: i64): bool
     local first: i64 = index+1
     local pending: i64 = 1
     local load: i64 = -1
-    local nonlinear: bool = false
+    local refine: bool = false
     while pending > 0 do
         if first <= flow_begin[range_block] then return false end
         first = first-1
         local op: i32 = ir_op[first]
         if op == 1 or iv_constant(first) then
-            if op == 1 and term_kind[first] == 2 then load = first end
+            if op == 1 and term_kind[first] == 2 then
+                if load >= 0 then refine = true end
+                load = first
+            end
             pending = pending-1
         elseif op == 42 or op == 139 or op == 153 then
-            nonlinear = true
+            refine = true
             pending = pending+1
         elseif op == 43 or op == 45 then pending = pending+1
         elseif op ~= 17 then return false end
     end
-    if not nonlinear or load < 0 then return false end
+    if not refine or load < 0 then return false end
     iv_floor = 0
     iv_ceil = extent-1
     if iv_ceil >= 2147483648 then iv_ceil = 2147483647 end
@@ -642,7 +723,7 @@ systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
     local extent: i64 = fast_extent(base)
     if extent == 0 and (base < 0 or not ssa_promoted[base]) then return end
     if extent == 0 and range_rectangle(index, base) then return end
-    if term_kind[index] == 2 and term_low[index] >= 0 and term_high[index] < extent then
+    if term_kind[index] == 2 and term_low[index] >= 0 and term_high[index] < extent and term_high[index] <= 2147483647 then
         range_reason[index] = 1280
         range_lo[index] = i32(term_low[index])
         range_hi[index] = i32(term_high[index])
@@ -662,7 +743,7 @@ systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
             local test: i64 = fact_value[i]
             if fact_kind[i] == 8 and fact_base[i] == slot and test == base then
                 range_reason[index] = 512
-                range_lo[index] = fact_start[i]
+                range_lo[index] = i32(fact_start[i])
                 range_hi[index] = fact_stop[i]
                 return
             end
@@ -691,9 +772,9 @@ systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
     local prior: i64 = fact_find(2, index, base)
     if prior >= 0 then
         if fact_join[prior] then range_reason[index] = 1024 else range_reason[index] = 768 end
-        range_lo[index] = fact_start[prior]
+        range_lo[index] = i32(fact_start[prior])
         range_hi[index] = fact_stop[prior]
-    else fact_add(2, index, base, lo, hi) end
+    else fact_add(2, index, base, i64(lo), hi) end
 end
 
 systems function range_analyze()

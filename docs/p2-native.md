@@ -452,8 +452,15 @@ comparisons on both outgoing edges. For an ascending loop it needs a
 lower bound on the initializer and an upper bound on the endpoint.
 For a descending loop it needs the opposite pair. It evaluates checked
 sums, differences, products and quotients of bounded terms. It keeps the check if
-a required bound is missing. Numeric endpoints used as finite bounds
-have magnitude at most 2³¹−1 so proof arithmetic fits in signed 64 bits.
+a required bound is missing. Finite bounds and comparison facts
+have magnitude at most 2⁶²−1. The two endpoints ±2⁶² represent open-ended
+ranges. This leaves enough room in signed 64-bit arithmetic for sums,
+differences and the distance between two finite endpoints. Before taking
+the four corner products, the native pass divides 2⁶² by the largest
+absolute endpoint of one operand and checks the other magnitude against
+that limit. A zero factor needs no division. The module reader uses
+Python integers and checks the resulting interval. The final index
+bounds in the native check log still have to fit signed 32-bit words.
 
 Every assignment to the index must preserve the bound opposite the
 guard, including assignments before an early back edge or after it on
@@ -495,9 +502,25 @@ bound even though the product and subtraction depend on the same
 unknown. The same method applies to fixed-array indices. Over this
 range `i*i-2*i+1` fits `[0,9]`. The native pass reads the expression
 backwards from its result. The module reader walks operand references
-and reconstructs the interval using a work list. Each loop proof
-and each index refinement gets 8,192 value evaluations. A failed
-subinterval or exhausted budget leaves the runtime check in place.
+and reconstructs the interval using a work list.
+
+During refinement the compiler records the values of affine expressions
+at the left and right endpoints of the same input interval. Addition,
+subtraction, negation and multiplication by a constant preserve this
+relationship. The compiler pairs endpoints before ordering the results,
+so `(2*k+3)-(k+k)` yields `[3,3]` even when `k` spans thousands of values.
+A product of two varying factors still uses the interval product.
+These identities apply only to successful checked operations. Generated
+arithmetic and its overflow traps remain in the program.
+
+Each loop proof and each index refinement gets 8,192 value evaluations.
+The first interval pays for every value. Subsequent splits reevaluate
+only values that depend on the selected input. Cached terms belong to
+one expression and one proof. For example, the check for
+`a[(j//2)*2-j+(1+1-1)]` with a four-element array and `0 <= j < 1024`
+takes seven invariant evaluations and six evaluations per interval
+across 1,023 intervals, for a total of 6,145. A failed subinterval or
+exhausted budget leaves the runtime check in place.
 
 A divisor can be a runtime expression. Its negative and positive
 parts are considered separately. For each part the extrema occur at
@@ -506,8 +529,8 @@ present. Zero never contributes a successful quotient. A zero-only
 range supplies no proof. Floor division rounds toward negative infinity
 and `quot` truncates toward zero. For instance, with `i` in `[-15,-1]`
 and `d >= 2`, `i//d` falls in `[-8,-1]` and `quot(i,d)` in `[-7,0]`.
-A finite numerator has magnitude below 2³¹, so larger denominator
-magnitudes give the same rounded result as magnitude 2³¹. Division
+A finite numerator has magnitude below 2⁶², so larger denominator
+magnitudes give the same rounded result as magnitude 2⁶². Division
 by zero and signed minimum divided by −1 still trap at the operator.
 
 For a runtime stride the operand must be a promoted local or parameter
