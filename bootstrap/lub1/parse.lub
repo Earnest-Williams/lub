@@ -329,7 +329,9 @@ systems function compile_proc(fn: i64)
     function_code[fn] = i32(text_size)
     d_start(fn)
     locals_params = i64(function_arity[fn])
-    if flow_lower(fn) then
+    local lowered: bool = flow_lower(fn)
+    flow_default_failure = 0
+    if lowered then
         if not flow_verify(fn) then ir_failed("function", i64(function_pos[fn])) end
         if m_mode and flow_split_latches(fn) and not flow_verify(fn) then ir_failed("loop edges", i64(function_pos[fn])) end
         ssa_lower()

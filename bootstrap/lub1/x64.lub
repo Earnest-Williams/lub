@@ -385,3 +385,12 @@ systems function m_modular_cast(ty: i32)
     elseif ty == 13 then x_blob("\x89\xc0")
     end
 end
+
+-- RCX and RDX hold the byte-view start and length. RAX holds the mask.
+-- Return the padding, or length+1 when the aligned start is outside the view.
+systems function x_alignment_padding()
+    x_blob("\x48\xf7\xd9\x48\x21\xc8\x48\x39\xd0")
+    local fits: i64 = x_jump(6)
+    x_blob("\x48\x8d\x42\x01")
+    x_bind(fits)
+end

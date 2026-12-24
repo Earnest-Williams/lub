@@ -141,11 +141,11 @@ set omits this implicit effect. An empty set still requires ordered call
 tokens and stack checks. The analysis includes all lowered operations,
 including those in unreachable blocks.
 
-The current source syntax provides only unannotated callback types, which
-permit no external effects beyond the implicit trap. Module verification
-rejects binding a function that performs external I/O, even transitively,
-to such a type. Ordinary compilation and the compact dump keep their
-existing behavior. Source-level effect checking belongs to P6.
+The current source syntax provides unannotated callback types. A call
+through one has effect `{unknown}`, including in its callers' summaries.
+Taking a known function's address records the function's actual effect
+set. The callback type conservatively accepts every effect set.
+Source-level effect checking belongs to P6.
 
 ## Current representation
 
@@ -210,7 +210,7 @@ checks and prints these records. It never executes imported IR.
 | address | Destination ID and address type after a successful address check |
 | error | Try definition number and error ID available only on its unwind edge |
 | fall, taken | Target block and argument IDs in target parameter order |
-| unwind | Try definition number, handler block and argument IDs in handler parameter order |
+| unwind | Try definition number, handler block, outgoing effect token and argument IDs in handler parameter order |
 | value | Definition number, opcode, type, two operands, input effect, source byte |
 | endblock | Operation, argument, input effect, fallthrough token, taken token, source byte |
 | end | Ends one function |
@@ -381,11 +381,13 @@ error value. `widen` preserves bits while checking type compatibility.
 
 Deferred statements run in reverse registration order on the exits
 that cross their scopes. Returns save the complete value first.
-Error-only statements test the saved result. A nonzero second operand
-of `try` names an earlier `unwind.error` block for the active cleanup
-scope. Failure discards outstanding expression pushes, passes the tag
-in EAX and transfers to that block. Ordinary branches skip the entry.
-A zero second operand uses direct error propagation without cleanup.
+Error-only statements test the saved result. A whole-function `try`
+names an earlier `unwind.error` block for the active cleanup scope or
+the function's shared error return. Its error edge carries the effect
+token produced by the tag check and the argument IDs for that handler.
+The native emitter discards outstanding expression pushes, passes the
+tag in EAX and transfers to that block on failure. Ordinary branches
+skip the entry. Expression-only fallback can propagate errors directly.
 
 The AVX2 profile keeps `v256` local. Loads and stores check a 32-byte
 range before accessing memory. An ordered `avx.addr.chk` checks a
@@ -674,7 +676,10 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The diagnostic module retains the native operation vocabulary.
+The diagnostic module retains the native operation vocabulary and a
+combined `try` value for tag checking and success-payload projection.
+The shared IR still needs explicit tag-load and switch instructions and
+a success continuation that projects the payload.
 The induction analysis does not prove termination. It can miss safe
 indices when correlations depend on path-specific updates or an
 intermediate range exceeds the applicable proof limits.

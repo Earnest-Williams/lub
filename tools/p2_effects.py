@@ -3,6 +3,7 @@ from collections import deque
 from p2_ir import CALLBACK_BASE, CALLBACKS, TYPES, require
 
 
+UNKNOWN = ('unknown',)
 SYSTEM = {-1: ('sys_read', 'read'), -2: ('sys_write', 'write'), -3: ('sys_exit', 'unknown')}
 
 
@@ -23,8 +24,8 @@ class Contracts:
         require(len(types) == sum(ty in CALLBACKS for ty in layouts), 'duplicate callback signature')
         self.signatures = {}
         self.effects = {}
-        callers = {f.number: set() for f in functions}
-        addresses = []
+        by_number = {f.number: f for f in functions}
+        callers = {number: set() for number in by_number}
         for f in functions:
             sig = (f.result, *f.slots[:f.arity])
             require(sig in types, 'missing function signature')
@@ -38,8 +39,12 @@ class Contracts:
                         callers[a].add(f.number)
                     elif op == 85:
                         local.add(SYSTEM[a][1])
+                    elif op in (24, 75):
+                        local.update(UNKNOWN)
                     elif op == 23:
-                        addresses.append((ty, a))
+                        target = by_number[a]
+                        require(ty == types[(target.result, *target.slots[:target.arity])],
+                                'function value signature')
             self.effects[f.number] = local
 
         pending = deque((fn, effect) for fn, effects in self.effects.items() for effect in effects)
@@ -49,9 +54,6 @@ class Contracts:
                 if effect not in self.effects[caller]:
                     self.effects[caller].add(effect)
                     pending.append((caller, effect))
-        for ty, fn in addresses:
-            require(ty == self.signatures[fn], 'function value signature')
-            require(not self.effects[fn], 'effectful function in unannotated callback type')
 
     def summaries(self):
         return [f'summary {n} {ty} sysv {format_set(self.effects[n])}' for n, ty in self.signatures.items()]
@@ -70,7 +72,7 @@ class Contracts:
                         yield self.direct(a)
                     elif op in (24, 75):
                         sig = f.slots[a] if op == 24 else types[a]
-                        yield attributes(TYPES[sig], ())
+                        yield attributes(TYPES[sig], UNKNOWN)
                     elif op == 85:
                         name, effect = SYSTEM[a]
                         yield attributes(name, (effect,))
@@ -80,4 +82,4 @@ class Contracts:
 
 
 def callback_attributes(row):
-    return attributes(TYPES[CALLBACK_BASE + int(row.split()[1])], ())
+    return attributes(TYPES[CALLBACK_BASE + int(row.split()[1])], UNKNOWN)

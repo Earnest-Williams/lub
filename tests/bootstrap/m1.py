@@ -38,6 +38,16 @@ def admitted(compiler, admit, source, output):
     binary = success(result)
     if result.stderr or shape(binary):
         raise AssertionError("M1 fixture is not a fitting deterministic ELF")
+    header = b"--!lub\n"
+    if not source.startswith(header):
+        raise AssertionError("M1 fixture lacks its systems-tier header")
+    # Keep line tables and trap offsets the same in these two builds.
+    plain = compile_source(compiler, header + b"-- dump\n" + source[len(header):], output.parent)
+    strict = compile_source(compiler, header + b"--!dump\n" + source[len(header):], output.parent)
+    if plain.stderr or not re.search(rb"^func ", strict.stderr, re.MULTILINE):
+        raise AssertionError((plain.stderr, strict.stderr))
+    if success(plain) != success(strict):
+        raise AssertionError("M1 fixture changes when whole-function IR is required")
     output.write_bytes(binary)
     output.chmod(0o700)
     success(command([admit, output]))

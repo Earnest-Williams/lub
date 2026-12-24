@@ -14,7 +14,7 @@ from p2_ir import INTEGERS, OPS, ORDERED_EXITS, Block, decode, render, require, 
 
 
 DIRECTIVES = b'--!dump\n--!sites\n'
-BINARY = {32, 37, 38, 42, 43, 45, 60, 62, 72, 73, 79, 80, 81, 82, 83, 88,
+BINARY = {32, 37, 38, 42, 43, 45, 60, 62, 72, 73, 79, 80, 81, 82, 83, 88, 89,
           124, 126, 150, 151, 153, 154, *range(130, 140)}
 LEFT = BINARY | {4, 6, 8, 10, 11, 13, 14, 17, 18, 19, 21, 26, 27, 28, 29, 30,
                  34, 70, 71, 74, 75, 76, 78, 86}
@@ -79,7 +79,11 @@ def renumber(fn, order):
                 if pos:
                     fields[0] += dv
                 fields[pos] = labels[fields[pos]]
-                fields[pos+1:] = [v+da for v in fields[pos+1:]]
+                arg_start = pos+1
+                if tag == 'unwind':
+                    fields[arg_start] = token(fields[arg_start])
+                    arg_start += 1
+                fields[arg_start:] = [v+da for v in fields[arg_start:]]
             elif tag in ('use', 'error'):
                 fields[0] += dv
                 fields[1] += da

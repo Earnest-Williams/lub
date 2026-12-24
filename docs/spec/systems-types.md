@@ -207,6 +207,10 @@ together. It refers to `#v` consecutive `T`s that it does not own.
   is valid for `0 <= i < #v` and traps otherwise. The index may be any
   integer type; negative values trap.
 - `#v` is the length, a `usize`.
+- On byte views, `v:alignment_padding(mask)` returns the number of bytes
+  to advance to the next address aligned to `mask+1`, for a mask one
+  less than a power of two. It returns `#v+1` when the padding is
+  larger than the view. It reads no bytes, even for an empty view.
 - `v:sub(lo, hi)` is the view of elements `lo` up to but not including
   `hi`. It traps unless `0 <= lo <= hi <= #v`.
 - A view is made from an array (`arr:view()`), from another view, or in

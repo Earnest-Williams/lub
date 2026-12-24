@@ -1,7 +1,8 @@
 # Library profile
 
-**Status: P2/P6 specification, decided 20 December 2026. Not
-implemented.** design.md promises a *capability-scoped* library profile:
+**Status: P2/P6 specification, decided 20 December 2026.** The minimal
+systems library is available for the native bootstrap. Capability
+handles and source-level effect enforcement are P6 work. design.md promises a *capability-scoped* library profile:
 `io` and `os` are backed by grants, `debug` is limited, and nothing grants
 ambient authority. This specification says what that means. It covers
 three things the roadmap assigns here: the capability mechanism Lub
@@ -202,6 +203,24 @@ Every function here is `trap`-only unless stated.
 
 Formatting is locale-free and byte-exact; `fmt.int` of `i64` minimum
 writes `-9223372036854775808`.
+
+Before modules, append the caller to [systems/minimal.lub](../../systems/minimal.lub)
+with only the library's leading `--!lub` directive. The flat names are
+`mem_copy`, `mem_fill`, `mem_compare`, `mem_equal`, `fmt_int`,
+`fmt_uint`, `fmt_hex`, `fmt_str`, `arena_init`, `arena_alloc`,
+`arena_reset`, `io_write`, `io_write_all`, and `proc_exit`. The two
+I/O routines take a Boolean stream selector, with `false` for standard
+output and `true` for standard error, until the grants API is available.
+They follow the platform's stream and signal behavior and report failed
+writes returned by the platform as `WriteError.WriteFailed`.
+
+Integer formatting accepts bases 2 through 36, with lowercase digits
+above 9. Invalid bases return `FormatError.InvalidBase`. The arena
+accepts nonzero power-of-two alignments, measured at the returned address
+even with a sliced backing view. Invalid alignments return
+`ArenaError.InvalidAlignment`. Failed formatting and allocation leave
+the buffer and arena position intact. Reset permits the same backing
+storage to be reused, invalidating earlier allocations.
 
 The library sets the conventions later systems libraries follow:
 

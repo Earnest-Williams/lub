@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TYPES = {10: 'v256', 0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 87: 'unwind.error', 80: 'avx.load.chk', 81: 'avx.xor', 82: 'avx.addr.chk', 83: 'avx.store',
+OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 89: 'view.alignment_padding', 87: 'unwind.error', 80: 'avx.load.chk', 81: 'avx.xor', 82: 'avx.addr.chk', 83: 'avx.store',
        84: 'avx.local', 85: 'system', 86: 'field.init', 70: 'ptr.load', 71: 'ptr.field', 72: 'ptr.index.chk', 73: 'view.index.chk',
        74: 'array.view', 75: 'call.value', 76: 'bitcast', 77: 'zero', 78: 'array.len',
        79: 'view.sub.chk', 153: 'quot.chk', 154: 'rem.chk', 26: 'result.failed', 27: 'result.payload', 28: 'result.tag', 29: 'raise', 30: 'widen',
@@ -197,7 +197,7 @@ class Function:
                             definitions[a][1] in (150, 151) and definitions[a][4] == number, 'boolean join')
                     del stack[-2:]
                 elif op == 87:
-                    require(index > 0 and self.blocks[index-1].exit[0] == 16 and block.exit[0] == 12 and
+                    require(index > 0 and self.blocks[index-1].exit[0] == 16 and block.exit[0] in (12, 13) and
                             len(block.values) == 1 and a == b == 0 and ty == self.result and kind_of(ty) == 0,
                             'unwind entry')
                 elif op == 86:
@@ -250,6 +250,10 @@ class Function:
                     del stack[-2:]
                 elif op == 16:
                     require(ty in MUTABLE and a >= 0 and layouts.get(-1-a) == (ty, b), 'static view')
+                elif op == 89:
+                    require(len(stack) >= 2 and stack[-2:] == [a, b] and
+                            view(types[a])[0] == 4 and types[b] == ty == 5, 'byte view alignment')
+                    del stack[-2:]
                 elif op == 79:
                     require(len(stack) >= 3 and stack[-3] == a and stack[-1] == b and types[a] == ty
                             and types[stack[-2]] in INTEGERS and types[b] in INTEGERS, 'view slice')
@@ -338,9 +342,8 @@ class Function:
                     elif op == 10:
                         payload, mask, _ = layouts.shape(types[a], 0)
                         require(ty == payload and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
-                        if b:
-                            require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
-                                    and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
+                        require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
+                                and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
@@ -526,13 +529,14 @@ class Function:
             def arguments(target):
                 return (target, *(versions[s] for s in sorted(live[target])))
 
-            for v, op, _, a, b, *_ in block.values:
+            for v, op, _, a, b, token, _ in block.values:
                 slot = operand(op, a, b)
                 if slot in promoted:
                     rows.append(('use', v, versions[slot]))
                 if op == 10 and b:
                     rows.append(('error', v, next_id))
-                    rows.append(('unwind', v, *arguments(b), next_id))
+                    target, *args = arguments(b)
+                    rows.append(('unwind', v, target, token+1, *args, next_id))
                     next_id += 1
             if kind == 21 and arg in promoted:
                 rows.append(('base', versions[arg]))

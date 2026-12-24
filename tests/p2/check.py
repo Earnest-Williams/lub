@@ -20,7 +20,7 @@ def run(command, data=b'', status=0):
     return result.stdout, result.stderr
 
 
-def check(compiler, image, source, status=0, expected=b'', trap=None):
+def check(compiler, image, source, status=0, expected=b'', trap=None, *, stderr=b''):
     data = source.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
     first, dump = run([compiler], data)
     assert first.startswith(b'\x7fELF') and (first, dump) == run([compiler], data)
@@ -32,7 +32,7 @@ def check(compiler, image, source, status=0, expected=b'', trap=None):
     if trap:
         assert trap in err, err
     else:
-        assert not err, err
+        assert err == stderr, err
     return dump.decode()
 
 
@@ -98,23 +98,24 @@ end
         module = module_case(compiler, (ROOT / f'tests/p2/{stem}.lub').read_bytes())
         for pattern in ('callback ', f' {op} ', ' func.addr '):
             line = next(row for row in module.splitlines() if pattern in row)
-            assert ' abi=sysv signature=callback.' in line and ' effects={}' in line
+            effects = 'effects={}' if pattern == ' func.addr ' else 'effects={unknown}'
+            assert ' abi=sysv signature=callback.' in line and f' {effects}' in line
             for old, new in [('abi=sysv', 'abi=lub'), ('signature=callback.', 'signature=callback.9'),
-                             ('effects={}', 'effects={read}')]:
+                             (effects, 'effects={read}')]:
                 reject_module(module.replace(line, line.replace(old, new)))
-    bad = b'''--!lub
+    callback = b'''--!lub
 systems function write(n: i32): i32 sys_write(1, "x") return n end
 systems function wrap(n: i32): i32 return write(n) end
 systems function apply(f: fn(i32): i32): i32 return f(1) end
 systems function main(): i32 return apply(wrap) end
 '''
-    check(compiler, image, bad, 1, b'x')
-    try:
-        p2_module.emit(compiler, bad)
-    except ValueError as exc:
-        assert 'effectful function' in str(exc)
-    else:
-        raise AssertionError('undeclared callback effect')
+    check(compiler, image, callback, 1, b'x')
+    module = module_case(compiler, callback)
+    assert re.search(r'^func wrap .* effects=\{write\}$', module, re.M)
+    for name in ('apply', 'main'):
+        row = next(r for r in module.splitlines() if r.startswith(f'func {name} '))
+        assert row.endswith('effects={unknown}')
+        reject_module(module.replace(row, row.replace('{unknown}', '{}')))
 
 
 def declaration_cases(compiler):
@@ -683,6 +684,17 @@ def version_cases(compiler, image, dump):
     rows = {r[0]: r for r in assignment.versions}
     old, new = rows['unwind'][-2], rows['bind'][1]
     assert rows['unwind'][-1] == rows['error'][-1]
+    unwind = rows['unwind']
+    guard = next(v for v in assignment.values if v[0] == unwind[1])
+    assert unwind[3] == guard[5]+1
+    original = ' '.join(map(str, unwind)) + '\n'
+    stale = ' '.join(map(str, (*unwind[:3], guard[5], *unwind[4:]))) + '\n'
+    try:
+        parse(dump.replace(original, stale, 1))
+    except ValueError as exc:
+        assert 'local SSA' in str(exc)
+    else:
+        raise AssertionError('unwind accepted a stale effect token')
     handler = update.blocks[rows['unwind'][2]]
     assert any(r[0] == 'param' and r[2:] == (0, -1) for r in handler.versions)
     assert ('param', old, 2, 1) in assignment.versions
@@ -966,8 +978,9 @@ def condition_cases(compiler, image, dump):
 
 def result_cases(compiler, image, dump):
     assert dump.count(' try void ') == 2 and dump.count(' ok.void ') == 3
+    reject_value(dump, 'try', 5, '0')
     for old, new in [('ok.void result.void.', 'ok.void record.'), ('try void ', 'try i32 '),
-                     ('try void 1 0', 'try void 1 1'), ('cast.wrap u8', 'cast.wrap f32'),
+                     ('cast.wrap u8', 'cast.wrap f32'),
                      ('cast.wrap i8', 'conv.chk i8'), ('endblock next ', 'endblock ret ')]:
         assert old in dump
         try:
@@ -1118,6 +1131,31 @@ def overflows() -> list[tuple[bytes, bytes]]:
              f'systems function main(): i32 local r = f({args}) return 0 end\n'.encode(),
              f'{ty} overflow \'{expr[1]}\''.encode())
             for ty, expr, args in cases]
+
+
+def library_case(compiler, eidolon, vector, image):
+    library = (ROOT / 'systems/minimal.lub').read_bytes()
+    consumer = (ROOT / 'tests/p2/library/main.lub').read_bytes().removeprefix(b'--!lub\n')
+    source = library + consumer
+    check(compiler, image, source, expected=b'library out\n', stderr=b'library err\n')
+    for binary, platform, profile in ((compiler, 'linux', 'scalar'),
+                                       (eidolon, 'eidolon', 'scalar'),
+                                       (vector, 'linux', 'avx2')):
+        module_case(binary, source, platform, profile)
+    with open('/dev/full', 'wb') as full:
+        result = subprocess.run([image], stdout=full, stderr=subprocess.PIPE, timeout=20)
+    assert (result.returncode, result.stderr) == (33, b''), result
+
+    # Either length mismatch must trap before the copy, even with an empty view.
+    for dest, src in ((0, 1), (1, 0)):
+        check(compiler, image, library + f"""
+systems static copy_bytes: [1]u8 = {{0}}
+systems function main(): i32
+    mem_copy(copy_bytes:sub(0, {dest}), copy_bytes:sub(0, {src}))
+    return 0
+end
+""".encode(), 134, trap=b'index out of bounds')
+    print('P2 minimal systems library: all three builds verified, Linux consumer and failure cases passed')
 
 
 def bootstrap_coverage(directory, seed, compiler):
@@ -1318,6 +1356,7 @@ end
             data = kernels.replace(b'--!lub\n', b'--!lub\n--!dump\n', 1)
             binary, dump = run([target], data)
             assert dump.decode() == trace and (binary, dump) == run([target], data)
+        library_case(compiler, eidolon, vector, image)
         check(compiler, image, pressure())
         asm = run(['objdump', '-d', image])[0]
         for reg in range(8, 12):

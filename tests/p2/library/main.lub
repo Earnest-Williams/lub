@@ -1,0 +1,77 @@
+--!lub
+-- The P2 gate prepends systems/minimal.lub.
+@align(16) struct LibraryBytes
+    bytes: [128]u8
+end
+
+systems function main(): i32
+    local storage = LibraryBytes{..zero}
+    local bytes = storage.bytes:view()
+    local b = bytes:sub(0, 6)
+    local text = fmt_str(b, "abcdef") catch e return 1 end
+    mem_copy(b:sub(1, 6), b:sub(0, 5))
+    if not mem_equal(b, "aabcde") then return 2 end
+    mem_copy(b:sub(0, 5), b:sub(1, 6))
+    if not mem_equal(b, "abcdee") then return 3 end
+    mem_copy(b, b)
+    mem_fill(b:sub(0, 3), 120)
+    if not mem_equal(b, "xxxdee") or not mem_equal(b:sub(0, 0), "") then return 4 end
+    if mem_compare("ab", "abc") ~= -1 or mem_compare("abc", "ab") ~= 1 then return 5 end
+    if mem_compare("a", "z") ~= -1 or mem_compare("z", "a") ~= 1 then return 6 end
+
+    local min = -9223372036854775807-1
+    local signed = fmt_int(bytes, min, 10) catch e return 7 end
+    if not mem_equal(signed, "-9223372036854775808") then return 8 end
+    local unsigned = fmt_uint(bytes, ~u64(0), 10) catch e return 9 end
+    if not mem_equal(unsigned, "18446744073709551615") then return 10 end
+    local hex = fmt_hex(bytes, 0xcafe) catch e return 11 end
+    if not mem_equal(hex, "cafe") then return 12 end
+    local zero_digit = fmt_uint(bytes, 0, 2) catch e return 13 end
+    if not mem_equal(zero_digit, "0") then return 14 end
+    local n = fmt_uint(bytes, 35, 36) catch e return 15 end
+    if not mem_equal(n, "z") then return 16 end
+    local missing = false
+    fmt_int(b:sub(0, 1), -5, 10) catch e
+        if e ~= FormatError.NoSpace then return 17 end
+        missing = true
+    end
+    if not missing or b[0] ~= 122 then return 18 end
+    local invalid = false
+    fmt_uint(b, 5, 1) catch e
+        if e ~= FormatError.InvalidBase then return 19 end
+        invalid = true
+    end
+    if not invalid then return 20 end
+
+    local arena = arena_init(bytes:sub(1, 100))
+    local first = arena_alloc(&arena, 5, 16) catch e return 21 end
+    local second = arena_alloc(&arena, 4, 8) catch e return 22 end
+    if &first[0] ~= &bytes[16] or &second[0] ~= &bytes[24] then return 23 end
+    if first:alignment_padding(15) ~= 0 or second:alignment_padding(7) ~= 0 then return 35 end
+    if bytes:sub(1, 2):alignment_padding(15) ~= 2 then return 36 end
+    mem_fill(first, 77)
+    mem_fill(second, 88)
+    if not mem_equal(first, "MMMMM") or not mem_equal(second, "XXXX") then return 24 end
+    local used = arena.used
+    missing = false
+    arena_alloc(&arena, ~usize(0), 1) catch e
+        if e ~= ArenaError.OutOfMemory then return 25 end
+        missing = true
+    end
+    if not missing or used ~= arena.used then return 26 end
+    invalid = false
+    arena_alloc(&arena, 0, 3) catch e
+        if e ~= ArenaError.InvalidAlignment then return 27 end
+        invalid = true
+    end
+    if not invalid or used ~= arena.used then return 28 end
+    arena_reset(&arena)
+    local again = arena_alloc(&arena, 5, 16) catch e return 29 end
+    if &first[0] ~= &again[0] then return 30 end
+
+    local empty = io_write(false, "") catch e return 31 end
+    if empty ~= 0 then return 32 end
+    io_write_all(false, "library out\n") catch e return 33 end
+    io_write_all(true, "library err\n") catch e return 34 end
+    return 0
+end

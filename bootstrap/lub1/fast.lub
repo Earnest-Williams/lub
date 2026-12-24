@@ -22,6 +22,8 @@ systems function fast_allocate(first: i64, limit: i64)
         if use == 150 or use == 151 or use == 88 or ir_type[n] == 10 then fast_reg[n] = -2
         elseif use == 80 or use == 82 or use == 83 then
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
+        elseif use == 89 then
+            if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
         elseif use == 79 or use == 15 or use == 32 or use == 72 or use == 73 then
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
         elseif use == 85 or use == 75 or use == 3 or use == 5 or use == 31 or use == 24 or use == 25 then
@@ -1276,6 +1278,10 @@ systems function fast_emit(first: i64, limit: i64, verified: bool)
             if t_is(src, 1) then src = t_elem[src] end
             x_byte(186)
             x_word(t_len[src])
+        elseif op == 89 then
+            x_pop_low(2)
+            x_pop_low(1)
+            x_alignment_padding()
         elseif op == 76 then
             if ir_type[n] == 16 then x_blob("\x89\xc0") else t_normalize(ir_type[n]) end
         elseif op == 77 then
@@ -1490,7 +1496,7 @@ systems function fast_emit(first: i64, limit: i64, verified: bool)
                 fast_arg[n] = i32(disp)
             elseif dest == -1 then
                 x_push_rax()
-                if ir_op[ir_end[n]] == 80 or ir_op[ir_end[n]] == 82 or ir_op[ir_end[n]] == 73 or (ir_op[ir_end[n]] == 79 and ir_view(ir_type[n])) then x_push_rdx() end
+                if ir_op[ir_end[n]] == 80 or ir_op[ir_end[n]] == 82 or ir_op[ir_end[n]] == 73 or ((ir_op[ir_end[n]] == 79 or ir_op[ir_end[n]] == 89) and ir_view(ir_type[n])) then x_push_rdx() end
             elseif dest >= 0 and not (op == 1 and signed_kind(ir_type[n])) then
                 x_blob("\x49\x89")
                 x_byte(192+dest)

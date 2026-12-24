@@ -206,8 +206,17 @@ end
 systems function ir_subview(ty: i32): i32
     if not eat(58) then return -1 end
     local method: i64 = cursor
-    if not eat(1) or not word_is(method, "sub") or not eat(40) then return -1 end
+    if not eat(1) or not eat(40) then return -1 end
     local base: i64 = ir_count-1
+    if word_is(method, "alignment_padding") then
+        if t_view_elem(ty) ~= 4 then return -1 end
+        expression_depth = expression_depth+1
+        local mask: i32 = compile_prec(1, 5)
+        expression_depth = expression_depth-1
+        if ir_fit(mask, 5) ~= 5 or not eat(41) then return -1 end
+        return ir_add(89, 5, i64(token_lo[method]), base, ir_count-1)
+    end
+    if not word_is(method, "sub") then return -1 end
     expression_depth = expression_depth+1
     local ok: bool = integer_kind(compile_prec(1, 0)) and eat(44) and integer_kind(compile_prec(1, 0))
     expression_depth = expression_depth-1
@@ -228,6 +237,7 @@ systems function ir_fields(at: i64, start: i32): i32
             if not integer_kind(index) or not eat(93) then return -1 end
             ty = ir_add(32, t_elem[ty], site, base, ir_count-1)
         elseif t_is(ty, 3) and peek() == 58 then
+            if word_is(cursor+1, "alignment_padding") then return -1 end
             if word_is(cursor+1, "view") then
                 cursor = cursor+2
                 if not eat(40) or not eat(41) then return -1 end
@@ -405,7 +415,7 @@ systems function ir_try(input: i32, at: i64, statement: bool): i32
         if payload ~= 0 then return -1 end
     elseif not ir_value_type(payload) then return -1 end
     if m_type_errors[input] & ~m_type_errors[result] ~= 0 then return -1 end
-    local entry: i64 = 0
+    local entry: i64 = flow_default_failure
     if flow_cleanups > 0 then entry = flow_handler[flow_cleanups-1] end
     return ir_add(10, payload, i64(token_lo[at]), ir_count-1, entry)
 end
@@ -640,7 +650,9 @@ systems function ir_atom(wanted: i32): i32
             if (static_len[index] ~= 0 and (peek() ~= 58 or not m_mode or ir_scalar(static_type[index]))) or (t_is(static_type[index], 3) and peek() == 91) then return ir_collection(-1-index) end
             return ir_fields(at, ir_add(7, static_type[index], i64(token_lo[at]), index, 0))
         end
-        if (ir_view(local_type[slot]) or t_is(local_type[slot], 3)) and (peek() == 58 or peek() == 91) then return ir_collection(slot) end
+        if (ir_view(local_type[slot]) or t_is(local_type[slot], 3)) and (peek() == 58 or peek() == 91) then
+            if not (m_mode and ir_view(local_type[slot]) and peek() == 58 and word_is(cursor+1, "alignment_padding")) then return ir_collection(slot) end
+        end
         if slot < locals_params and ir_callback(local_type[slot]) and eat(40) then
             return ir_fields(at, ir_call(-1-slot, cursor-1))
         end
@@ -761,6 +773,12 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
         elseif op == 16 then
             if a < 0 or a >= static_count or b <= 0 or b ~= i64(static_len[a]) then return false end
             if not ir_view(ty) or t_const(ty) or t_view_elem(ty) ~= static_type[a] then return false end
+        elseif op == 89 then
+            if depth < 2 or a ~= ir_pending[depth-2] or b ~= ir_pending[depth-1] then return false end
+            if not ir_view(ir_type[a]) or t_view_elem(ir_type[a]) ~= 4 or ir_type[b] ~= 5 or ty ~= 5 then return false end
+            depth = depth-2
+            ir_end[a] = n
+            ir_end[b] = n
         elseif op == 79 then
             if depth < 3 or a ~= ir_pending[depth-3] or b ~= ir_pending[depth-1] or not ir_view(ty) or ir_type[a] ~= ty then return false end
             local lo: i64 = ir_pending[depth-2]

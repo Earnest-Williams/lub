@@ -211,6 +211,7 @@ systems static flow_cleanup: [256]i64 = {..zero}
 systems static flow_on_error: [256]bool = {..zero}
 systems static flow_loop_base: [4096]i64 = {..zero}
 systems static flow_cleanups: i64 = 0
+systems static flow_default_failure: i64 = 0
 systems static flow_unwinding: bool = false
 
 systems function flow_replay(at: i64, depth: i64): bool
@@ -308,7 +309,8 @@ systems function flow_failure(depth: i64): bool
     local skip: i64 = flow_start(16, 0)
     flow_finish(skip)
     local entry: i64 = flow_start(13, 0)
-    flow_handler[flow_cleanups-1] = entry
+    if flow_cleanups == 0 then flow_default_failure = entry
+    else flow_handler[flow_cleanups-1] = entry end
     if ir_add(87, ret, i64(token_lo[cursor]), 0, 0) < 0 then return false end
     if not flow_return(entry, ret, depth) or not flow_leave(saved) then return false end
     flow_arg[skip] = flow_size
@@ -609,6 +611,7 @@ systems function flow_lower(fn: i64): bool
         local poll: i64 = flow_start(11, 0)
         flow_finish(poll)
     end
+    if m_mode and function_has_try[fn] and not flow_failure(0) then return false end
     if not flow_body(0, -1, false) or peek() ~= 13 then return false end
     local n: i64 = 0
     while n < flow_size do
@@ -647,17 +650,21 @@ systems function flow_verify(fn: i64): bool
         if kind == 14 or kind == 16 or kind == 18 then
             if arg <= n or arg >= flow_size then return false end
             if flow_begin[arg] < 0 then return false end
-            if flow_kind[arg] == 12 and flow_begin[arg] < ir_count and ir_op[flow_begin[arg]] == 87 then return false end
+            local target_limit: i64 = ir_count
+            if arg+1 < flow_size then target_limit = flow_begin[arg+1] end
+            if flow_begin[arg] < target_limit and ir_op[flow_begin[arg]] == 87 then return false end
             if flow_kind[arg] == 28 or flow_kind[arg] == 22 or flow_kind[arg] == 25 or (not function_nopoll[fn] and flow_kind[arg] == 15) then return false end
         end
         flow_live[n] = top
         local v: i64 = first
         while v < limit do
             if ir_op[v] == 87 then
-                if kind ~= 12 or v ~= first or limit ~= first+1 or n == 0 or flow_kind[n-1] ~= 16 then return false end
-            elseif ir_op[v] == 10 and ir_right[v] ~= 0 then
+                if (kind ~= 12 and kind ~= 13) or v ~= first or limit ~= first+1 or n == 0 or flow_kind[n-1] ~= 16 then return false end
+            elseif ir_op[v] == 10 then
                 local entry: i64 = ir_right[v]
-                if entry <= 0 or entry >= n or flow_kind[entry] ~= 12 or flow_begin[entry] >= first or ir_op[flow_begin[entry]] ~= 87 then return false end
+                if entry <= 0 or entry >= n then return false end
+                local entry_begin: i64 = flow_begin[entry]
+                if entry_begin >= flow_begin[entry+1] or ir_op[entry_begin] ~= 87 then return false end
                 if flow_live[entry] >= locals_params and not flow_visible(top, flow_live[entry]) then return false end
             end
             if (ir_op[v] == 84 or ir_op[v] == 24 or ir_op[v] == 1 or (ir_op[v] == 15 and ir_left[v] >= 0) or ir_op[v] == 22) and not flow_visible(top, ir_left[v]) then return false end
@@ -844,6 +851,7 @@ systems static ssa_ty: [540672]i32 = {..zero}
 systems static ssa_extra: [4096]i64 = {..zero}
 systems static ssa_address: [4096]i64 = {..zero}
 systems static ssa_error: [8192]i64 = {..zero}
+systems static ssa_unwind_token: [8192]i64 = {..zero}
 systems static ssa_arity: [16384]i32 = {..zero}
 systems static ssa_args: [2113536]i32 = {..zero}
 
@@ -926,7 +934,10 @@ systems function ssa_edges(build: bool): bool
         local limit: i64 = ir_count
         if n+1 < flow_size then limit = flow_begin[n+1] end
         while v < limit do
-            if ir_op[v] == 10 and ir_right[v] ~= 0 then
+            if ir_op[v] == 10 then
+                local token: i64 = ir_token[v]+1
+                if build then ssa_unwind_token[v] = token end
+                if token <= 0 or ssa_unwind_token[v] ~= token then return false end
                 if not ssa_edge(n, ir_right[v], 8192+v, ssa_error[v], build) then return false end
             end
             v = v+1

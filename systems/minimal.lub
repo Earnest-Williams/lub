@@ -1,0 +1,166 @@
+--!lub
+-- Append the consumer to this chunk, as with systems/array.lub.
+
+error FormatError
+    NoSpace
+    InvalidBase
+end
+
+error ArenaError
+    OutOfMemory
+    InvalidAlignment
+end
+
+error WriteError
+    WriteFailed
+end
+
+struct Arena
+    backing: []u8
+    used: usize
+end
+
+systems function mem_copy(dst: []u8, src: []const u8)
+    -- Both slices must fit, including when either of them is empty.
+    local d = dst:sub(0, #src)
+    local s = src:sub(0, #dst)
+    if #s == 0 then return end
+    local first = &d[0]
+    local i: usize = 0
+    while i < #s do
+        if &s[i] == first then
+            if i == 0 then return end
+            i = #s
+            while i > 0 do
+                i = i-1
+                d[i] = s[i]
+            end
+            return
+        end
+        i = i+1
+    end
+    i = 0
+    while i < #s do
+        d[i] = s[i]
+        i = i+1
+    end
+end
+
+systems function mem_fill(dst: []u8, byte: u8)
+    local i: usize = 0
+    while i < #dst do
+        dst[i] = byte
+        i = i+1
+    end
+end
+
+systems function mem_compare(a: []const u8, b: []const u8): i32
+    local i: usize = 0
+    while i < #a and i < #b do
+        if a[i] < b[i] then return -1 end
+        if a[i] > b[i] then return 1 end
+        i = i+1
+    end
+    if #a < #b then return -1 end
+    if #a > #b then return 1 end
+    return 0
+end
+
+systems function mem_equal(a: []const u8, b: []const u8): bool
+    return #a == #b and mem_compare(a, b) == 0
+end
+
+systems function fmt_number(buf: []u8, magnitude: u64, base: u8, negative: bool): !FormatError ([]u8)
+    if base < 2 or base > 36 then return error(FormatError.InvalidBase) end
+    local radix = u64(base)
+    local digits: usize = 1
+    local remaining = magnitude
+    while remaining >= radix do
+        remaining = remaining // radix
+        digits = digits+1
+    end
+    if negative then digits = digits+1 end
+    if digits > #buf then return error(FormatError.NoSpace) end
+    remaining = magnitude
+    local i = digits
+    local first: usize = 0
+    if negative then
+        buf[0] = 45
+        first = 1
+    end
+    while i > first do
+        i = i-1
+        local digit = u8(remaining % radix)
+        if digit < 10 then buf[i] = 48+digit else buf[i] = 87+digit end
+        remaining = remaining // radix
+    end
+    return buf:sub(0, digits)
+end
+
+systems function fmt_int(buf: []u8, n: i64, base: u8): !FormatError ([]u8)
+    if n < 0 then return try fmt_number(buf, u64(-(n+1))+1, base, true) end
+    return try fmt_number(buf, u64(n), base, false)
+end
+
+systems function fmt_uint(buf: []u8, n: u64, base: u8): !FormatError ([]u8)
+    return try fmt_number(buf, n, base, false)
+end
+
+systems function fmt_hex(buf: []u8, n: u64): !FormatError ([]u8)
+    return try fmt_number(buf, n, 16, false)
+end
+
+systems function fmt_str(buf: []u8, s: []const u8): !FormatError ([]u8)
+    if #s > #buf then return error(FormatError.NoSpace) end
+    local out = buf:sub(0, #s)
+    mem_copy(out, s)
+    return out
+end
+
+-- The caller keeps backing live for the arena and every allocation.
+systems function arena_init(backing: []u8): Arena
+    return Arena{backing = backing, used = 0}
+end
+
+systems function arena_alloc(a: *Arena, n: usize, alignment: usize): !ArenaError ([]u8)
+    if alignment == 0 then return error(ArenaError.InvalidAlignment) end
+    local mask = alignment-1
+    if (alignment & mask) ~= 0 then return error(ArenaError.InvalidAlignment) end
+    local free = a.backing:sub(a.used, #a.backing)
+    local padding = free:alignment_padding(mask)
+    if padding > #free or n > #free-padding then return error(ArenaError.OutOfMemory) end
+    local start = a.used+padding
+    a.used = start+n
+    return a.backing:sub(start, a.used)
+end
+
+-- Reset invalidates earlier allocations, but retains the backing bytes.
+systems function arena_reset(a: *Arena)
+    a.used = 0
+end
+
+-- Pass false for stdout or true for stderr. Linux can make partial writes.
+systems function io_write(stderr: bool, bytes: []const u8): !WriteError (usize)
+    if #bytes == 0 then return 0 end
+    local channel: i32 = 1
+    if stderr then channel = 2 end
+    local count = sys_write(channel, bytes)
+    while count == -4 do
+        count = sys_write(channel, bytes)
+    end
+    if count <= 0 or u64(count) > u64(#bytes) then return error(WriteError.WriteFailed) end
+    return usize(count)
+end
+
+systems function io_write_all(stderr: bool, bytes: []const u8): !WriteError
+    local done: usize = 0
+    while done < #bytes do
+        local count = try io_write(stderr, bytes:sub(done, #bytes))
+        done = done + count
+    end
+    return
+end
+
+systems function proc_exit(status: i32)
+    sys_exit(status)
+end

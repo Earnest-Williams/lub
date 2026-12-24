@@ -361,5 +361,36 @@ systems function main(): i32
     ssa_args[0] = 1
     ssa_arity[0] = 3
     if ssa_matches(0, 1, 0, 2, -1) then return 82 end
+    if not verify_try_edge() then return 83 end
     return 0
+end
+
+systems function verify_try_edge(): bool
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    flow_cleanups = 0
+    locals_params = 1
+    local_count = 1
+    local_type[0] = 128
+    function_result[0] = 128
+    local frame: i64 = flow_start(10, 0)
+    flow_finish(frame)
+    local poll: i64 = flow_start(11, 0)
+    flow_finish(poll)
+    if not flow_failure(0) then return false end
+    local done: i64 = flow_start(13, 0)
+    local input: i64 = ir_count
+    ir_add(1, 128, 0, 0, 0)
+    local guard: i64 = ir_count
+    ir_add(10, 1, 0, input, flow_default_failure)
+    ir_add(8, 128, 0, guard, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return false end
+    ssa_lower()
+    if not ssa_verify() then return false end
+    ssa_unwind_token[guard] = ir_token[guard]
+    if ssa_verify() then return false end
+    ir_right[guard] = 0
+    return not flow_verify(0)
 end

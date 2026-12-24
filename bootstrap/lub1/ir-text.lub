@@ -1,6 +1,7 @@
 systems function ir_print_op(code: i32)
     if code == 150 then send_all(2, " bool.or") return end
     if code == 151 then send_all(2, " bool.and") return end
+    if code == 89 then send_all(2, " view.alignment_padding") return end
     if code == 88 then send_all(2, " bool.join") return end
     if code == 87 then send_all(2, " unwind.error") return end
     if code == 86 then send_all(2, " field.init") return end
@@ -180,8 +181,9 @@ systems function ir_requested(): bool
     return source_size >= 15 and same_text(0, 15, "--!lub\n--!dump\n")
 end
 
-systems function ir_arguments(edge: i64, target: i64)
+systems function ir_arguments(edge: i64, target: i64, token: i64)
     ir_field(target)
+    if token >= 0 then ir_field(token) end
     local pos: i64 = 0
     while pos < i64(ssa_arity[edge]) do
         ir_field(i64(ssa_args[edge*129+pos]))
@@ -219,7 +221,7 @@ systems function ir_versions(n: i64, limit: i64)
             send_all(2, "\n")
             send_all(2, "unwind")
             ir_field(v)
-            ir_arguments(8192+v, ir_right[v])
+            ir_arguments(8192+v, ir_right[v], ssa_unwind_token[v])
         end
         v = v+1
     end
@@ -241,11 +243,11 @@ systems function ir_versions(n: i64, limit: i64)
     end
     if flow_fall[n] >= 0 then
         send_all(2, "fall")
-        ir_arguments(n, n+1)
+        ir_arguments(n, n+1, -1)
     end
     if flow_taken[n] >= 0 then
         send_all(2, "taken")
-        ir_arguments(4096+n, flow_arg[n])
+        ir_arguments(4096+n, flow_arg[n], -1)
     end
 end
 
@@ -294,6 +296,8 @@ systems function ir_summaries(fn: i64)
         if ir_op[i] == 3 then
             local word: i64 = a*64+(fn >> 6)
             ir_callers[word] = ir_callers[word] | (1 << (fn & 63))
+        elseif ir_op[i] == 24 or ir_op[i] == 75 then
+            ir_effects[fn] = ir_effects[fn] | 4
         elseif ir_op[i] == 85 then
             if a == -1 then ir_effects[fn] = ir_effects[fn] | 1
             elseif a == -2 then ir_effects[fn] = ir_effects[fn] | 2
