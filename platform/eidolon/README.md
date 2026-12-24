@@ -131,8 +131,11 @@ generated compiler checks for two ordered file-read grants and exactly
 one handoff grant. It compiles the first file, reads the second as a
 declared input for the manifest, and computes all three SHA-256 digests
 in Lub. It copies output through mailbox chunks, seals only after a
-successful compilation, and reports no binary output or diagnostics on
-the console. A refusal is a nonzero exit with no retained artifact.
+successful compilation, and reports no binary output on the console.
+Its diagnostics (standard error) go to the console only when the build
+job also grants the console, as Eidolon's workbench builds do, and are
+dropped otherwise; they never reach the artifact, the manifest or the
+exit status. A refusal is a nonzero exit with no retained artifact.
 The ordinary Eidolon target unit still emits the same candidate shape;
 only the compiler executable is built with the build-job variant.
 
