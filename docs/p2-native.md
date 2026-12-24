@@ -451,16 +451,23 @@ can depend on runtime inputs. The pass learns one-sided bounds from
 comparisons on both outgoing edges. For an ascending loop it needs a
 lower bound on the initializer and an upper bound on the endpoint.
 For a descending loop it needs the opposite pair. It evaluates checked
-sums, differences, products and quotients of bounded terms. It keeps the check if
-a required bound is missing. The general interval pass uses finite bounds and
-comparison facts with magnitude at most 2⁶²−1. The two endpoints ±2⁶² represent open-ended
-ranges. This leaves enough room in signed 64-bit arithmetic for sums,
-differences and the distance between two finite endpoints. Before taking
-the four corner products, the native pass divides 2⁶² by the largest
-absolute endpoint of one operand and checks the other magnitude against
-that limit. A zero factor needs no division. The module reader uses
-Python integers and checks the resulting interval. The final index
-bounds in the native check log still have to fit signed 32-bit words.
+sums, differences, products and quotients of bounded terms.
+
+The general interval pass tracks validity separately from the endpoint
+bits. A signed interval can include −2⁶³ and 2⁶³−1. An unsigned interval
+can include 0 and 2⁶⁴−1. An unconstrained input starts with the entire
+corresponding 64-bit range. Guard comparisons narrow it using the
+operand's signedness. The compiler checks the boundary before adjusting
+a strict comparison and uses an unsigned distance to bisect an interval,
+including one that crosses the sign bit.
+
+For checked addition and subtraction the pass intersects the interval
+of mathematical results with the representable range. An empty
+intersection supplies no proof. For multiplication and division it
+rejects unrepresentable corners. The generated program still executes
+the checked operation before using its result. The module reader uses
+Python integers to reconstruct these decisions. The final index bounds
+in the native check log still have to fit signed 32-bit words.
 
 Every assignment to the index must preserve the bound opposite the
 guard, including assignments before an early back edge or after it on
@@ -485,7 +492,7 @@ upper bound. Neither rule assumes progress. Both use unit spacing
 and leave arithmetic traps intact. They can mix with checked additions
 and subtractions in the same direction.
 
-For signed recurrences the compiler can prove the whole interval
+For other recurrences the compiler can prove the whole interval
 directly when the simpler rules fail. The candidate range runs from
 the initial bound to the last integer allowed by the guard. On each
 path the final update must preserve the bound opposite the guard.
@@ -529,25 +536,22 @@ present. Zero never contributes a successful quotient. A zero-only
 range supplies no proof. Floor division rounds toward negative infinity
 and `quot` truncates toward zero. For instance, with `i` in `[-15,-1]`
 and `d >= 2`, `i//d` falls in `[-8,-1]` and `quot(i,d)` in `[-7,0]`.
-In this pass a finite numerator has magnitude below 2⁶², so larger denominator
-magnitudes give the same rounded result as magnitude 2⁶². Division
-by zero and signed minimum divided by −1 still trap at the operator.
+Division by zero and signed minimum divided by −1 still trap at the
+operator.
 
-For a runtime stride the operand must be a promoted local or parameter
-that the loop never writes. An unsigned operand is nonnegative. For a
-signed operand the pass needs a comparison with zero establishing the
-sign along every incoming path. For example, after `if step <= 0 then
-return 0 end`, a checked `i = i+step` can only increase `i` on success.
-The interval includes every integer between the initializer and the
-last value allowed by the guard. This conservative bound permits a
-zero stride without assuming progress. The emitted step and loop poll
-are unchanged.
+The initializer can be a runtime expression. Its interval at the
+preheader store supplies the starting bounds. A stride can be a checked
+expression over constants and promoted inputs that the loop never
+writes. For example, after `if step < 1 then return 0 end`, the pass
+can prove the direction of `i = i+(step+1)`. The sign must hold on
+every incoming path. Zero can be included because the proof needs no
+progress guarantee. The emitted step and loop poll are unchanged.
 
 With a single known initial value, the greatest common divisor of
 the constant step magnitudes determines the spacing used in the proof.
 For example, increments of two and four from zero while `i <= 7` can
 only reach even indices through six. An unknown starting residue or a
-runtime step reduces the spacing to one. The native pass rounds the
+nonconstant step reduces the spacing to one. The native pass rounds the
 last value toward the initializer. The independent reader reconstructs
 the interval with Python's `range`.
 
@@ -562,23 +566,32 @@ relationships. The fixture in `tests/p2/correlated.lub` exercises both.
 
 The loop test compares a counter against a literal or integer local.
 The pass uses a known bound on a runtime limit when available and
-otherwise uses a conservative type bound. It requires a constant
-initial value for each participating counter, a checked constant step
-in the direction of the test for the controlling counter, and at most
-one checked constant update per other counter. A local with no update
-stays constant. The preheader must establish the seeds on every entry.
-No returning path may skip an update. A break can exit early. An access
-after an update uses the next value of that counter, even when other
-counters have yet to advance. Address-taken counters, wrapping updates,
-alternate entries, unwind targets and inner cycles preclude this proof.
+otherwise uses a conservative type bound. Each participating counter
+needs a starting interval established on every entry. The controlling
+counter must move in the direction of the test. Each other counter can
+stay constant or have one checked update. No returning path may skip
+an update. A break can exit early. Address-taken counters, wrapping
+updates, alternate entries, unwind targets and inner cycles preclude
+this proof.
 
-The full-width pass keeps validity separate from endpoint bits. It
-can represent −2⁶³ through 2⁶³−1 for signed operands and 0 through
-2⁶⁴−1 for unsigned operands. It computes the unsigned distance from
-the seed to the inclusive limit, then divides by the step magnitude
-to obtain the last possible iteration number. This avoids forming a
-trip count of 2⁶⁴. Before advancing each counter it checks how many
-steps fit before reaching the corresponding type boundary.
+For constant steps the pass divides the unsigned distance to the
+inclusive limit by the step magnitude to obtain the last possible
+iteration number. This avoids forming a trip count of 2⁶⁴. When the
+moving counters use the same invariant runtime stride, the pass
+instead tracks total displacement. For example, `i = i+step` and
+`j = j-step` preserve `i+j` after both updates. Between updates the
+pass accounts for one extra stride on the counter that moved first.
+The stride must have a known direction. It may include zero.
+
+The pass considers the endpoints of each starting interval and any
+extra stride. For multiple choices it accepts only affine expressions
+using checked addition, subtraction, negation and multiplication by
+a literal. It checks at most 64 combinations and 8,192 expression
+values per correlated proof. For example, in `tests/p2/general64.lub`
+the starts are in [0,1] and [5,6] and the stride is in [1,3]. The
+index `i+j` is in [5,7] at entry and [2,6] after decrementing `j`.
+If the proof exceeds its budget or cannot establish representable
+endpoints, the compiler keeps the check unless another proof applies.
 
 For affine expressions the pass evaluates the first and last iteration
 in the same order for every counter. For products of varying terms and

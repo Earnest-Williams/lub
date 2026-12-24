@@ -1,4 +1,5 @@
 import argparse
+from itertools import product
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 from math import gcd
@@ -126,9 +127,12 @@ class Guard:
     interval: tuple | None
 
 
+def limits64(ty):
+    return (0, (1 << 64)-1) if ty in UNSIGNED else (-(1 << 63), (1 << 63)-1)
+
+
 def iv_constant(row):
-    return (row[1] == 2 and abs(row[3]) < INF
-            and (row[2] not in (4, 5, 12, 13, 14) or row[3] >= 0))
+    return row[1] == 2 and row[2] in INTEGERS
 
 
 def growing_polynomial(values, slot):
@@ -139,7 +143,7 @@ def growing_polynomial(values, slot):
         v, op, _, a, b, *_ = row
         if op == 1 and a == slot:
             depends.add(v)
-        elif iv_constant(row) and a >= 0:
+        elif iv_constant(row) and series_literal(row) >= 0:
             if a:
                 positive.add(v)
         elif op == 43:
@@ -164,8 +168,6 @@ def affine_endpoints(row, terms, endpoints):
     if not terms[v]:
         return
     lo, hi, _ = terms[v]
-    if lo <= -INF or hi >= INF:
-        return
     if lo == hi or op == 1:
         return lo, hi
     if op == 17 and endpoints[a]:
@@ -204,7 +206,7 @@ def cover(values, slot, low, high, floor, ceiling, budget, facts, addressed):
     if last not in varying:
         return
     pending = [(low, high)]
-    minimum, maximum = INF, -INF
+    minimum, maximum = ceiling, floor
     while pending:
         left, right = pending.pop()
         budget -= len(varying)
@@ -214,6 +216,8 @@ def cover(values, slot, low, high, floor, ceiling, budget, facts, addressed):
             terms[v] = ((left, right, True) if row[1] == 1 else
                         term(row, facts, terms, addressed, values))
             pair = endpoints[v] = affine_endpoints(row, terms, endpoints)
+            if pair and not series_fits(row[2], pair):
+                endpoints[v] = pair = None
             if pair:
                 terms[v] = min(pair), max(pair), terms[v][2]
         result = terms[last]
@@ -277,8 +281,9 @@ def interval_recurrence(blocks, head, back, slot, low, high, ascending, facts, a
                 nonlinear = True
             elif row[1] not in (1, 17, 43, 45) and not iv_constant(row):
                 return False
-        floor = low if ascending or n in later else -INF
-        ceiling = high if not ascending or n in later else INF
+        minimum, maximum = limits64(block.values[-1][2])
+        floor = low if ascending or n in later else minimum
+        ceiling = high if not ascending or n in later else maximum
         result = cover(values, slot, low, high, floor, ceiling, budget, facts, addressed)
         if not result:
             return False
@@ -303,21 +308,29 @@ def recurrence_steps(blocks, head, back, slot, ascending, start, bound, addresse
             return
         delta = local[c]
         if op in (139, 153):
-            if ascending or bound < 0 or not iv_constant(delta) or delta[3] <= 0:
+            if ascending or bound < 0 or not iv_constant(delta) or series_literal(delta) <= 0:
                 return
             steps.append(1)
             continue
         if iv_constant(delta):
-            step = delta[3]
-        elif delta[1] == 1 and delta[3] not in addressed and delta[3] not in writes:
-            if delta[2] in (4, 5, 12, 13, 14) or ('sign', delta[3], 1) in facts:
+            step = series_literal(delta)
+        else:
+            inputs = {}
+            for row in b.values[1:-1]:
+                if row[1] == 1 and (row[3] in addressed or row[3] in writes):
+                    return
+                inputs[row[0]] = term(row, facts, inputs, addressed, local)
+                if inputs[row[0]] is None:
+                    return
+            bounds = inputs[c]
+            if bounds[0] == bounds[1] != 0:
+                step = bounds[0]
+            elif bounds[0] >= 0 or (delta[1] == 1 and ('sign', delta[3], 1) in facts):
                 step = 1
-            elif ('sign', delta[3], -1) in facts:
+            elif bounds[1] <= 0 or (delta[1] == 1 and ('sign', delta[3], -1) in facts):
                 step = -1
             else:
                 return
-        else:
-            return
         if op == 45:
             step = -step
         if not step or (step > 0) != ascending:
@@ -346,8 +359,6 @@ def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, ter
         return
     ascending = test[1] in (60, 132)
     start, bound = (seed[0], limit[1]) if ascending else (seed[1], limit[0])
-    if max(abs(start), abs(bound)) >= INF:
-        return
     steps = recurrence_steps(blocks, head, back, slot, ascending, start, bound, addressed, writes, facts)
     if not steps:
         low, high = (start, bound) if ascending else (bound, start)
@@ -409,7 +420,6 @@ def meet(incoming):
     return facts
 
 
-INF = 2**62
 
 
 def usize_local(row, addressed):
@@ -466,19 +476,19 @@ def comparison_edge(facts, test, values, addressed, truth, terms, span):
                         remember(facts, ('within', slot, key[2]), span)
         bounds = terms.get(source[0])
         if bounds:
-            if upper and bounds[1] < INF:
+            minimum, maximum = limits64(target[2])
+            if upper and minimum <= bounds[1]-strict < maximum:
                 remember(facts, ('upper', slot, test[0]), bounds[1]-strict)
-            if not upper and -INF < bounds[0] < INF-strict:
+            if not upper and minimum < bounds[0]+strict <= maximum:
                 remember(facts, ('lower', slot, test[0]), bounds[0]+strict)
 
 
 def term(row, facts, terms, addressed, values):
     _, op, ty, a, b, *_ = row
     if iv_constant(row):
-        return a, a, False
+        return series_literal(row), series_literal(row), False
     if op == 1 and ty in INTEGERS and a not in addressed:
-        low = 0 if ty in (4, 5, 12, 13, 14) else -INF
-        high = INF
+        low, high = limits64(ty)
         varying = False
         for key, value in facts.items():
             if isinstance(value, Guard) and value.slot == a and value.interval:
@@ -489,43 +499,37 @@ def term(row, facts, terms, addressed, values):
                 low = max(low, value)
             elif key[:2] == ('upper', a):
                 high = min(high, value)
-        if low <= high and low < INF and high > -INF:
+        if low <= high:
             return low, high, varying
         return
     if op == 17 and terms.get(a) and ty not in (4, 5, 12, 13, 14):
         low, high, varying = terms[a]
-        return -high, -low, varying
+        if low != -(1 << 63):
+            return -high, -low, varying
+        return
     if op not in (43, 45, 42, 139, 153) or not terms.get(a) or not terms.get(b):
         return
     low, high, lhs = terms[a]
     start, stop, rhs = terms[b]
-    if op in (139, 153):
-        if low <= -INF or high >= INF:
-            return
-        divisors = {y for y in (start, stop, -1, 1) if start <= y <= stop and y}
-        if not divisors:
-            return
-        results = []
-        for y in divisors:
-            for x in (low, high):
-                if op == 139:
-                    results.append(x//y)
-                else:
-                    results.append((-1 if x*y < 0 else 1)*(abs(x)//abs(y)))
-        return min(results), max(results), lhs or rhs
-    if op == 42:
-        if max(map(abs, (low, high, start, stop))) >= INF:
-            return
-        products = [x*y for x in (low, high) for y in (start, stop)]
-        lo, hi = min(products), max(products)
-        if values[a][1] == values[b][1] == 1 and values[a][3] == values[b][3]:
-            lo = max(lo, 0)
-    else:
+    minimum, maximum = limits64(ty)
+    if op in (43, 45):
         if op == 45:
             start, stop = -stop, -start
-        lo = -INF if -INF in (low, start) else low+start
-        hi = INF if INF in (high, stop) else high+stop
-    if -INF <= lo <= hi <= INF and lo < INF and hi > -INF:
+        lo, hi = max(minimum, low+start), min(maximum, high+stop)
+    else:
+        operands = {start, stop}
+        if op != 42:
+            operands.update(y for y in (-1, 1) if start <= y <= stop)
+            operands.discard(0)
+        if not operands:
+            return
+        results = [series_operation(op, x, y) for x in (low, high) for y in operands]
+        lo, hi = min(results), max(results)
+        if lo < minimum or hi > maximum:
+            return
+        if op == 42 and values[a][1] == values[b][1] == 1 and values[a][3] == values[b][3]:
+            lo = max(lo, 0)
+    if lo <= hi:
         return lo, hi, lhs or rhs
 
 
@@ -536,14 +540,24 @@ def series_literal(row):
     return row[3] % (1 << 64) if row[2] in UNSIGNED else row[3]
 
 
-def series_counter(blocks, head, back, current, edges, barriers, addressed, slot):
+@dataclass(frozen=True)
+class Counter:
+    seed: tuple
+    step: int
+    advanced: bool
+    stride: int | None = None
+    shift: tuple = (0, 0)
+
+
+def series_counter(blocks, head, back, current, edges, barriers, addressed, slot, terms, facts):
     if slot in addressed:
         return
     for block in reversed(blocks[:head]):
         if block.exit[:2] == (12, slot):
-            if len(block.values) != 1 or block.values[0][1] != 2:
+            initial = terms.get(block.values[-1][0])
+            if not initial:
                 return
-            seed = series_literal(block.values[0])
+            seed = initial[:2]
             break
         if edges[block.number] or block.number in barriers or block.exit[3] < 0:
             return
@@ -551,22 +565,40 @@ def series_counter(blocks, head, back, current, edges, barriers, addressed, slot
         return
     stores = [b for b in blocks[head+1:back+1] if b.exit[:2] == (12, slot)]
     if not stores:
-        return seed, 0, False
+        return Counter(seed, 0, False)
     if len(stores) != 1:
         return
     store = stores[0]
     if len(store.values) != 3:
         return
     load, delta, update = store.values
-    if load[1] != 1 or load[3] != slot or delta[1] != 2 or update[1] not in (43, 45):
+    if load[1] != 1 or load[3] != slot or delta[1] not in (1, 2) or update[1] not in (43, 45):
         return
-    step = series_literal(delta)
+    stride = None
+    shift = (0, 0)
+    if delta[1] == 2:
+        step = series_literal(delta)
+    else:
+        if delta[3] in addressed or any(b.exit[:2] == (12, delta[3]) for b in blocks[head+1:back+1]):
+            return
+        bounds = term(delta, facts, {}, addressed, {})
+        if not bounds:
+            return
+        low, high = bounds[:2]
+        if low == high:
+            step = low
+        elif low < 0 < high:
+            return
+        else:
+            stride = delta[3]
+            step = -1 if high <= 0 else 1
+            shift = tuple(sorted((abs(low), abs(high))))
     if not step or any(p < store.number for p in edges[head]):
         return
     for b in blocks[head+1:store.number]:
         if b.exit[4] >= 0 and store.number < b.exit[1] <= back:
             return
-    return seed, step if update[1] == 43 else -step, store.number < current
+    return Counter(seed, step if update[1] == 43 else -step, store.number < current, stride, shift)
 
 
 def series_operation(op, x, y):
@@ -587,7 +619,7 @@ def series_fits(ty, pair):
     return min(pair) >= -(1 << 63) and max(pair) < 1 << 63
 
 
-def series_index(blocks, current, edges, barriers, addressed, values, index, length, terms):
+def series_index(blocks, current, edges, barriers, addressed, values, index, length, terms, facts):
     if values[index][1] == 2:
         return
     for head in range(current-1, 0, -1):
@@ -611,24 +643,25 @@ def series_index(blocks, current, edges, barriers, addressed, values, index, len
 
     def counter(slot):
         if slot not in counters:
-            counters[slot] = series_counter(blocks, head, back, current, edges, barriers, addressed, slot)
+            counters[slot] = series_counter(blocks, head, back, current, edges, barriers, addressed, slot, terms, facts)
         return counters[slot]
 
     driver = counter(load[3])
-    if not driver or not driver[1] or (driver[1] > 0) != (test[1] in (60, 132)):
+    if not driver or not driver.step or (driver.step > 0) != (test[1] in (60, 132)):
         return
-    start, stride, _ = driver
+    stride = driver.step
+    start = driver.seed[0 if stride > 0 else 1]
     if end[1] == 2:
         bound = series_literal(end)
     else:
         limits = terms.get(end[0])
         if stride > 0:
             bound = (1 << (64 if load[2] in UNSIGNED else 63))-1
-            if limits and limits[1] < INF:
+            if limits:
                 bound = limits[1]
         else:
             bound = 0 if load[2] in UNSIGNED else -(1 << {1: 31, 9: 7, 11: 15}.get(load[2], 63))
-            if limits and limits[0] > -INF:
+            if limits:
                 bound = limits[0]
     distance = bound-start if stride > 0 else start-bound
     distance -= test[1] in (60, 62)
@@ -647,22 +680,47 @@ def series_index(blocks, current, edges, barriers, addressed, values, index, len
             pending.extend((a, b))
         elif op not in (1, 2):
             return
+    loads = {values[v][3] for v in nodes if values[v][1] == 1}
+    for slot in loads:
+        source = counter(slot)
+        if not source or (source.step and source.stride != driver.stride):
+            return
+    if not any(counters[slot].step for slot in loads):
+        return
+    shifts = (0,)
+    if any(c.advanced and c.stride is not None for c in counters.values()):
+        shifts = driver.shift
+    seeds = [sorted(set(c.seed)) for c in counters.values()]
+    choices = len(shifts) << sum(len(seed) == 2 for seed in seeds)
+    if choices > 64 or choices*len(nodes) > 8192:
+        return
+    if choices > 1:
+        for v in nodes:
+            _, op, _, a, b, *_ = values[v]
+            if op in (139, 153) or (op == 42 and values[a][1] != 2 and values[b][1] != 2):
+                return
+    results = []
+    for shift, *starts in product(shifts, *seeds):
+        bounds = series_bounds(values, index, length, nodes, counters, last, shift, dict(zip(counters, starts)))
+        if not bounds:
+            return
+        results.extend(bounds)
+    return min(results), max(results)
+
+
+def series_bounds(values, index, length, nodes, counters, last, shift, starts):
     ends = {}
     affine = set()
-    varying = False
     for v in sorted(nodes):
         row = values[v]
         _, op, ty, a, b, *_ = row
         linear = True
         if op == 1:
-            source = counter(a)
-            if not source:
-                return
-            initial, step, advanced = source
-            if advanced:
-                initial += step
-            varying |= step != 0
-            pair = initial, initial+step*last
+            source = counters[a]
+            initial = starts[a]
+            if source.advanced:
+                initial += source.step if source.stride is None else source.step*shift
+            pair = initial, initial+source.step*last
         elif op == 2:
             pair = (series_literal(row),)*2
         elif op == 17:
@@ -688,7 +746,7 @@ def series_index(blocks, current, edges, barriers, addressed, values, index, len
         if linear:
             affine.add(v)
     lo, hi = sorted(ends[index])
-    if varying and 0 <= lo <= hi < min(length, 1 << 31):
+    if 0 <= lo <= hi < min(length, 1 << 31):
         return lo, hi
 
 
@@ -731,7 +789,7 @@ def check_log(layouts, functions):
             refined = refine_index(index, size, values, terms, facts, addressed)
             if refined:
                 return fn.number, op+1280, *span, *refined[:2]
-            series = series_index(fn.blocks, n, edges, barriers, addressed, values, index, size, terms)
+            series = series_index(fn.blocks, n, edges, barriers, addressed, values, index, size, terms, facts)
             if series:
                 return fn.number, op+1280, *span, *series
         if source == 1 and arg not in addressed:

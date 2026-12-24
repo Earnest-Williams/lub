@@ -1,0 +1,76 @@
+--!lub
+systems static data: [8]i32 = {1,2,3,4,5,6,7,8}
+
+systems function upper(first: u64, step: u64): i32
+    if first < 18446744073709551608 or step == 0 then return 0 end
+    local i = first
+    local sum: i32 = 0
+    while i <= 18446744073709551615 do
+        sum = sum+data[i-18446744073709551608]
+        if i > 18446744073709551615-step then break end
+        i = i+step
+    end
+    return sum
+end
+
+systems function lower(first: i64, step: i64): i32
+    if first > -9223372036854775801 or step > -1 then return 0 end
+    local i = first
+    local sum: i32 = 0
+    while i >= -9223372036854775808 do
+        sum = sum+data[i-(-9223372036854775808)]
+        if i < -9223372036854775808-step then break end
+        i = i+step
+    end
+    return sum
+end
+
+systems function pair(first: i64, last: i64, step: i64): i32
+    if first < 0 or first > 1 or last < 5 or last > 6 then return 0 end
+    if step < 1 or step > 3 then return 0 end
+    local i = first
+    local j = last
+    local sum: i32 = 0
+    while i < 7 do
+        sum = sum+data[i+j]
+        j = j-step
+        sum = sum+data[i+j]
+        i = i+step
+    end
+    return sum
+end
+
+systems function decay(first: u64, divisor: u64): i32
+    if divisor < 2 then return 0 end
+    local i = first
+    local sum: i32 = 0
+    while i > 0 do
+        sum = sum+data[i//2305843009213693952]
+        i = i//divisor
+    end
+    return sum
+end
+
+systems function scaled(first: i64, step: i64): i32
+    if first < 9223372036854775800 or step < 1 then return 0 end
+    local i = first
+    local sum: i32 = 0
+    while i < 9223372036854775807 do
+        sum = sum+data[i-9223372036854775800]
+        if i >= 9223372036854775806 then break end
+        i = i+(step+1)
+    end
+    return sum
+end
+
+systems function main(): i32
+    if upper(18446744073709551608, 1) ~= 36 then return 1 end
+    if upper(18446744073709551615, 18446744073709551615) ~= 8 then return 2 end
+    if lower(-9223372036854775801, -2) ~= 20 then return 3 end
+    if lower(-9223372036854775808, -9223372036854775808) ~= 1 then return 4 end
+    if pair(1, 6, 3) ~= 26 then return 5 end
+    if pair(0, 5, 1) ~= 77 then return 6 end
+    if decay(18446744073709551615, 18446744073709551615) ~= 9 then return 7 end
+    if scaled(9223372036854775800, 1) ~= 16 then return 8 end
+    return 0
+end

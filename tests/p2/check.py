@@ -486,7 +486,7 @@ end
     assert text.count('reason induction [7,7]') == 3
     assert text.count('reason induction [0,0]') == 4
     for old, new in [('induction [7,7]', 'induction [6,7]'), ('const i64 7 ', 'const i64 8 '),
-                     ('sub.chk i64 26 ', 'add.chk i64 26 '), ('const u64 -7 ', 'const u64 -9 '),
+                     ('sub.chk i64 26 ', 'add.chk i64 26 '), ('const u64 -7 ', 'const u64 -5 '),
                      ('add.chk i64 23 ', 'add.wrap i64 23 ')]:
         assert old in text
         reject_module(text.replace(old, new, 1))
@@ -514,6 +514,50 @@ end
                     b' do a['+expr+b'] = 1 j = j+1 end return 0\nend\n')
         compare(overflow, 0, 134, overflow.index(op), ty+b" overflow '"+op+b"'")
     print('P2 full-width loop endpoints, correlated counters and skipped updates passed')
+
+    source = (ROOT / 'tests/p2/general64.lub').read_bytes()
+    text = compare(source, 6)
+    assert text.count('reason induction [0,7]') == 3
+    for interval in ('[5,7]', '[2,6]', '[0,6]'):
+        assert 'reason induction '+interval in text
+    for old, new in [('induction [2,6]', 'induction [2,5]'),
+                     ('const i64 -9223372036854775801 ', 'const i64 -9223372036854775800 '),
+                     ('const i64 6 ', 'const i64 7 '),
+                     ('sub.chk i64 30 ', 'add.chk i64 30 '),
+                     ('add.chk i64 39 ', 'add.wrap i64 39 ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+
+    top = (b'local first: u64 = 18446744073709551612 local step: u64 = 1 '
+           b'if first < 18446744073709551612 then return 1 end local j = first '
+           b'while j <= 18446744073709551615 do a[j-18446744073709551612] = 1 ')
+    overflow = prefix+top+b'j = j+step end return 0\nend\n'
+    compare(overflow, 1, 134, overflow.index(b'+step'), b"u64 overflow '+'")
+    underflow = overflow.replace(b'18446744073709551612', b'18446744073709551611', 2)
+    compare(underflow, 1, 134, underflow.index(b'-1844'), b"u64 overflow '-'")
+    dynamic(top+b'if j == 18446744073709551615 then break end j = j+step end return 0', 1)
+    dynamic(b'local j: u64 = 0 while j <= 18446744073709551615 do '
+            b'a[j-j] = 1 if j > 0 then break end j = j+18446744073709551615 end return 0', 1)
+    dynamic(b'local j: i64 = 0 while j >= -9223372036854775808 do '
+            b'a[j-j] = 1 if j < 0 then break end j = j+(-9223372036854775808) end return 0', 1)
+    dynamic(b'local first: i64 = 9223372036854775803 local step: i64 = 1 '
+            b'if first < 9223372036854775803 or step < 1 then return 1 end '
+            b'local j = first while j <= 9223372036854775807 do '
+            b'a[j-9223372036854775803] = 1 j = j+step end return 0', 0, 134)
+    sync = (b'local first: i64 = 0 local step: i64 = 1 '
+            b'if first < 0 or first > 1 or step < 1 or step > 2 then return 1 end '
+            b'local j = first local k: i64 = 2 while j < 4 do a[j+k] = 1 ')
+    dynamic(sync+b'j = j+step k = k-step end return 0', 1)
+    dynamic(sync+b'j = j+step step = 2 k = k-step end return 0')
+    dynamic(sync+b'j = j+step k = k+step end return 0', 0, 134)
+    dynamic(sync+b'j = j+step if i == 1 then k = k-step end end return 0', 0, 134)
+    dynamic(sync.replace(b'local j = first', b'local p = &step local j = first')+
+            b'j = j+step k = k-step end return 0')
+    dynamic(sync.replace(b'step: i64 = 1', b'step: i64 = 0').replace(b'step < 1', b'step < 0')+
+            b'if step == 0 then break end j = j+step k = k-step end return 0', 1)
+    dynamic(sync.replace(b'local j = first', b'local other: i64 = 1 local j = first')+
+            b'j = j+step k = k-other end return 0')
+    print('P2 full-width general intervals, runtime seeds and shared strides passed')
 
 
 def span_cases(compiler):

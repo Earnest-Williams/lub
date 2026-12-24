@@ -98,7 +98,6 @@ systems static range_count: [4096]i64 = {..zero}
 systems static fact_kind: [65536]i32 = {..zero}
 systems static fact_value: [65536]i64 = {..zero}
 systems static fact_base: [65536]i64 = {..zero}
-systems static proof_inf: i64 = 4611686018427387904
 systems static fact_start: [65536]i64 = {..zero}
 systems static fact_stop: [65536]i32 = {..zero}
 systems static fact_join: [65536]bool = {..zero}
@@ -247,6 +246,16 @@ systems function range_rectangle(index: i64, base: i64): bool
     return false
 end
 
+systems function proof_min(ty: i32): i64
+    if unsigned_kind(ty) then return 0 end
+    return -9223372036854775808
+end
+
+systems function proof_max(ty: i32): i64
+    if unsigned_kind(ty) then return -1 end
+    return 9223372036854775807
+end
+
 systems function range_limit(test: i64, left: i64, right: i64, upper: bool, strict: bool)
     if upper and ir_op[left] == 42 and ir_op[right] == 13 and ir_op[ir_left[right]] == 1 then
         local dest: i64 = ir_left[ir_left[right]]
@@ -276,10 +285,13 @@ systems function range_limit(test: i64, left: i64, right: i64, upper: bool, stri
         end
     end
     if term_kind[right] == 0 then return end
-    if upper and term_high[right] < proof_inf then
-        fact_add(6, test, slot, term_high[right]-adjust, 0)
-    elseif not upper and term_low[right] > -proof_inf and term_low[right]+adjust < proof_inf then
-        fact_add(5, test, slot, term_low[right]+adjust, 0)
+    local ty: i32 = ir_type[left]
+    if upper and (not strict or term_high[right] ~= proof_min(ty)) then
+        local high: i64 = term_high[right] -% adjust
+        if high ~= proof_max(ty) then fact_add(6, test, slot, high, 0) end
+    elseif not upper and (not strict or term_low[right] ~= proof_max(ty)) then
+        local low: i64 = term_low[right] +% adjust
+        if low ~= proof_min(ty) then fact_add(5, test, slot, low, 0) end
     end
 end
 
@@ -298,8 +310,8 @@ end
 systems function iv_gcd(first: i64, second: i64): i64
     local a: i64 = first
     local b: i64 = second
-    while b > 0 do
-        local rest: i64 = a % b
+    while b ~= 0 do
+        local rest: i64 = a -% series_div(a, b)*%b
         a = b
         b = rest
     end
@@ -307,7 +319,7 @@ systems function iv_gcd(first: i64, second: i64): i64
 end
 
 systems function iv_constant(v: i64): bool
-    return ir_op[v] == 2 and (not unsigned_kind(ir_type[v]) or ir_left[v] >= 0) and ir_left[v] > -proof_inf and ir_left[v] < proof_inf
+    return ir_op[v] == 2 and integer_kind(ir_type[v])
 end
 
 systems static iv_degree: [8192]i32 = {..zero}
@@ -319,7 +331,7 @@ systems function iv_growth(first: i64, last: i64, slot: i64): bool
         local a: i64 = ir_left[v]
         local b: i64 = ir_right[v]
         if ir_op[v] == 1 and a == slot then iv_degree[v] = 1
-        elseif iv_constant(v) and a >= 0 then
+        elseif iv_constant(v) and (unsigned_kind(ir_type[v]) or a >= 0) then
             iv_degree[v] = 0
             if a == 0 then iv_degree[v] = -1 end
         elseif ir_op[v] == 43 then
@@ -339,23 +351,21 @@ systems function iv_decay(v: i64, slot: i64): bool
     if ir_op[v] ~= 139 and ir_op[v] ~= 153 then return false end
     local a: i64 = ir_left[v]
     local b: i64 = ir_right[v]
-    return ir_op[a] == 1 and ir_left[a] == slot and iv_constant(b) and ir_left[b] > 0
+    return ir_op[a] == 1 and ir_left[a] == slot and iv_constant(b) and ir_left[b] ~= 0 and (unsigned_kind(ir_type[b]) or ir_left[b] > 0)
 end
 
-systems function range_quotient(op: i32, x: i64, y: i64): i64
-    local q: i64 = x // y
-    if op == 153 and q < 0 and q*y ~= x then return q+1 end
-    return q
+systems function range_corner(v: i64, x: i64, y: i64): bool
+    local unsigned: bool = unsigned_kind(ir_type[v])
+    if not series_calc(ir_op[v], x, y, unsigned) then return false end
+    if series_before(series_result, term_low[v], unsigned) then term_low[v] = series_result end
+    if series_before(term_high[v], series_result, unsigned) then term_high[v] = series_result end
+    return true
 end
 
-systems function range_divisor(v: i64, y: i64)
+systems function range_column(v: i64, y: i64): bool
+    if y == 0 and ir_op[v] ~= 42 then return true end
     local a: i64 = ir_left[v]
-    local x: i64 = range_quotient(ir_op[v], term_low[a], y)
-    local z: i64 = range_quotient(ir_op[v], term_high[a], y)
-    if x < term_low[v] then term_low[v] = x end
-    if z < term_low[v] then term_low[v] = z end
-    if x > term_high[v] then term_high[v] = x end
-    if z > term_high[v] then term_high[v] = z end
+    return range_corner(v, term_low[a], y) and range_corner(v, term_high[a], y)
 end
 
 systems static iv_later: [4096]bool = {..zero}
@@ -374,7 +384,8 @@ systems static iv_right: [8192]i64 = {..zero}
 
 systems function iv_endpoints(v: i64)
     iv_affine[v] = false
-    if term_kind[v] == 0 or term_low[v] <= -proof_inf or term_high[v] >= proof_inf then return end
+    if term_kind[v] == 0 then return end
+    local unsigned: bool = unsigned_kind(ir_type[v])
     local op: i32 = ir_op[v]
     local a: i64 = ir_left[v]
     local b: i64 = ir_right[v]
@@ -385,19 +396,14 @@ systems function iv_endpoints(v: i64)
         iv_left[v] = -iv_left[a]
         iv_right[v] = -iv_right[a]
     elseif (op == 43 or op == 45 or op == 42) and iv_affine[a] and iv_affine[b] then
-        if op == 43 then
-            iv_left[v] = iv_left[a]+iv_left[b]
-            iv_right[v] = iv_right[a]+iv_right[b]
-        elseif op == 45 then
-            iv_left[v] = iv_left[a]-iv_left[b]
-            iv_right[v] = iv_right[a]-iv_right[b]
-        elseif term_low[a] == term_high[a] or term_low[b] == term_high[b] then
-            iv_left[v] = iv_left[a]*iv_left[b]
-            iv_right[v] = iv_right[a]*iv_right[b]
-        else return end
+        if op == 42 and term_low[a] ~= term_high[a] and term_low[b] ~= term_high[b] then return end
+        if not series_calc(op, iv_left[a], iv_left[b], unsigned) then return end
+        iv_left[v] = series_result
+        if not series_calc(op, iv_right[a], iv_right[b], unsigned) then return end
+        iv_right[v] = series_result
     else return end
     iv_affine[v] = true
-    if iv_left[v] <= iv_right[v] then
+    if not series_before(iv_right[v], iv_left[v], unsigned) then
         term_low[v] = iv_left[v]
         term_high[v] = iv_right[v]
     else
@@ -421,15 +427,16 @@ systems function iv_split(count: i64, low: i64, high: i64): bool
         i = i+1
     end
     local last: i64 = iv_work[count-1]
-    if term_kind[last] == 2 and term_low[last] >= iv_floor and term_high[last] <= iv_ceil then
+    local unsigned: bool = unsigned_kind(ir_type[last])
+    if term_kind[last] == 2 and not series_before(term_low[last], iv_floor, unsigned) and not series_before(iv_ceil, term_high[last], unsigned) then
         if term_low[last] < iv_min then iv_min = term_low[last] end
         if term_high[last] > iv_max then iv_max = term_high[last] end
         return true
     end
     if low == high then return false end
-    local mid: i64 = low+(high-low)//2
+    local mid: i64 = low +% (((high -% low) >> 1) & 9223372036854775807)
     if not iv_split(count, low, mid) then return false end
-    return iv_split(count, mid+1, high)
+    return iv_split(count, mid +% 1, high)
 end
 
 systems function iv_cover(first: i64, limit: i64, slot: i64, low: i64, high: i64): bool
@@ -497,7 +504,7 @@ systems function iv_interval(head: i64, slot: i64, low: i64, high: i64, up: bool
             iv_floor = low
             iv_ceil = high
             if not later then
-                if up then iv_ceil = proof_inf else iv_floor = -proof_inf end
+                if up then iv_ceil = proof_max(ir_type[v-1]) else iv_floor = proof_min(ir_type[v-1]) end
             end
             if not iv_cover(flow_begin[n], flow_begin[n+1], slot, low, high) then return false end
             later = true
@@ -508,6 +515,26 @@ systems function iv_interval(head: i64, slot: i64, low: i64, high: i64, up: bool
     return nonlinear
 end
 
+systems function iv_step_terms(first: i64, last: i64, head: i64, back: i64): bool
+    local v: i64 = first
+    while v <= last do
+        local op: i32 = ir_op[v]
+        if op == 1 then
+            local slot: i64 = ir_left[v]
+            if not ssa_promoted[slot] then return false end
+            local pos: i64 = head+1
+            while pos <= back do
+                if flow_kind[pos] == 12 and flow_arg[pos] == slot then return false end
+                pos = pos+1
+            end
+        elseif op ~= 2 and op ~= 17 and op ~= 43 and op ~= 45 and op ~= 42 and op ~= 139 and op ~= 153 then return false end
+        range_term(v)
+        if term_kind[v] == 0 then return false end
+        v = v+1
+    end
+    return true
+end
+
 systems function iv_stride(head: i64, slot: i64, initial: i64, bound: i64, up: bool): i64
     local back: i64 = range_back[head]
     local stride_gcd: i64 = 0
@@ -516,9 +543,9 @@ systems function iv_stride(head: i64, slot: i64, initial: i64, bound: i64, up: b
         if range_forward[n] < head or range_back[n] == -2 or range_back[n] > back then return 0 end
         if flow_kind[n] == 12 and flow_arg[n] == slot then
             local update: i64 = flow_begin[n+1]-1
-            if up and initial >= 0 and iv_growth(flow_begin[n], update, slot) then
+            if up and (unsigned_kind(ir_type[update]) or initial >= 0) and iv_growth(flow_begin[n], update, slot) then
                 stride_gcd = 1
-            elseif not up and bound >= 0 and iv_decay(update, slot) then
+            elseif not up and (unsigned_kind(ir_type[update]) or bound >= 0) and iv_decay(update, slot) then
                 stride_gcd = 1
             else
                 local step: i64 = 0
@@ -526,22 +553,19 @@ systems function iv_stride(head: i64, slot: i64, initial: i64, bound: i64, up: b
                 local load: i64 = ir_left[update]
                 if ir_op[load] ~= 1 or ir_left[load] ~= slot then return 0 end
                 local delta: i64 = ir_right[update]
+                local down: bool = ir_op[update] == 45
                 if iv_constant(delta) then step = ir_left[delta]
-                elseif ir_op[delta] == 1 then
-                    local stride: i64 = ir_left[delta]
-                    if not ssa_promoted[stride] or stride == slot then return 0 end
-                    local stride_pos: i64 = head+1
-                    while stride_pos <= back do
-                        if flow_kind[stride_pos] == 12 and flow_arg[stride_pos] == stride then return 0 end
-                        stride_pos = stride_pos+1
-                    end
-                    if unsigned_kind(ir_type[delta]) or fact_find(3, 0, stride) >= 0 then step = 1
-                    elseif fact_find(4, 0, stride) >= 0 then step = -1
+                elseif iv_step_terms(load+1, delta, head, back) then
+                    if term_low[delta] == term_high[delta] and term_low[delta] ~= 0 then step = term_low[delta]
+                    elseif unsigned_kind(ir_type[delta]) or term_low[delta] >= 0 or (ir_op[delta] == 1 and fact_find(3, 0, ir_left[delta]) >= 0) then step = 1
+                    elseif term_high[delta] <= 0 or (ir_op[delta] == 1 and fact_find(4, 0, ir_left[delta]) >= 0) then step = -1
                     else return 0 end
                 else return 0 end
-                if ir_op[update] == 45 then step = -step end
-                if (up and step <= 0) or (not up and step >= 0) then return 0 end
-                if step < 0 then step = -step end
+                if step < 0 and not unsigned_kind(ir_type[delta]) then
+                    down = not down
+                    step = 0 -% step
+                end
+                if step == 0 or down == up then return 0 end
                 stride_gcd = iv_gcd(stride_gcd, step)
             end
         end
@@ -570,38 +594,27 @@ systems function iv_analyze(head: i64, test: i64, slot: i64): bool
         initial = term_high[seed]
         bound = term_low[ir_right[test]]
     end
-    if initial <= -proof_inf or initial >= proof_inf or bound <= -proof_inf or bound >= proof_inf then return false end
+    local unsigned: bool = unsigned_kind(ir_type[seed])
+    local low: i64 = initial
+    local high: i64 = bound
+    if not up then
+        low = bound
+        high = initial
+    end
+    if series_before(high, low, unsigned) or ((cmp == 60 or cmp == 62) and low == high) then return false end
+    if cmp == 60 then high = high -% 1 end
+    if cmp == 62 then low = low +% 1 end
     local stride_gcd: i64 = iv_stride(head, slot, initial, bound, up)
     if stride_gcd == 0 then
-        local low: i64 = initial
-        local high: i64 = bound
-        if not up then
-            low = bound
-            high = initial
-        end
-        if cmp == 60 then high = high-1 end
-        if cmp == 62 then low = low+1 end
-        if low > high or not iv_interval(head, slot, low, high, up) then return false end
-        stride_gcd = 1
+        if not iv_interval(head, slot, low, high, up) then return false end
+    elseif stride_gcd ~= 1 and term_low[seed] == term_high[seed] then
+        local span: i64 = high -% low
+        local delta: i64 = series_div(span, stride_gcd)*%stride_gcd
+        if up then high = low +% delta else low = high -% delta end
     end
-    if term_low[seed] ~= term_high[seed] then stride_gcd = 1 end
-    if up then
-        if cmp == 60 then bound = bound-1 end
-        if initial > bound then return false end
-        iv_low[test] = initial
-        iv_high[test] = bound-((bound-initial) % stride_gcd)
-    else
-        if cmp == 62 then bound = bound+1 end
-        if initial < bound then return false end
-        iv_low[test] = bound+((initial-bound) % stride_gcd)
-        iv_high[test] = initial
-    end
+    iv_low[test] = low
+    iv_high[test] = high
     return true
-end
-
-systems function range_magnitude(v: i64): i64
-    if -term_low[v] > term_high[v] then return -term_low[v] end
-    return term_high[v]
 end
 
 systems function range_term(v: i64)
@@ -615,69 +628,58 @@ systems function range_term(v: i64)
         term_high[v] = a
         return
     end
-    local low: i64 = -proof_inf
-    local high: i64 = proof_inf
+    local ty: i32 = ir_type[v]
+    local unsigned: bool = unsigned_kind(ty)
+    local low: i64 = proof_min(ty)
+    local high: i64 = proof_max(ty)
     local source: i32 = 3
-    if op == 1 and integer_kind(ir_type[v]) and ssa_promoted[a] then
-        if unsigned_kind(ir_type[v]) then low = 0 end
+    if op == 1 and integer_kind(ty) and ssa_promoted[a] then
         local i: i64 = range_block*16
         while i < range_block*16+range_count[range_block] do
             local test: i64 = fact_value[i]
             if fact_base[i] == a then
                 if fact_kind[i] == 1 and iv_valid[test] then
                     source = 2
-                    if iv_low[test] > low then low = iv_low[test] end
-                    if iv_high[test] < high then high = iv_high[test] end
-                elseif fact_kind[i] == 5 and fact_start[i] > low then low = fact_start[i]
-                elseif fact_kind[i] == 6 and fact_start[i] < high then high = fact_start[i] end
+                    if series_before(low, iv_low[test], unsigned) then low = iv_low[test] end
+                    if series_before(iv_high[test], high, unsigned) then high = iv_high[test] end
+                elseif fact_kind[i] == 5 and series_before(low, fact_start[i], unsigned) then low = fact_start[i]
+                elseif fact_kind[i] == 6 and series_before(fact_start[i], high, unsigned) then high = fact_start[i] end
             end
             i = i+1
         end
     elseif op == 17 then
-        if term_kind[a] == 0 or unsigned_kind(ir_type[v]) then return end
+        if term_kind[a] == 0 or unsigned or term_low[a] == low then return end
         low = -term_high[a]
         high = -term_low[a]
         source = term_kind[a]
-    elseif op == 139 or op == 153 then
-        if term_kind[a] == 0 or term_kind[b] == 0 or term_low[a] <= -proof_inf or term_high[a] >= proof_inf then return end
-        term_low[v] = proof_inf
-        term_high[v] = -proof_inf
-        if term_low[b] ~= 0 then range_divisor(v, term_low[b]) end
-        if term_high[b] ~= 0 then range_divisor(v, term_high[b]) end
-        if term_low[b] <= -1 and term_high[b] >= -1 then range_divisor(v, -1) end
-        if term_low[b] <= 1 and term_high[b] >= 1 then range_divisor(v, 1) end
-        low = term_low[v]
-        high = term_high[v]
-        if term_kind[a] == 2 or term_kind[b] == 2 then source = 2 end
-    elseif op == 43 or op == 45 or op == 42 then
+    elseif op == 43 or op == 45 or op == 42 or op == 139 or op == 153 then
         if term_kind[a] == 0 or term_kind[b] == 0 then return end
         if term_kind[a] == 2 or term_kind[b] == 2 then source = 2 end
-        if op == 43 then
-            if term_low[a] > -proof_inf and term_low[b] > -proof_inf then low = term_low[a]+term_low[b] end
-            if term_high[a] < proof_inf and term_high[b] < proof_inf then high = term_high[a]+term_high[b] end
-        elseif op == 45 then
-            if term_low[a] > -proof_inf and term_high[b] < proof_inf then low = term_low[a]-term_high[b] end
-            if term_high[a] < proof_inf and term_low[b] > -proof_inf then high = term_high[a]-term_low[b] end
+        if op == 43 or op == 45 then
+            local first: i64 = term_low[b]
+            local last: i64 = term_high[b]
+            if op == 45 then
+                first = term_high[b]
+                last = term_low[b]
+            end
+            if series_calc(op, term_low[a], first, unsigned) then low = series_result
+            elseif (unsigned and op == 43) or (not unsigned and term_low[a] >= 0) then return end
+            if series_calc(op, term_high[a], last, unsigned) then high = series_result
+            elseif (unsigned and op == 45) or (not unsigned and term_high[a] < 0) then return end
         else
-            if term_low[a] <= -proof_inf or term_low[b] <= -proof_inf or term_high[a] >= proof_inf or term_high[b] >= proof_inf then return end
-            local magnitude: i64 = range_magnitude(a)
-            if magnitude > 0 and range_magnitude(b) > proof_inf//magnitude then return end
-            low = term_low[a]*term_low[b]
-            high = low
-            local x: i64 = term_low[a]*term_high[b]
-            if x < low then low = x end
-            if x > high then high = x end
-            x = term_high[a]*term_low[b]
-            if x < low then low = x end
-            if x > high then high = x end
-            x = term_high[a]*term_high[b]
-            if x < low then low = x end
-            if x > high then high = x end
-            if low < 0 and ir_op[a] == 1 and ir_op[b] == 1 and ir_left[a] == ir_left[b] then low = 0 end
+            term_low[v] = high
+            term_high[v] = low
+            if not range_column(v, term_low[b]) or not range_column(v, term_high[b]) then return end
+            if op ~= 42 then
+                if not unsigned and term_low[b] <= -1 and term_high[b] >= -1 and not range_column(v, -1) then return end
+                if not series_before(1, term_low[b], unsigned) and not series_before(term_high[b], 1, unsigned) and not range_column(v, 1) then return end
+            end
+            low = term_low[v]
+            high = term_high[v]
+            if op == 42 and not unsigned and low < 0 and ir_op[a] == 1 and ir_op[b] == 1 and ir_left[a] == ir_left[b] then low = 0 end
         end
-        if low < -proof_inf or high > proof_inf then return end
     else return end
-    if low > high or low >= proof_inf or high <= -proof_inf then return end
+    if series_before(high, low, unsigned) then return end
     term_kind[v] = source
     term_low[v] = low
     term_high[v] = high
@@ -775,6 +777,15 @@ systems static series_head: i64 = 0
 systems static series_back: i64 = 0
 systems static series_last: i64 = 0
 systems static series_seed: [128]i64 = {..zero}
+systems static series_seed_hi: [128]i64 = {..zero}
+systems static series_seed_bit: [128]i64 = {..zero}
+systems static series_stride: [128]i64 = {..zero}
+systems static series_driver: i64 = 0
+systems static series_choices: i64 = 0
+systems static series_mask: i64 = 0
+systems static series_shift: i64 = 0
+systems static series_shift_hi: i64 = 0
+systems static series_shift_bit: i64 = 0
 systems static series_step: [128]i64 = {..zero}
 systems static series_down: [128]bool = {..zero}
 systems static series_advanced: [128]bool = {..zero}
@@ -791,8 +802,18 @@ systems function series_counter(slot: i64): bool
         if range_forward[n] < 4096 or range_back[n] ~= -1 or flow_fall[n] < 0 then return false end
         n = n-1
     end
-    if n < 0 or flow_begin[n+1] ~= flow_begin[n]+1 or ir_op[flow_begin[n]] ~= 2 then return false end
-    series_seed[slot] = ir_left[flow_begin[n]]
+    if n < 0 then return false end
+    local seed: i64 = flow_begin[n+1]-1
+    if term_kind[seed] == 0 then return false end
+    series_seed[slot] = term_low[seed]
+    series_seed_hi[slot] = term_high[seed]
+    series_seed_bit[slot] = 0
+    if term_low[seed] ~= term_high[seed] then
+        if series_choices >= 64 then return false end
+        series_seed_bit[slot] = series_choices
+        series_choices = series_choices*2
+    end
+    series_stride[slot] = -1
     series_advanced[slot] = false
     series_step[slot] = 0
     series_down[slot] = false
@@ -803,11 +824,34 @@ systems function series_counter(slot: i64): bool
             if skip > n or series_step[slot] ~= 0 then return false end
             series_advanced[slot] = n < range_block
             local v: i64 = flow_begin[n]
-            if flow_begin[n+1] ~= v+3 or ir_op[v] ~= 1 or ir_left[v] ~= slot or ir_op[v+1] ~= 2 then return false end
+            if flow_begin[n+1] ~= v+3 or ir_op[v] ~= 1 or ir_left[v] ~= slot then return false end
             if ir_op[v+2] ~= 43 and ir_op[v+2] ~= 45 then return false end
             local step: i64 = ir_left[v+1]
-            if step == 0 then return false end
             series_down[slot] = ir_op[v+2] == 45
+            if ir_op[v+1] == 1 then
+                local stride: i64 = ir_left[v+1]
+                if not iv_step_terms(v+1, v+1, series_head, series_back) then return false end
+                step = term_low[v+1]
+                if step ~= term_high[v+1] then
+                    local upper: i64 = term_high[v+1]
+                    if not unsigned_kind(ir_type[v]) and step < 0 then
+                        if upper > 0 then return false end
+                        series_down[slot] = not series_down[slot]
+                        step = 0 -% upper
+                        upper = 0 -% term_low[v+1]
+                    end
+                    series_stride[slot] = stride
+                    series_shift = step
+                    series_shift_hi = upper
+                    if series_advanced[slot] and series_shift_bit == 0 then
+                        if series_choices >= 64 then return false end
+                        series_shift_bit = series_choices
+                        series_choices = series_choices*2
+                    end
+                    step = 1
+                end
+            elseif ir_op[v+1] ~= 2 then return false end
+            if step == 0 then return false end
             if step < 0 and not unsigned_kind(ir_type[v]) then
                 series_down[slot] = not series_down[slot]
                 step = 0 -% step
@@ -847,6 +891,9 @@ systems function series_loop(): bool
         n = n+1
     end
     local slot: i64 = ir_left[first]
+    series_choices = 1
+    series_shift_bit = 0
+    series_driver = slot
     if not series_counter(slot) or series_step[slot] == 0 then return false end
     local down: bool = cmp == 62 or cmp == 133
     if series_down[slot] ~= down then return false end
@@ -855,17 +902,17 @@ systems function series_loop(): bool
         if down then
             bound = t_min(ir_type[first])
             if unsigned_kind(ir_type[first]) then bound = 0 end
-            if term_kind[first+1] ~= 0 and term_low[first+1] > -proof_inf then bound = term_low[first+1] end
+            if term_kind[first+1] ~= 0 then bound = term_low[first+1] end
         else
             bound = 9223372036854775807
             if unsigned_kind(ir_type[first]) then bound = -1 end
-            if term_kind[first+1] ~= 0 and term_high[first+1] < proof_inf then bound = term_high[first+1] end
+            if term_kind[first+1] ~= 0 then bound = term_high[first+1] end
         end
     end
     local lo: i64 = series_seed[slot]
     local hi: i64 = bound
     if down then
-        hi = lo
+        hi = series_seed_hi[slot]
         lo = bound
     end
     if unsigned_kind(ir_type[first]) then
@@ -884,22 +931,25 @@ systems function series_load(v: i64): bool
     local slot: i64 = ir_left[v]
     if not series_counter(slot) then return false end
     local start: i64 = series_seed[slot]
+    if (series_mask & series_seed_bit[slot]) ~= 0 then start = series_seed_hi[slot] end
     local step: i64 = series_step[slot]
+    if step ~= 0 and series_stride[slot] ~= series_stride[series_driver] then return false end
     local room: i64 = start
     if not unsigned_kind(ir_type[v]) then room = start ~ -9223372036854775808 end
     if not series_down[slot] then room = -1 -% room end
-    local last: i64 = series_last
     if series_advanced[slot] then
-        if last == -1 then return false end
-        last = last +% 1
+        local shift: i64 = step
+        if series_stride[slot] >= 0 then
+            shift = series_shift
+            if (series_mask & series_shift_bit) ~= 0 then shift = series_shift_hi end
+        end
+        if series_less(room, shift) then return false end
+        room = room -% shift
+        if series_down[slot] then start = start -% shift else start = start +% shift end
     end
-    if step ~= 0 and series_less(series_div(room, step), last) then return false end
-    local delta: i64 = step *% last
+    if step ~= 0 and series_less(series_div(room, step), series_last) then return false end
+    local delta: i64 = step *% series_last
     series_left[v] = start
-    if series_advanced[slot] then
-        if series_down[slot] then series_left[v] = start -% step
-        else series_left[v] = start +% step end
-    end
     if series_down[slot] then series_right[v] = start -% delta
     else series_right[v] = start +% delta end
     return true
@@ -959,36 +1009,60 @@ systems function series_index(index: i64, extent: i64): bool
         elseif op == 43 or op == 45 or op == 42 or op == 139 or op == 153 then pending = pending+1
         elseif op ~= 17 then return false end
     end
+    local first: i64 = v
     local varying: bool = false
     while v <= index do
-        local op: i32 = ir_op[v]
-        series_linear[v] = true
-        if op == 1 then
-            if not series_load(v) then return false end
+        if ir_op[v] == 1 then
+            if not series_counter(ir_left[v]) then return false end
             if series_step[ir_left[v]] ~= 0 then varying = true end
-        elseif op == 2 then
-            series_left[v] = ir_left[v]
-            series_right[v] = ir_left[v]
-        elseif op == 17 then
-            local a: i64 = ir_left[v]
-            if unsigned_kind(ir_type[v]) or not series_calc(45, 0, series_left[a], false) then return false end
-            series_left[v] = series_result
-            if not series_calc(45, 0, series_right[a], false) then return false end
-            series_right[v] = series_result
-            series_linear[v] = series_linear[a]
-        elseif not series_binary(v) then return false end
+        end
         v = v+1
     end
-    if not varying then return false end
-    local lo: i64 = series_left[index]
-    local hi: i64 = series_right[index]
-    if hi < lo then
-        lo = hi
-        hi = series_left[index]
+    if not varying or series_choices*(index-first+1) > 8192 then return false end
+    if series_choices > 1 then
+        v = first
+        while v <= index do
+            if ir_op[v] == 139 or ir_op[v] == 153 then return false end
+            if ir_op[v] == 42 and ir_op[ir_left[v]] ~= 2 and ir_op[ir_right[v]] ~= 2 then return false end
+            v = v+1
+        end
     end
-    if lo < 0 or hi >= extent or hi > 2147483647 then return false end
-    range_lo[index] = i32(lo)
-    range_hi[index] = i32(hi)
+    local minimum: i64 = 2147483647
+    local maximum: i64 = 0
+    series_mask = 0
+    while series_mask < series_choices do
+        v = first
+        while v <= index do
+            local op: i32 = ir_op[v]
+            series_linear[v] = true
+            if op == 1 then
+                if not series_load(v) then return false end
+            elseif op == 2 then
+                series_left[v] = ir_left[v]
+                series_right[v] = ir_left[v]
+            elseif op == 17 then
+                local a: i64 = ir_left[v]
+                if unsigned_kind(ir_type[v]) or not series_calc(45, 0, series_left[a], false) then return false end
+                series_left[v] = series_result
+                if not series_calc(45, 0, series_right[a], false) then return false end
+                series_right[v] = series_result
+                series_linear[v] = series_linear[a]
+            elseif not series_binary(v) then return false end
+            v = v+1
+        end
+        local lo: i64 = series_left[index]
+        local hi: i64 = series_right[index]
+        if hi < lo then
+            lo = hi
+            hi = series_left[index]
+        end
+        if lo < 0 or hi >= extent or hi > 2147483647 then return false end
+        if lo < minimum then minimum = lo end
+        if hi > maximum then maximum = hi end
+        series_mask = series_mask+1
+    end
+    range_lo[index] = i32(minimum)
+    range_hi[index] = i32(maximum)
     return true
 end
 
@@ -996,7 +1070,7 @@ systems function range_access(index: i64, base: i64, lo: i32, hi: i32)
     local extent: i64 = fast_extent(base)
     if extent == 0 and (base < 0 or not ssa_promoted[base]) then return end
     if extent == 0 and range_rectangle(index, base) then return end
-    if term_kind[index] == 2 and term_low[index] >= 0 and term_high[index] < extent and term_high[index] <= 2147483647 then
+    if term_kind[index] == 2 and term_low[index] >= 0 and term_high[index] >= 0 and term_high[index] < extent and term_high[index] <= 2147483647 then
         range_reason[index] = 1280
         range_lo[index] = i32(term_low[index])
         range_hi[index] = i32(term_high[index])
