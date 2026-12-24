@@ -382,12 +382,14 @@ error value. `widen` preserves bits while checking type compatibility.
 Deferred statements run in reverse registration order on the exits
 that cross their scopes. Returns save the complete value first.
 Error-only statements test the saved result. A whole-function `try`
-names an earlier `unwind.error` block for the active cleanup scope or
-the function's shared error return. Its error edge carries the effect
-token produced by the tag check and the argument IDs for that handler.
-The native emitter discards outstanding expression pushes, passes the
-tag in EAX and transfers to that block on failure. Ordinary branches
-skip the entry. Expression-only fallback can propagate errors directly.
+lowers to `result.switch` with an earlier `unwind.error` destination
+for the active cleanup scope or the function's shared error return.
+Its error edge carries the effect token produced by the tag check and
+the argument IDs for that handler. If there is a payload, a separate
+`result.payload` instruction reads it on the success path. The native
+emitter discards outstanding expression pushes, passes the tag in EAX
+and transfers to the handler on failure. Ordinary branches skip the
+entry. Expression-only fallback can propagate errors directly.
 
 The AVX2 profile keeps `v256` local. Loads and stores check a 32-byte
 range before accessing memory. An ordered `avx.addr.chk` checks a
@@ -676,10 +678,11 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The diagnostic module retains the native operation vocabulary and a
-combined `try` value for tag checking and success-payload projection.
-The shared IR still needs explicit tag-load and switch instructions and
-a success continuation that projects the payload.
+The diagnostic module retains the native operation vocabulary.
+In particular, `result.switch` combines the tag load and transfer,
+and its success continuation is within the same native block. The
+shared IR specifies a separate tag load and a switch terminator with
+two successor blocks.
 The induction analysis does not prove termination. It can miss safe
 indices when correlations depend on path-specific updates or an
 intermediate range exceeds the applicable proof limits.

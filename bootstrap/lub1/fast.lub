@@ -1421,10 +1421,6 @@ systems function fast_emit(first: i64, limit: i64, verified: bool)
             end
             x_go(flow_pc[ir_right[n]])
             x_bind(good)
-            if ir_type[n] ~= 0 then
-                m_plus_offset(i64(m_type_value_off[ir_type[a]]))
-                m_load_value(ir_type[n])
-            end
         elseif op == 10 then m_emit_try(ir_type[a])
         elseif op == 17 or op == 19 then emit_negate(ir_type[n], ir_site[n])
         elseif op == 18 then emit_complement(ir_type[n])

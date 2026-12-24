@@ -417,7 +417,10 @@ systems function ir_try(input: i32, at: i64, statement: bool): i32
     if m_type_errors[input] & ~m_type_errors[result] ~= 0 then return -1 end
     local entry: i64 = flow_default_failure
     if flow_cleanups > 0 then entry = flow_handler[flow_cleanups-1] end
-    return ir_add(10, payload, i64(token_lo[at]), ir_count-1, entry)
+    local site: i64 = i64(token_lo[at])
+    if statement or entry == 0 then return ir_add(10, payload, site, ir_count-1, entry) end
+    if ir_cover(at, ir_add(10, input, site, ir_count-1, entry)) < 0 then return -1 end
+    return ir_add(27, payload, site, ir_count-1, 0)
 end
 
 systems function ir_primary(wanted: i32): i32
@@ -894,7 +897,10 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
                 if src ~= 3 or ty ~= 3 then return false end
             else
                 local result: i32 = function_result[active_function]
-                if not ir_union(result) or not ir_union(src) or m_type_payload[src] ~= ty or m_type_errors[src] & ~m_type_errors[result] ~= 0 then return false end
+                if not ir_union(result) or not ir_union(src) or m_type_errors[src] & ~m_type_errors[result] ~= 0 then return false end
+                local produced: i32 = m_type_payload[src]
+                if b ~= 0 and produced ~= 0 then produced = src end
+                if ty ~= produced then return false end
             end
             depth = depth-1
             ir_end[a] = n

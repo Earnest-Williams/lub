@@ -977,9 +977,9 @@ def condition_cases(compiler, image, dump):
 
 
 def result_cases(compiler, image, dump):
-    assert dump.count(' try void ') == 2 and dump.count(' ok.void ') == 3
-    reject_value(dump, 'try', 5, '0')
-    for old, new in [('ok.void result.void.', 'ok.void record.'), ('try void ', 'try i32 '),
+    assert dump.count(' result.switch void ') == 2 and dump.count(' ok.void ') == 3
+    reject_value(dump, 'result.switch', 5, '0')
+    for old, new in [('ok.void result.void.', 'ok.void record.'), ('result.switch void ', 'result.switch i32 '),
                      ('cast.wrap u8', 'cast.wrap f32'),
                      ('cast.wrap i8', 'conv.chk i8'), ('endblock next ', 'endblock ret ')]:
         assert old in dump
@@ -1258,7 +1258,9 @@ def main():
                 assert trace.decode() == dump and binary.startswith(b'\x7fELF')
                 assert (binary, trace) == run([target], data)
             if path.stem == 'unwind':
-                reject_value(dump, 'try', 5, '1')
+                reject_value(dump, 'result.switch', 5, '1')
+                reject_value(dump, 'result.switch', 3, 'i64')
+                assert re.search(r' result.switch record\.\d+ .*\nvalue \d+ result.payload i64 ', dump)
                 reject_value(dump, 'unwind.error', 3, 'i64')
                 reject_value(dump, 'result.payload', 3, 'i32')
                 reject_value(dump, 'field.init', 5, '999')

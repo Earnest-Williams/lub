@@ -50,7 +50,7 @@ systems function ir_print_op(code: i32)
     if code == 7 then send_all(2, " static.load") return end
     if code == 8 then send_all(2, " ok") return end
     if code == 9 then send_all(2, " error") return end
-    if code == 10 then send_all(2, " try") return end
+    if code == 10 then send_all(2, " result.switch") return end
     if code == 11 then send_all(2, " not") return end
     if code == 12 then send_all(2, " string") return end
     if code == 13 then send_all(2, " view.len") return end

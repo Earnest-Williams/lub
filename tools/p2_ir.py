@@ -10,7 +10,7 @@ OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 89: 'view.alignment_pad
        79: 'view.sub.chk', 153: 'quot.chk', 154: 'rem.chk', 26: 'result.failed', 27: 'result.payload', 28: 'result.tag', 29: 'raise', 30: 'widen',
        31: 'array.make', 32: 'array.index.chk', 33: 'static.addr', 34: 'must.chk', 35: 'nil', 36: 'tag',
        22: 'record.addr', 23: 'func.addr', 24: 'call.indirect',
-       20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'try', 11: 'not',
+       20: 'ok.void', 21: 'cast.wrap', 17: 'neg.chk', 18: 'bnot', 19: 'fneg', 15: 'slice.chk', 16: 'static.view', 12: 'string', 13: 'view.len', 14: 'index.chk', 6: 'conv.chk', 7: 'static.load', 8: 'ok', 9: 'error', 10: 'result.switch', 11: 'not',
        4: 'field.load', 5: 'construct', 1: 'load', 2: 'const', 3: 'call', 43: 'add.chk', 45: 'sub.chk',
        42: 'mul.chk', 37: 'fmod.chk', 139: 'fdiv.chk', 38: 'and',
        124: 'or', 126: 'xor', 134: 'shl.chk', 135: 'shr.chk',
@@ -341,7 +341,8 @@ class Function:
                         require(layouts.shape(ty, 0)[0] == types[a], 'success type')
                     elif op == 10:
                         payload, mask, _ = layouts.shape(types[a], 0)
-                        require(ty == payload and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
+                        require(ty == (types[a] if payload else 0)
+                                and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
                         require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
                                 and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
                     else:
