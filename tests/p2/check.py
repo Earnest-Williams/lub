@@ -466,7 +466,7 @@ end
     dynamic(b'local j: i64 = 4611686018427387900 while j <= 4611686018427387903 do '
             b'a[4611686018427387903-j] = 1 j = j+1 end return 0', 1)
     dynamic(b'local j: i64 = 4611686018427387904 while j <= 4611686018427387904 do '
-            b'a[j-4611686018427387904] = 1 j = j+1 end return 0')
+            b'a[j-4611686018427387904] = 1 j = j+1 end return 0', 1)
     dynamic(b'local j: i64 = -4611686018427387903 while j <= 4611686018427387903 do '
             b'a[j-j] = 1 j = j+4611686018427387903 end return 0', 1)
     dynamic(b'local j: i64 = 4294967296 while j < 4294967301 do '
@@ -480,6 +480,40 @@ end
                     b'a['+expr+b'] = 1 j = j-1 end return 0\nend\n')
         compare(overflow, 0, 134, overflow.rindex(op), b"i64 overflow '"+op+b"'")
     print('P2 wide intervals, affine cancellation, sparse refinement and proof limits passed')
+
+    source = (ROOT / 'tests/p2/correlated.lub').read_bytes()
+    text = compare(source, 10)
+    assert text.count('reason induction [7,7]') == 3
+    assert text.count('reason induction [0,0]') == 4
+    for old, new in [('induction [7,7]', 'induction [6,7]'), ('const i64 7 ', 'const i64 8 '),
+                     ('sub.chk i64 26 ', 'add.chk i64 26 '), ('const u64 -7 ', 'const u64 -9 '),
+                     ('add.chk i64 23 ', 'add.wrap i64 23 ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+
+    pair = b'local j: i64 = 0 local k: i64 = 3 '
+    loop = b'while j < 4 do a[j+k] = 1 '
+    dynamic(pair+loop+b'j = j+1 k = k-1 end return 0', 1)
+    dynamic(pair+loop+b'j = j+1 if i == 0 then k = k-1 end end return 0')
+    dynamic(pair+loop+b'j = j+1 if i ~= 0 then k = k-1 end end return 0', 0, 134)
+    dynamic(pair+loop+b'j = j+1 if i ~= 0 then k = k-1 else k = k+1 end end return 0', 0, 134)
+    dynamic(pair+loop+b'j = j+2 k = k-1 end return 0', 0, 134)
+    dynamic(pair+loop+b'j = j+1 k = k-%1 end return 0')
+    dynamic(pair+b'local p = &k '+loop+b'j = j+1 k = k-1 p.* = 3 end return 0', 0, 134)
+    dynamic(b'local j: i64 = 0 local k: i64 = 4 while j <= 4 do '
+            b'a[j*k] = 1 j = j+1 k = k-1 end return 0', 0, 134)
+    dynamic(b'local j: u64 = 18446744073709551612 while j <= 18446744073709551615 do '
+            b'a[j-18446744073709551612] = 1 if j == 18446744073709551615 then break end '
+            b'j = j+1 end return 0', 1)
+    dynamic(b'local j: i64 = 9223372036854775807 while j >= 9223372036854775804 do '
+            b'a[9223372036854775807-j] = 1 j = j-1 end return 0', 1)
+    for ty, start, expr, op in [(b'i64', b'-9223372036854775808', b'j//(-1)', b'//'),
+                                (b'u64', b'18446744073709551615', b'j+1', b'+'),
+                                (b'u64', b'9223372036854775808', b'j*2', b'*')]:
+        overflow = (prefix+b'local j: '+ty+b' = '+start+b' while j <= '+start+
+                    b' do a['+expr+b'] = 1 j = j+1 end return 0\nend\n')
+        compare(overflow, 0, 134, overflow.index(op), ty+b" overflow '"+op+b"'")
+    print('P2 full-width loop endpoints, correlated counters and skipped updates passed')
 
 
 def span_cases(compiler):

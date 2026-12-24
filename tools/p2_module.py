@@ -529,6 +529,169 @@ def term(row, facts, terms, addressed, values):
         return lo, hi, lhs or rhs
 
 
+UNSIGNED = {4, 5, 12, 13, 14}
+
+
+def series_literal(row):
+    return row[3] % (1 << 64) if row[2] in UNSIGNED else row[3]
+
+
+def series_counter(blocks, head, back, current, edges, barriers, addressed, slot):
+    if slot in addressed:
+        return
+    for block in reversed(blocks[:head]):
+        if block.exit[:2] == (12, slot):
+            if len(block.values) != 1 or block.values[0][1] != 2:
+                return
+            seed = series_literal(block.values[0])
+            break
+        if edges[block.number] or block.number in barriers or block.exit[3] < 0:
+            return
+    else:
+        return
+    stores = [b for b in blocks[head+1:back+1] if b.exit[:2] == (12, slot)]
+    if not stores:
+        return seed, 0, False
+    if len(stores) != 1:
+        return
+    store = stores[0]
+    if len(store.values) != 3:
+        return
+    load, delta, update = store.values
+    if load[1] != 1 or load[3] != slot or delta[1] != 2 or update[1] not in (43, 45):
+        return
+    step = series_literal(delta)
+    if not step or any(p < store.number for p in edges[head]):
+        return
+    for b in blocks[head+1:store.number]:
+        if b.exit[4] >= 0 and store.number < b.exit[1] <= back:
+            return
+    return seed, step if update[1] == 43 else -step, store.number < current
+
+
+def series_operation(op, x, y):
+    if op == 43:
+        return x+y
+    if op == 45:
+        return x-y
+    if op == 42:
+        return x*y
+    if op == 139:
+        return x//y
+    return (-1 if x*y < 0 else 1)*(abs(x)//abs(y))
+
+
+def series_fits(ty, pair):
+    if ty in UNSIGNED:
+        return min(pair) >= 0 and max(pair) < 1 << 64
+    return min(pair) >= -(1 << 63) and max(pair) < 1 << 63
+
+
+def series_index(blocks, current, edges, barriers, addressed, values, index, length, terms):
+    if values[index][1] == 2:
+        return
+    for head in range(current-1, 0, -1):
+        if head not in barriers and any(p >= current for p in edges[head]):
+            break
+    else:
+        return
+    header = blocks[head]
+    back = max(edges[head])
+    if (header.exit[0] != 14 or header.exit[1] <= back or len(header.values) != 3
+            or min(edges[head]) <= head):
+        return
+    load, end, test = header.values
+    if (load[1] != 1 or load[2] not in INTEGERS or end[1] not in (1, 2)
+            or test[1] not in (60, 62, 132, 133)):
+        return
+    if any(n in barriers or any(p < head or p >= n for p in edges[n])
+           for n in range(head+1, back+1)):
+        return
+    counters = {}
+
+    def counter(slot):
+        if slot not in counters:
+            counters[slot] = series_counter(blocks, head, back, current, edges, barriers, addressed, slot)
+        return counters[slot]
+
+    driver = counter(load[3])
+    if not driver or not driver[1] or (driver[1] > 0) != (test[1] in (60, 132)):
+        return
+    start, stride, _ = driver
+    if end[1] == 2:
+        bound = series_literal(end)
+    else:
+        limits = terms.get(end[0])
+        if stride > 0:
+            bound = (1 << (64 if load[2] in UNSIGNED else 63))-1
+            if limits and limits[1] < INF:
+                bound = limits[1]
+        else:
+            bound = 0 if load[2] in UNSIGNED else -(1 << {1: 31, 9: 7, 11: 15}.get(load[2], 63))
+            if limits and limits[0] > -INF:
+                bound = limits[0]
+    distance = bound-start if stride > 0 else start-bound
+    distance -= test[1] in (60, 62)
+    if distance < 0:
+        return
+    last = distance//abs(stride)
+    pending = [index]
+    nodes = set()
+    while pending:
+        v = pending.pop()
+        nodes.add(v)
+        _, op, _, a, b, *_ = values[v]
+        if op == 17:
+            pending.append(a)
+        elif op in (42, 43, 45, 139, 153):
+            pending.extend((a, b))
+        elif op not in (1, 2):
+            return
+    ends = {}
+    affine = set()
+    varying = False
+    for v in sorted(nodes):
+        row = values[v]
+        _, op, ty, a, b, *_ = row
+        linear = True
+        if op == 1:
+            source = counter(a)
+            if not source:
+                return
+            initial, step, advanced = source
+            if advanced:
+                initial += step
+            varying |= step != 0
+            pair = initial, initial+step*last
+        elif op == 2:
+            pair = (series_literal(row),)*2
+        elif op == 17:
+            if ty in UNSIGNED:
+                return
+            pair = tuple(-x for x in ends[a])
+            linear = a in affine
+        else:
+            left, right = ends[a], ends[b]
+            if op in (139, 153) and min(right) <= 0 <= max(right):
+                return
+            linear = (a in affine and b in affine and
+                      (op in (43, 45) or (op == 42 and (left[0] == left[1] or right[0] == right[1]))))
+            if linear:
+                pair = tuple(series_operation(op, x, y) for x, y in zip(left, right))
+            else:
+                corners = [series_operation(op, x, y) for x in left for y in right]
+                pair = min(corners), max(corners)
+                linear = pair[0] == pair[1]
+        if not series_fits(ty, pair):
+            return
+        ends[v] = pair
+        if linear:
+            affine.add(v)
+    lo, hi = sorted(ends[index])
+    if varying and 0 <= lo <= hi < min(length, 1 << 31):
+        return lo, hi
+
+
 def check_log(layouts, functions):
     def extent(slot):
         if slot < 0:
@@ -568,6 +731,9 @@ def check_log(layouts, functions):
             refined = refine_index(index, size, values, terms, facts, addressed)
             if refined:
                 return fn.number, op+1280, *span, *refined[:2]
+            series = series_index(fn.blocks, n, edges, barriers, addressed, values, index, size, terms)
+            if series:
+                return fn.number, op+1280, *span, *series
         if source == 1 and arg not in addressed:
             key = 'access', slot, arg, None
             for fact, guard in facts.items():

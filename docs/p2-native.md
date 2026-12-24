@@ -452,8 +452,8 @@ comparisons on both outgoing edges. For an ascending loop it needs a
 lower bound on the initializer and an upper bound on the endpoint.
 For a descending loop it needs the opposite pair. It evaluates checked
 sums, differences, products and quotients of bounded terms. It keeps the check if
-a required bound is missing. Finite bounds and comparison facts
-have magnitude at most 2⁶²−1. The two endpoints ±2⁶² represent open-ended
+a required bound is missing. The general interval pass uses finite bounds and
+comparison facts with magnitude at most 2⁶²−1. The two endpoints ±2⁶² represent open-ended
 ranges. This leaves enough room in signed 64-bit arithmetic for sums,
 differences and the distance between two finite endpoints. Before taking
 the four corner products, the native pass divides 2⁶² by the largest
@@ -529,7 +529,7 @@ present. Zero never contributes a successful quotient. A zero-only
 range supplies no proof. Floor division rounds toward negative infinity
 and `quot` truncates toward zero. For instance, with `i` in `[-15,-1]`
 and `d >= 2`, `i//d` falls in `[-8,-1]` and `quot(i,d)` in `[-7,0]`.
-A finite numerator has magnitude below 2⁶², so larger denominator
+In this pass a finite numerator has magnitude below 2⁶², so larger denominator
 magnitudes give the same rounded result as magnitude 2⁶². Division
 by zero and signed minimum divided by −1 still trap at the operator.
 
@@ -550,6 +550,47 @@ only reach even indices through six. An unknown starting residue or a
 runtime step reduces the spacing to one. The native pass rounds the
 last value toward the initializer. The independent reader reconstructs
 the interval with Python's `range`.
+
+### Full-width counters and correlated indices
+
+When ordinary intervals leave a fixed-array check unresolved, the
+compiler can express several counters in terms of one iteration number.
+For instance, starting at `i = 0`, `j = 7` and `k = 2` with respective
+steps +1, −1 and +2, the expression `i+j` stays at 7 and `k+j-i-9`
+stays at 0. Treating the three ranges independently would lose both
+relationships. The fixture in `tests/p2/correlated.lub` exercises both.
+
+The loop test compares a counter against a literal or integer local.
+The pass uses a known bound on a runtime limit when available and
+otherwise uses a conservative type bound. It requires a constant
+initial value for each participating counter, a checked constant step
+in the direction of the test for the controlling counter, and at most
+one checked constant update per other counter. A local with no update
+stays constant. The preheader must establish the seeds on every entry.
+No returning path may skip an update. A break can exit early. An access
+after an update uses the next value of that counter, even when other
+counters have yet to advance. Address-taken counters, wrapping updates,
+alternate entries, unwind targets and inner cycles preclude this proof.
+
+The full-width pass keeps validity separate from endpoint bits. It
+can represent −2⁶³ through 2⁶³−1 for signed operands and 0 through
+2⁶⁴−1 for unsigned operands. It computes the unsigned distance from
+the seed to the inclusive limit, then divides by the step magnitude
+to obtain the last possible iteration number. This avoids forming a
+trip count of 2⁶⁴. Before advancing each counter it checks how many
+steps fit before reaching the corresponding type boundary.
+
+For affine expressions the pass evaluates the first and last iteration
+in the same order for every counter. For products of varying terms and
+for division it bounds the four corner combinations. This avoids
+assuming that a product such as `i*(4-i)` reaches its maximum at an
+endpoint. An unrepresentable result or a divisor interval containing
+zero stops this proof. The module reader reconstructs the calculation
+using Python integers and checks representability at each operation.
+Only the final nonnegative array index interval goes into the existing
+`bounds-v3` record. Arithmetic, division and poll checks remain intact.
+
+### Runtime pitch and check records
 
 A runtime pitch can be bounded numerically or related to a view length.
 
@@ -622,7 +663,7 @@ does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
 The induction analysis does not prove termination. It can miss safe
-indices when several variables vary together or an intermediate range
-exceeds the finite proof limits.
+indices when correlations depend on path-specific updates or an
+intermediate range exceeds the applicable proof limits.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.
