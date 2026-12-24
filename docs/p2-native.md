@@ -417,17 +417,43 @@ The `bounds-v2` pass handles two more cases for `index.chk` and
   constant. The first check remains in place. Only the comparison and
   trap path disappear. Loads, stores and index evaluation still run.
 
-The analysis tracks one guard and one prior access along consecutive
-fallthrough edges. It clears facts at branch and unwind targets and
-after a break in fallthrough. Assigning the index or rebinding the view
-invalidates dependent facts. Dynamic indices and view descriptors must
-be promoted locals, so an address taken anywhere in the function
-prevents those proofs. After a short-circuit guard, the rest of the
-block cannot establish or use dynamic proofs. A signed index alone
-does not satisfy the unsigned loop rule.
+The `bounds-v3` pass combines facts across forward edges. Each block
+receives at most one guard and one prior access. A guard survives a
+join only when every incoming edge carries the same comparison. A
+prior access can come from different instructions on different paths,
+provided every edge proves the same collection and local index or
+constant. A missing proof on any edge discards the fact. The join
+record covers the source range from the earliest supporting access
+through the latest. The verifier reconstructs each predecessor's
+contribution before accepting that range. Back edges and unwind entries
+clear incoming facts.
 
-Stack checks, polls, arithmetic
-traps, effect links, S3 and expression-only fallback are unchanged.
+For a loop with one back edge, the pass also recognizes an integer
+local initialized to a constant on the incoming path and updated by
+one checked addition or subtraction of a nonzero constant. The header
+compares that local on the left with a constant using `<`, `<=`, `>`
+or `>=`. The step must point toward the bound. The pass rejects
+alternate entries, nested back edges, additional updates and wrapping
+arithmetic. It restricts the magnitudes of constants used in these
+proofs to at most 2³¹−1 so the proof arithmetic fits in signed 64 bits.
+
+The native pass rounds the last possible value toward the initializer
+to match the stride. The independent reader computes the endpoints
+with Python's `range`. For example, starting at zero and adding two
+while `i <= 7` gives the interval [0, 6]. Both `a[i]` and `a[i+1]` fit
+an eight-element array. The pass also handles `i * scale + offset` with
+a positive constant scale and a checked constant addition or subtraction.
+The entire resulting interval must fit the fixed array. The update and
+index arithmetic retain their own overflow checks.
+
+Assigning the index or rebinding the view invalidates dependent facts.
+Dynamic indices and view descriptors must be promoted locals, so an
+address taken anywhere in the function prevents those proofs. After a
+short-circuit guard, the rest of the block cannot establish or use
+dynamic proofs.
+
+Stack checks, polls, arithmetic traps, effect links, S3 and expression-only
+fallback are unchanged.
 The ordinary dump describes the verified input to emission. The
 canonical module adds a record immediately after each affected row.
 
@@ -435,6 +461,8 @@ canonical module adds a record immediately after each affected row.
 check-log index.chk span 9:12-9:25 pass fixed-index-v1 reason mask 3 < extent 4
 check-log index.chk span 7:25-7:29 pass bounds-v2 reason guard 6:11-6:17
 check-log index.addr span 8:9-8:13 pass bounds-v2 reason guard 6:11-6:17
+check-log index.chk span 7:14-7:18 pass bounds-v3 reason join 6:22-6:42
+check-log index.chk span 14:28-14:32 pass bounds-v3 reason induction [0,6]
 ```
 
 The reader reconstructs proofs in native control-flow order before
@@ -454,15 +482,16 @@ compiler that retains every comparison, counts the changed bounds
 branches in the two text sections and compares execution and trap bytes.
 
 When any checks were removed, `.debug_lub_checks` contains the NUL-terminated
-ASCII tag `bounds-v2` if any guard or prior proof was used, otherwise
-`fixed-index-v1`, followed by six little-endian 32-bit
+ASCII tag for the newest proof used in the image (`bounds-v3`,
+`bounds-v2` or `fixed-index-v1`), followed by six little-endian 32-bit
 unsigned words per removal, in native emission order. The words are the
 function number, operation code, original half-open byte start and end,
 upper bound and extent. The codes are 14, 21, 32 and 72 respectively in
 the order listed above. The high byte of the code is 0 for a constant,
-1 for a mask, 2 for a guard and 3 for a prior access. For 2 and 3 the
-last two words instead give the half-open byte range of the supporting
-expression. The compiler reserves
+1 for a mask, 2 for a guard, 3 for a prior access, 4 for a join and 5
+for induction. For 2 through 4 the last two words give the half-open
+byte range of the supporting expressions. For 5 they hold the inclusive
+lower and upper index bounds. The compiler reserves
 262,144 records and reports a capacity error on overflow.
 
 ## Remaining work against the IR specification
@@ -473,6 +502,6 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Combining proofs at joins and inferring general induction ranges remain open.
+Symbolic strides, nested induction and multiple simultaneous facts remain open.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.

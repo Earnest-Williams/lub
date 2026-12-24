@@ -115,6 +115,93 @@ def float_bits(row, printing):
     return ' '.join(fields)
 
 
+@dataclass(frozen=True)
+class Guard:
+    block: int
+    slot: int
+    view: int | None
+    upper: int
+    span: tuple
+    interval: tuple | None
+
+
+def iv_constant(row):
+    return (row[1] == 2 and abs(row[3]) < 2**31
+            and (row[2] not in (4, 5, 12, 13, 14) or row[3] >= 0))
+
+
+def induction(blocks, head, slot, edges, barriers):
+    if head in barriers or len(edges[head]) != 1 or edges[head][0] <= head:
+        return
+    back = edges[head][0]
+    test = blocks[head].values[-1]
+    limit = blocks[head].values[test[4]-blocks[head].values[0][0]]
+    if not iv_constant(limit):
+        return
+    for b in reversed(blocks[:head]):
+        if b.exit[:2] == (12, slot):
+            if not iv_constant(b.values[-1]):
+                return
+            start = b.values[-1][3]
+            break
+        if edges[b.number] or b.number in barriers or b.exit[3] < 0:
+            return
+    else:
+        return
+    step = None
+    for b in blocks[head+1:back+1]:
+        if b.number in barriers or any(p < head or p >= b.number for p in edges[b.number]):
+            return
+        if b.exit[:2] != (12, slot):
+            continue
+        _, op, _, a, c, *_ = b.values[-1]
+        if step is not None or op not in (43, 45):
+            return
+        local = {v[0]: v for v in b.values}
+        if local[a][1] != 1 or local[a][3] != slot or not iv_constant(local[c]):
+            return
+        step = local[c][3] * (1 if op == 43 else -1)
+    if not step or (step > 0) != (test[1] in (60, 132)):
+        return
+    stop = limit[3] + {60: 0, 62: 0, 132: 1, 133: -1}[test[1]]
+    sequence = range(start, stop, step)
+    if sequence:
+        return min(start, sequence[-1]), max(start, sequence[-1])
+
+
+def affine(values, index, slot, interval, size):
+    row = values[index]
+    offset, factor = 0, 1
+    for ops in ((43, 45), (42,)):
+        if row[1] in ops:
+            literal = values[row[4]]
+            if not iv_constant(literal):
+                return
+            if row[1] == 42:
+                factor = literal[3]
+            else:
+                offset = literal[3] if row[1] == 43 else -literal[3]
+            row = values[row[3]]
+    if row[1] == 1 and row[3] == slot and factor > 0:
+        low, high = (factor*x+offset for x in interval)
+        if 0 <= low <= high < size:
+            return low, high
+
+
+def meet(incoming):
+    if not incoming:
+        return None, None
+    guard, prior = incoming[0]
+    for other, access in incoming[1:]:
+        if guard != other:
+            guard = None
+        if prior and access and prior[0] == access[0]:
+            prior = prior[0], (min(prior[1][0], access[1][0]), max(prior[1][1], access[1][1])), True
+        else:
+            prior = None
+    return guard, prior
+
+
 def check_log(layouts, functions):
     def extent(slot):
         if slot < 0:
@@ -144,28 +231,40 @@ def check_log(layouts, functions):
         _, source, _, arg, *_ = values[index]
         if not size and slot in addressed:
             return
+        if guard and guard.interval:
+            interval = affine(values, index, guard.slot, guard.interval, size)
+            if interval:
+                return fn.number, op+1280, *span, *interval
         if source == 1 and arg not in addressed:
             key = slot, arg, None
-            if guard and guard[0] == arg:
-                _, view, upper, witness = guard
-                if view == slot or 0 < upper <= size:
-                    return fn.number, op+512, *span, *witness
+            if guard and not guard.interval and guard.slot == arg:
+                if guard.view == slot or 0 < guard.upper <= size:
+                    return fn.number, op+512, *span, *guard.span
         elif source == 2 and not size and arg >= 0:
             key = slot, None, arg
         else:
             return
         if prior and prior[0] == key:
-            return fn.number, op+768, *span, *prior[1]
-        prior = key, span
+            return fn.number, op+(1024 if prior[2] else 768), *span, *prior[1]
+        prior = key, span, False
 
     for fn in functions:
         addressed = {a for b in fn.blocks for _, op, _, a, *_ in b.values if op == 22}
-        targets = {row[2 if row[0] == 'unwind' else 1] for b in fn.blocks
-                   for row in b.versions if row[0] in ('taken', 'unwind')}
-        guard = prior = None
+        edges = [[] for _ in fn.blocks]
+        incoming = [[] for _ in fn.blocks]
+        barriers = set()
         for block in fn.blocks:
-            if block.number in targets or (block.number and fn.blocks[block.number-1].exit[3] < 0):
+            for row in block.versions:
+                if row[0] == 'taken':
+                    edges[row[1]].append(block.number)
+                elif row[0] == 'unwind':
+                    barriers.add(row[2])
+        for block in fn.blocks:
+            n = block.number
+            if n in barriers or any(pred >= n for pred in edges[n]):
                 guard = prior = None
+            else:
+                guard, prior = meet(incoming[n])
             conditional = False
             values = {row[0]: row for row in block.values}
             for (_, op, _, a, b, _, _), span in zip(block.values, block.spans):
@@ -181,14 +280,16 @@ def check_log(layouts, functions):
                     yield None
             kind, slot = block.exit[:2]
             yield access(kind, block.values[-1][0], slot, block.spans[-1]) if kind == 21 else None
+            if block.exit[4] >= 0 and slot > n:
+                incoming[slot].append((guard, prior))
             if kind == 12:
-                if guard and slot in guard[:2]:
+                if guard and slot in (guard.slot, guard.view):
                     guard = None
                 if prior and slot in prior[0][:2]:
                     prior = None
-            if kind == 14 and not conditional and block.values[-1][1] == 60:
+            if kind == 14 and not conditional and block.values[-1][1] in (60, 62, 132, 133):
                 left, right = (values[v] for v in block.values[-1][3:5])
-                if left[1:3] == (1, 5) and left[3] not in addressed:
+                if left[1] == 1 and left[3] not in addressed:
                     view, upper = None, 0
                     if right[1] == 13 and values[right[3]][1] == 1:
                         view = values[right[3]][3]
@@ -196,7 +297,11 @@ def check_log(layouts, functions):
                         upper = right[3]
                     elif right[1] == 78:
                         upper = layouts.shape(values[right[3]][2], 3)[1]
-                    guard = left[3], view, upper, block.spans[-2]
+                    interval = induction(fn.blocks, n, left[3], edges, barriers)
+                    if interval or (left[2] == 5 and block.values[-1][1] == 60):
+                        guard = Guard(n, left[3], view, upper, block.spans[-2], interval)
+            if block.exit[3] >= 0:
+                incoming[n+1].append((guard, prior))
 
 
 def ordered_checks(layouts, functions, orders):
@@ -223,14 +328,15 @@ def debug_checks(image):
             tag, _, payload = data.partition(b'\0')
             require(payload and len(payload) % 24 == 0, 'check log format')
             records = list(struct.iter_unpack('<6I', payload))
-            dynamic = any(row[1] >= 512 for row in records)
-            require(tag == (b'bounds-v2' if dynamic else b'fixed-index-v1'), 'check log version')
+            maximum = max(row[1] for row in records)
+            version = b'bounds-v3' if maximum >= 1024 else b'bounds-v2' if maximum >= 512 else b'fixed-index-v1'
+            require(tag == version, 'check log version')
     return records or []
 
 
 def verify_checks(image, ir, delta):
     expected = [(fn, op, lo+delta, hi+delta,
-                 bound+delta if op >= 512 else bound, length+delta if op >= 512 else length)
+                 bound+delta if 512 <= op < 1280 else bound, length+delta if 512 <= op < 1280 else length)
                 for fn, op, lo, hi, bound, length in filter(None, check_log(*ir))]
     require(debug_checks(image) == expected, 'native check log')
 
@@ -292,7 +398,11 @@ class Module:
                 _, code, lo, hi, bound, length = entry
                 op = code % 256
                 name = 'index.addr' if op == 21 else OPS[op]
-                if code >= 512:
+                if code >= 1280:
+                    proof = f'bounds-v3 reason induction [{bound},{length}]'
+                elif code >= 1024:
+                    proof = f'bounds-v3 reason join {self.position(bound)}-{self.position(length)}'
+                elif code >= 512:
                     reason = 'guard' if code < 768 else 'prior'
                     proof = f'bounds-v2 reason {reason} {self.position(bound)}-{self.position(length)}'
                 else:

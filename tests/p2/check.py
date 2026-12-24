@@ -173,7 +173,7 @@ def check_removal(seed, compiler, image):
     baseline.write_bytes(run([seed], b''.join(sources))[0])
     baseline.chmod(0o700)
 
-    def compare(source, count, status=0, trap_at=None):
+    def compare(source, count, status=0, trap_at=None, trap=b'index out of bounds'):
         module = p2_module.emit(compiler, source)
         text = module.print()
         assert text.count('check-log ') == count
@@ -197,7 +197,7 @@ def check_removal(seed, compiler, image):
         assert code[0].count(branch) - code[1].count(branch) == count
         if status:
             site = source.rindex(b'[') if trap_at is None else trap_at
-            assert outputs[1] == (b'', b'lub1: index out of bounds at byte %d\n' % site)
+            assert outputs[1] == (b'', b'lub1: %s at byte %d\n' % (trap, site))
         if not count:
             assert code[0] == code[1]
         return text
@@ -282,6 +282,40 @@ end
     dynamic(b'local x = v[i] if i == 0 then i = 4 end return x+v[i]', 0, 134)
     dynamic(b'local j: i32 = -1 if j < 4 then return a[j] end return 0', 0, 134)
     print('P2 guard and prior-access proofs, invalidation and trap sites passed')
+
+    source = (ROOT / 'tests/p2/induction.lub').read_bytes()
+    text = compare(source, 7)
+    assert 'reason join 6:22-6:42' in text
+    assert text.count('reason induction [1,7]') == 5
+    assert 'reason induction [0,6]' in text
+    for old, new in [('join 6:22-6:42', 'join 6:22-6:26'), ('[1,7]', '[1,6]'),
+                     ('cmp.gt ', 'cmp.lt '), ('const i32 7 ', 'const i32 8 ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+    damaged = bytearray(image.read_bytes())
+    tag = b'bounds-v3\0'
+    damaged[damaged.index(tag)+len(tag)+24+20] ^= 1
+    image.write_bytes(damaged)
+    assert b'native check log' in run(command, text.encode(), status=1)[1]
+
+    dynamic(b'if i == 0 then v[i] = 1 else v[i] = 2 end return v[i]-1', 1)
+    dynamic(b'i = 4 if i == 0 then v[i] = 1 end return v[i]', 0, 134)
+    dynamic(b'if i == 0 then v[i] = 1 i = 4 else v[i] = 2 end return v[i]', 0, 134)
+    dynamic(b'if i == 0 then v[i] = 1 v = v:sub(0, 0) else v[i] = 2 end return v[i]', 0, 134)
+    dynamic(b'i = 4 if i == 0 then v[i] = 1 else v[0] = 2 end return v[i]', 0, 134)
+    dynamic(b'i = 4 if i == 0 then v[i] = 1 else a[i-1] = 2 end return v[i]', 0, 134)
+    dynamic(b'local j: i32 = 3 while j >= 0 do a[j] = 1 j = j-1 end return 0', 1)
+    dynamic(b'local j: i32 = -1 while j < 3 do a[j+1] = 1 j = j+1 end return 0', 1)
+    dynamic(b'local j: i32 = 4 while j < 3 do a[j] = 1 j = j+1 end return 0')
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j+1] = 1 j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j] = 1 j = j-1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do j = j+1 a[j] = 1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do if j == 0 then j = 4 end a[j] = 1 j = j+1 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 local p = &j while j < 4 do p.* = 4 a[j] = 1 j = j+1 end return 0', 0, 134)
+    overflow = (prefix+b'local j: i32 = 2147483646 while j <= 2147483646 do '
+                b'a[j-2147483646] = 1 j = j+2 end return 0\nend\n')
+    compare(overflow, 1, 134, overflow.index(b'+'), b"i32 overflow '+'")
+    print('P2 all-path joins, induction ranges, affine indices and invalidations passed')
 
 
 def span_cases(compiler):
