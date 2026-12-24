@@ -344,6 +344,40 @@ end
     dynamic(indices+b'return '+reads+b'+v[k0]+v[k16]', 1)
     print('P2 nested indices, symbolic strides, concurrent proofs and capacity fallback passed')
 
+    source = (ROOT / 'tests/p2/pitch.lub').read_bytes()
+    text = compare(source, 3)
+    assert 'reason induction [0,23]' in text
+    assert 'reason guard 5:8-5:23' in text and 'reason guard 37:11-37:19' in text
+    for old, new in [('cmp.lt ', 'cmp.le '), ('induction [0,23]', 'induction [0,22]'),
+                     ('guard 5:8-5:23', 'guard 5:8-5:22'), ('mul.chk ', 'mul.wrap ')]:
+        assert old in text
+        reject_module(text.replace(old, new, 1))
+
+    dynamic(b'local j: i32 = 0 while j <= 3 do a[j+1] = 1 '
+            b'if i == 0 then j = j+2 else j = j+4 end end return 0', 1)
+    dynamic(b'local j: i32 = 3 while j >= 0 do a[j-1] = 1 j = j-2 j = j-4 end return 0', 1)
+    dynamic(b'local j: i32 = 0 while j <= 3 do a[j+1] = 1 '
+            b'if i == 0 then j = j+3 else j = j+2 end end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j] = 1 j = j+1 j = j-2 end return 0', 0, 134)
+    dynamic(b'local j: i32 = 0 while j < 4 do a[j] = 1 j = j+1 j = 5 end return 0', 0)
+    dynamic(b'local start: i32 = 0 local stop: i32 = 5 if start < 0 or stop > 5 then return 1 end '
+            b'local j = start while j < stop-1 do a[j] = 1 j = j+1 end return 0', 1)
+    dynamic(b'local last: usize = 4 if last > #v then return 1 end '
+            b'while i < last do v = v:sub(0, 0) return v[i] end return 1', 0, 134)
+    dynamic(b'local last: usize = 4 if last > #v then return 1 end last = 5 '
+            b'while i < last do v[i] = 1 i = i+1 end return 0', 0, 134)
+    grid = (b'local h: usize = 2 local w: usize = 2 local j: usize = 1 i = 1 '
+            b'if h*w > #v then return 1 end ')
+    dynamic(grid+b'if i < h and j < w then return v[i*w+j] end return 1', 1)
+    for change in (b'w = 4 ', b'h = 3 i = 2 ', b'v = v:sub(0, 1) '):
+        dynamic(grid+change+b'if i < h and j < w then return v[i*w+j] end return 1', 0, 134)
+    dynamic(grid+b'if i < h and j < w then j = 2 return v[i*w+j] end return 1', 0, 134)
+    overflow = (prefix+b'local v = a:view() local i: usize = 0 '+
+                grid.replace(b'h: usize = 2', b'h: usize = 18446744073709551615')+
+                b'if i < h and j < w then return v[i*w+j] end return 1\nend\n')
+    compare(overflow, 1, 134, overflow.index(b'*'), b"usize overflow '*'")
+    print('P2 runtime pitch, symbolic endpoints and multiple updates passed')
+
 
 def span_cases(compiler):
     def slices(source):

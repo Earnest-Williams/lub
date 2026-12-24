@@ -1,6 +1,7 @@
 import argparse
 from bisect import bisect_right
 from dataclasses import dataclass, replace
+from math import gcd
 import re
 import struct
 import subprocess
@@ -130,30 +131,34 @@ def iv_constant(row):
             and (row[2] not in (4, 5, 12, 13, 14) or row[3] >= 0))
 
 
-def induction(blocks, head, slot, edges, barriers, writes, addressed, facts):
+def induction(blocks, head, slot, edges, barriers, writes, addressed, facts, terms):
     if writes is None or head in barriers or len(edges[head]) != 1 or edges[head][0] <= head:
         return
     back = edges[head][0]
     test = blocks[head].values[-1]
-    limit = blocks[head].values[test[4]-blocks[head].values[0][0]]
-    if not iv_constant(limit):
+    limit = terms.get(test[4])
+    if not limit:
         return
     for b in reversed(blocks[:head]):
         if b.exit[:2] == (12, slot):
-            if not iv_constant(b.values[-1]):
+            seed = terms.get(b.values[-1][0])
+            if not seed:
                 return
-            start = b.values[-1][3]
             break
         if edges[b.number] or b.number in barriers or b.exit[3] < 0:
             return
     else:
         return
-    step = None
+    ascending = test[1] in (60, 132)
+    start, bound = (seed[0], limit[1]) if ascending else (seed[1], limit[0])
+    if max(abs(start), abs(bound)) >= INF:
+        return
+    steps = []
     for b in blocks[head+1:back+1]:
         if b.exit[:2] != (12, slot):
             continue
         _, op, _, a, c, *_ = b.values[-1]
-        if step is not None or op not in (43, 45):
+        if op not in (43, 45):
             return
         local = {v[0]: v for v in b.values}
         if local[a][1] != 1 or local[a][3] != slot:
@@ -172,10 +177,14 @@ def induction(blocks, head, slot, edges, barriers, writes, addressed, facts):
             return
         if op == 45:
             step = -step
-    if not step or (step > 0) != (test[1] in (60, 132)):
+        if not step or (step > 0) != ascending:
+            return
+        steps.append(abs(step))
+    if not steps:
         return
-    stop = limit[3] + {60: 0, 62: 0, 132: 1, 133: -1}[test[1]]
-    sequence = range(start, stop, step)
+    stride = gcd(*steps) if seed[0] == seed[1] else 1
+    stop = bound + {60: 0, 62: 0, 132: 1, 133: -1}[test[1]]
+    sequence = range(start, stop, stride if ascending else -stride)
     if sequence:
         return min(start, sequence[-1]), max(start, sequence[-1])
 
@@ -201,7 +210,9 @@ def forget(facts, writes):
     for key, value in list(facts.items()):
         if key[0] == 'guard':
             inputs = value.slot, value.view
-        elif key[0] == 'sign':
+        elif key[0] == 'area':
+            inputs = key[1:4]
+        elif key[0] in ('sign', 'lower', 'upper'):
             inputs = (key[1],)
         else:
             inputs = key[1:3]
@@ -224,40 +235,105 @@ def meet(incoming):
     return facts
 
 
-def sign_edge(facts, test, values, addressed, truth):
-    if test[1] not in (60, 62, 132, 133):
+INF = 2**31
+
+
+def usize_local(row, addressed):
+    return row[1:3] == (1, 5) and row[3] not in addressed
+
+
+def rectangle(index, slot, values, addressed, facts):
+    add = values[index]
+    if add[1:3] != (43, 5):
+        return
+    product, column = values[add[3]], values[add[4]]
+    if product[1] != 42 or not usize_local(column, addressed):
+        return
+    row, pitch = values[product[3]], values[product[4]]
+    if not usize_local(row, addressed) or not usize_local(pitch, addressed):
+        return
+    if ('less', column[3], pitch[3]) not in facts:
+        return
+    for key, witness in facts.items():
+        if key[:2] == ('area', slot) and key[3] == pitch[3] and ('less', row[3], key[2]) in facts:
+            return witness
+
+
+def comparison_edge(facts, test, values, addressed, truth, terms, span):
+    op = test[1]
+    if op not in (60, 62, 132, 133):
         return
     left, right = values[test[3]], values[test[4]]
+    if not truth:
+        op = {60: 133, 62: 132, 132: 62, 133: 60}[op]
     if (left[1] == 1 and left[2] in INTEGERS and left[3] not in addressed
             and right[1] == 2 and right[3] == 0):
-        direction = 1 if (test[1] in (62, 133)) == truth else -1
-        remember(facts, ('sign', left[3], direction), True)
+        remember(facts, ('sign', left[3], 1 if op in (62, 133) else -1), True)
+    strict = int(op in (60, 62))
+    for target, source, upper in ((left, right, op in (60, 132)), (right, left, op in (62, 133))):
+        if upper and target[1] == 42 and source[1] == 13:
+            rows, pitch = values[target[3]], values[target[4]]
+            dest = values[source[3]]
+            if (dest[1] == 1 and dest[3] not in addressed
+                    and usize_local(rows, addressed) and usize_local(pitch, addressed)):
+                remember(facts, ('area', dest[3], rows[3], pitch[3], target[0]), span)
+        slot = target[3]
+        if target[1] != 1 or target[2] not in INTEGERS or slot in addressed:
+            continue
+        if upper and target[2] == 5:
+            if source[1] == 13:
+                view = values[source[3]]
+                if view[1] == 1 and view[3] not in addressed:
+                    remember(facts, ('length', slot, view[3]), span)
+            elif usize_local(source, addressed) and strict:
+                remember(facts, ('less', slot, source[3]), span)
+                for key in list(facts):
+                    if key[:2] == ('length', source[3]):
+                        remember(facts, ('within', slot, key[2]), span)
+        bounds = terms.get(source[0])
+        if bounds:
+            if upper and bounds[1] < INF:
+                remember(facts, ('upper', slot, test[0]), bounds[1]-strict)
+            if not upper and -INF < bounds[0] < INF-strict:
+                remember(facts, ('lower', slot, test[0]), bounds[0]+strict)
 
 
-def term(row, facts, terms):
-    _, op, _, a, b, *_ = row
+def term(row, facts, terms, addressed):
+    _, op, ty, a, b, *_ = row
     if iv_constant(row):
         return a, a, False
-    if op == 1:
-        for guard in facts.values():
-            if isinstance(guard, Guard) and guard.slot == a and guard.interval:
-                return *guard.interval, True
+    if op == 1 and ty in INTEGERS and a not in addressed:
+        low = 0 if ty in (4, 5, 12, 13, 14) else -INF
+        high = INF
+        varying = False
+        for key, value in facts.items():
+            if isinstance(value, Guard) and value.slot == a and value.interval:
+                varying = True
+                low = max(low, value.interval[0])
+                high = min(high, value.interval[1])
+            elif key[:2] == ('lower', a):
+                low = max(low, value)
+            elif key[:2] == ('upper', a):
+                high = min(high, value)
+        if low <= high and low < INF and high > -INF:
+            return low, high, varying
+        return
     if op not in (43, 45, 42) or not terms.get(a) or not terms.get(b):
         return
     low, high, lhs = terms[a]
     start, stop, rhs = terms[b]
-    if not (lhs or rhs):
-        return
-    if op == 43:
-        bounds = low+start, high+stop
-    elif op == 45:
-        bounds = low-stop, high-start
-    elif not rhs and start > 0:
-        bounds = low*start, high*start
+    if op == 42:
+        if max(map(abs, (low, high, start, stop))) >= INF:
+            return
+        products = [x*y for x in (low, high) for y in (start, stop)]
+        lo, hi = min(products), max(products)
     else:
-        return
-    if all(abs(x) < 2**31 for x in bounds):
-        return *bounds, True
+        if op == 45:
+            start, stop = -stop, -start
+        lo = -INF if -INF in (low, start) else low+start
+        hi = INF if INF in (high, stop) else high+stop
+    if -INF <= lo <= hi <= INF and lo < INF and hi > -INF:
+        return lo, hi, lhs or rhs
 
 
 def check_log(layouts, functions):
@@ -288,12 +364,18 @@ def check_log(layouts, functions):
         _, source, _, arg, *_ = values[index]
         if not size and slot in addressed:
             return
+        if not size and slot >= 0:
+            witness = rectangle(index, slot, values, addressed, facts)
+            if witness:
+                return fn.number, op+512, *span, *witness
         interval = terms[index]
         if interval and interval[2] and 0 <= interval[0] <= interval[1] < size:
             return fn.number, op+1280, *span, *interval[:2]
         if source == 1 and arg not in addressed:
             key = 'access', slot, arg, None
-            for guard in facts.values():
+            for fact, guard in facts.items():
+                if fact == ('within', arg, slot):
+                    return fn.number, op+512, *span, *guard
                 if isinstance(guard, Guard) and not guard.interval and guard.slot == arg:
                     if guard.view == slot or 0 < guard.upper <= size:
                         return fn.number, op+512, *span, *guard.span
@@ -308,6 +390,7 @@ def check_log(layouts, functions):
 
     for fn in functions:
         addressed = {a for b in fn.blocks for _, op, _, a, *_ in b.values if op == 22}
+        terms = {}
         edges = [[] for _ in fn.blocks]
         incoming = [[] for _ in fn.blocks]
         barriers = set()
@@ -328,14 +411,13 @@ def check_log(layouts, functions):
                 forget(facts, writes)
             elif backs or n in barriers:
                 facts.clear()
-            terms = {}
             conditional = False
             values = {row[0]: row for row in block.values}
             for row, span in zip(block.values, block.spans):
                 number, op, _, a, b, _, _ = row
                 conditional |= op in (150, 151)
                 if not conditional:
-                    terms[number] = term(row, facts, terms)
+                    terms[number] = term(row, facts, terms, addressed)
                 if op == 14:
                     yield access(op, a, b, span)
                 elif op in (32, 72):
@@ -350,8 +432,8 @@ def check_log(layouts, functions):
             if block.exit[4] >= 0 and slot > n:
                 taken = facts.copy()
                 if kind in (14, 18) and not conditional:
-                    sign_edge(taken, block.values[-1], values, addressed, kind == 18)
-                    sign_edge(facts, block.values[-1], values, addressed, kind == 14)
+                    comparison_edge(taken, block.values[-1], values, addressed, kind == 18, terms, block.spans[-2])
+                    comparison_edge(facts, block.values[-1], values, addressed, kind == 14, terms, block.spans[-2])
                 incoming[slot].append(taken)
             if kind == 12:
                 forget(facts, {slot})
@@ -365,7 +447,7 @@ def check_log(layouts, functions):
                         upper = right[3]
                     elif right[1] == 78:
                         upper = layouts.shape(values[right[3]][2], 3)[1]
-                    interval = induction(fn.blocks, n, left[3], edges, barriers, writes, addressed, facts)
+                    interval = induction(fn.blocks, n, left[3], edges, barriers, writes, addressed, facts, terms)
                     if interval or (left[2] == 5 and block.values[-1][1] == 60):
                         remember(facts, ('guard', n), Guard(n, left[3], view, upper, block.spans[-2], interval))
             if block.exit[3] >= 0:

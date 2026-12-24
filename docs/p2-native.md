@@ -436,14 +436,23 @@ An outer index can therefore retain its range throughout an inner
 loop that leaves it unchanged. An unwind entry, multiple back edges
 or a jump into the body from outside the loop clears incoming facts.
 
-For a loop with one back edge, the pass also recognizes an integer
-local initialized to a constant on the incoming path and updated by
-one checked addition or subtraction. The header
-compares that local on the left with a constant using `<`, `<=`, `>`
-or `>=`. The step must point toward the bound. The pass rejects
-alternate entries, crossing back edges, additional updates and wrapping
-arithmetic. It restricts the magnitudes of constants used in these
-proofs to at most 2³¹−1 so the proof arithmetic fits in signed 64 bits.
+For a loop with one back edge the header compares an integer local on
+the left with an endpoint using `<`, `<=`, `>` or `>=`. Either endpoint
+can depend on runtime inputs. The pass learns one-sided bounds from
+comparisons on both outgoing edges. For an ascending loop it needs a
+lower bound on the initializer and an upper bound on the endpoint.
+For a descending loop it needs the opposite pair. It evaluates checked
+sums, differences and products of bounded terms. It keeps the check if
+a required bound is missing. Numeric endpoints used as finite bounds
+have magnitude at most 2³¹−1 so proof arithmetic fits in signed 64 bits.
+
+Each update must be a checked addition or subtraction of a step that
+moves the index in the direction allowed by the loop test. Multiple
+updates can be sequential or on different branches. An assignment
+invalidates the current index fact immediately. The next header test
+can establish a new one. Alternate entries, crossing back edges,
+unrelated assignments, opposing steps and wrapping updates prevent
+this induction proof.
 
 For a runtime stride the operand must be a promoted local or parameter
 that the loop never writes. An unsigned operand is nonnegative. For a
@@ -455,17 +464,27 @@ last value allowed by the guard. This conservative bound permits a
 zero stride without assuming progress. The emitted step and loop poll
 are unchanged.
 
-For constant steps the native pass rounds the last possible value toward the initializer
-to match the stride. The independent reader computes the endpoints
-with Python's `range`. For example, starting at zero and adding two
-while `i <= 7` gives the interval [0, 6]. Both `a[i]` and `a[i+1]` fit
-an eight-element array. Checked sums and differences can combine
-multiple induction ranges. Multiplication by a positive literal on
-the right scales a range. For example, `row*4+col` covers [0, 11] when
-`row` covers [0, 2] and `col` covers [0, 3]. Intermediate endpoints
-must remain within the same magnitude limit as the constants.
-The entire resulting interval must fit the fixed array. The update and
-index arithmetic retain their own overflow checks.
+With a single known initial value, the greatest common divisor of
+the constant step magnitudes determines the spacing used in the proof.
+For example, increments of two and four from zero while `i <= 7` can
+only reach even indices through six. An unknown starting residue or a
+runtime step reduces the spacing to one. The native pass rounds the
+last value toward the initializer. The independent reader reconstructs
+the interval with Python's `range`.
+
+A runtime pitch can be bounded numerically or related to a view length.
+
+- For fixed arrays the compiler takes the smallest and largest of the
+  four endpoint products for `row*pitch`, then adds the column interval.
+  With rows in [0, 3], pitch in [0, 6] and columns in [0, 5], the resulting
+  interval [0, 23] fits a 24-element array.
+- For a view, `rows*pitch <= #v`, `row < rows` and `col < pitch`
+  together prove `v[row*pitch+col]` safe for promoted `usize` inputs.
+  Likewise, `last <= #v` and `i < last` prove `v[i]` safe even when the
+  endpoint came from an arbitrary runtime calculation. The check log
+  records the area comparison or strict index guard. The reader verifies
+  the supporting relations on the incoming paths. The original checked
+  arithmetic, including the area multiplication, still executes.
 
 Assigning the index or rebinding the view invalidates dependent facts.
 Dynamic indices and view descriptors must be promoted locals, so an
@@ -523,7 +542,7 @@ the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
 The diagnostic module retains the native operation vocabulary.
-Runtime array pitch, arbitrary symbolic loop endpoints and multiple updates
-to the same induction variable remain outside the interval analysis.
+Nonlinear recurrences and loops with multiple back edges remain outside
+the induction analysis.
 The source compiler has no extern declaration mechanism for a
 foreign-reserve check.
