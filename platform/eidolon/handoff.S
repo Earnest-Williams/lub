@@ -9,6 +9,8 @@
 .equ append_call, 24
 .equ seal_call, 25
 .equ exit_call, 4
+.equ output_call, 3
+.equ console_cap, 1
 .equ mailbox, 0x100204000
 .equ mailbox_length, 4
 .equ mailbox_bytes, 88
@@ -20,6 +22,7 @@
 .equ offset_source, handle_source + 24
 .equ offset_input, handle_source + 32
 .equ offset_output, handle_source + 40
+.equ console_granted, handle_source + 48
 
 start:
     cmp qword ptr [rdi], abi_version
@@ -38,6 +41,7 @@ start:
     mov [r15 + offset_source], rax
     mov [r15 + offset_input], rax
     mov [r15 + offset_output], rax
+    mov [r15 + console_granted], rax
 scan_caps:
     test rcx, rcx
     je check_caps
@@ -54,6 +58,13 @@ scan_input:
     mov [r15 + handle_input], rax
     jmp next_cap
 scan_handoff:
+    cmp qword ptr [rsi], console_cap
+    jne scan_handoff_cap
+    cmp qword ptr [r15 + console_granted], 0
+    jne entry_failed
+    mov qword ptr [r15 + console_granted], 1
+    jmp next_cap
+scan_handoff_cap:
     cmp qword ptr [rsi], handoff_cap
     jne entry_failed
     cmp qword ptr [r15 + handle_output], 0
@@ -173,7 +184,45 @@ io_failed:
     mov rax, -1
     ret
 omit_diagnostic:
+    /* Diagnostics reach the console when the build job grants it (Eidolon
+       workbench builds), and are dropped otherwise. Either way they never
+       touch the artifact, the manifest or the exit status. */
     mov rax, rdx
+    cmp qword ptr [r15 + console_granted], 0
+    je diagnostic_done
+    push rax
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+diagnostic_chunk:
+    test r13, r13
+    je diagnostic_sent
+    mov ebx, mailbox_chunk
+    cmp r13, rbx
+    cmovb rbx, r13
+    movabs rdi, mailbox
+    mov [rdi + mailbox_length], ebx
+    add rdi, mailbox_bytes
+    mov rsi, r12
+    mov rcx, rbx
+    cld
+    rep movsb
+    mov eax, output_call
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    add r12, rbx
+    sub r13, rbx
+    jmp diagnostic_chunk
+diagnostic_sent:
+    pop r13
+    pop r12
+    pop rbx
+    pop rax
+diagnostic_done:
     ret
 buffer_output:
     mov rdi, rsi
