@@ -699,6 +699,10 @@ systems function t_call(sig: i64, fn: i64, callee: i64, is_statement: bool, site
     return m_emit_call(sig, fn, callee, site, layer)
 end
 
+systems function m_foreign_reserve(): i64
+    return 4096
+end
+
 systems function m_emit_call(sig: i64, fn: i64, callee: i64, site: i64, layer: i64): i32
     if function_nopoll[active_function] and (fn < 0 or not function_nopoll[fn]) then invalid() end
     local count: i64 = i64(m_type_fields[sig])
@@ -708,6 +712,12 @@ systems function m_emit_call(sig: i64, fn: i64, callee: i64, site: i64, layer: i
     if m_is_aggregate(ret_ty) then ret_disp = m_alloc(m_width(ret_ty), m_alignment(ret_ty)) end
     local reserve: i64 = m_call_stack(sig)
     fast_reserve(reserve)
+    if fn < 0 then
+        x_blob("\x4c\x8d\x9c\x24")
+        x_word(-reserve-m_foreign_reserve())
+        m_compare_guard()
+        x_trap_if(2, "stack exhausted", "", i64(token_lo[site]))
+    end
     if reserve ~= 0 then
         x_blob("\x48\x81\xec")
         x_word(reserve)

@@ -139,6 +139,7 @@ no token, but a pointer made by `int.ptr` may alias anything.
 | `func.addr @f` | a function value |
 | `poll` | **T** the countdown poll (decision 0003) |
 | `stack.check frame` | **T** [stack capacity](#stack-capacity) for this function's frame; traps `stack` |
+| `stack.check.foreign bytes` | **T** stack capacity for the next potentially foreign call; traps `stack` |
 | `br ^b(args)` | terminator |
 | `cbr %c, ^t(args), ^f(args)` | terminator |
 | `switch.T %x, ^default(args), [k: ^b(args)]...` | terminator, for error-union tags and dense `if` chains |
@@ -146,7 +147,7 @@ no token, but a pointer made by `int.ptr` may alias anything.
 | `trap %e, kind, span` | terminator; consumes the final token; no successor |
 | `unreachable` | terminator after a call that never returns; reaching it is a compiler bug |
 
-Error unions are records `{tag: u16, payload}` in slots (layout as
+M1 error unions are records `{tag: u32, payload}` in slots (layout as
 abi-x86-64.md). `try` lowers to a tag load, `switch` and a branch to the
 function's error exit, which runs the active `errdefer` blocks before
 returning the tag. `defer` lowers to explicit copies of the cleanup code
@@ -246,9 +247,12 @@ instruction so that every engine has it.
   entry has no `stack.check` only if the log records its removal.
 - **Dynamic stack allocation**, if added later, takes its own capacity
   check before the space is used.
-- **Foreign calls.** A Lub check cannot cover foreign code. A call to a
-  function declared `extern` is preceded by a `stack.check` of the
-  platform's foreign reserve, a fixed amount `abi-x86-64.md` will state.
+- **Foreign calls.** A Lub frame check covers the caller's own needs.
+  A potentially foreign call requires a preceding `stack.check.foreign`
+  with the reserve from [the ABI](abi-x86-64.md#stack-red-zone-and-alignment).
+  In M1, every indirect SysV call is potentially foreign. The check
+  follows argument evaluation and is adjacent to the call in the effect
+  chain.
 - **Guard pages** may sit below the limit as a second line of defence;
   they do not replace the check.
 - **Physical capacity, not recursion depth.** Equivalent programs use
@@ -313,7 +317,7 @@ The verifier checks, at least:
     passed to a call as an argument or returned.
 12. **Stack capacity:** the entry block begins with `stack.check`, in
     `@nopoll` functions too, unless the check log records its removal;
-    every `extern` call is preceded by a foreign-reserve check.
+    every potentially foreign call is preceded by its foreign-reserve check.
 
 Rule 8 checks back edges as the front end produced them. **Intent:** once
 passes can create irreducible control flow, the verifier should instead

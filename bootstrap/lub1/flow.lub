@@ -935,7 +935,7 @@ systems function ssa_edges(build: bool): bool
         if n+1 < flow_size then limit = flow_begin[n+1] end
         while v < limit do
             if ir_op[v] == 10 then
-                local token: i64 = ir_token[v]+1
+                local token: i64 = ir_token[v]
                 if build then ssa_unwind_token[v] = token end
                 if token <= 0 or ssa_unwind_token[v] ~= token then return false end
                 if not ssa_edge(n, ir_right[v], 8192+v, ssa_error[v], build) then return false end

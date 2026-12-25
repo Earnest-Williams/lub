@@ -19,7 +19,10 @@ systems function fast_allocate(first: i64, limit: i64)
     while n+1 < limit do
         fast_reg[n] = -1
         local use: i32 = ir_op[ir_end[n]]
-        if use == 150 or use == 151 or use == 88 or ir_type[n] == 10 then fast_reg[n] = -2
+        if ir_op[n] == 91 then fast_reg[n] = -2
+        elseif use == 10 and ir_right[ir_end[n]] ~= 0 then
+            if ir_op[n] == 90 then fast_reg[n] = -2 end
+        elseif use == 150 or use == 151 or use == 88 or ir_type[n] == 10 then fast_reg[n] = -2
         elseif use == 80 or use == 82 or use == 83 then
             if ir_right[ir_end[n]] == n then fast_reg[n] = -2 end
         elseif use == 89 then
@@ -1411,8 +1414,13 @@ systems function fast_emit(first: i64, limit: i64, verified: bool)
                 m_store_field(disp, 1)
             end
             m_addr(disp)
+        elseif op == 90 then x_blob("\x8b\x00")
+        elseif op == 91 then
+            -- The adjacent call checks the reserve plus its outgoing area.
         elseif op == 10 and ir_right[n] ~= 0 then
-            x_blob("\x8b\x08\x85\xc9")
+            x_blob("\x89\xc1")
+            x_pop_low(0)
+            x_blob("\x85\xc9")
             local good: i64 = x_jump(4)
             x_blob("\x89\xc8")
             if stack_words > 0 then

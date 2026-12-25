@@ -54,7 +54,7 @@ end
 
 systems function ir_ordered(op: i32): bool
     if (op >= 70 and op <= 75) or op == 77 or (op >= 79 and op <= 85) or op == 87 or op == 88 then return true end
-    if op == 150 or op == 151 or op == 153 or op == 154 or (op >= 26 and op <= 34) then return true end
+    if op == 90 or op == 91 or op == 150 or op == 151 or op == 153 or op == 154 or (op >= 26 and op <= 34) then return true end
     if op == 1 or op == 14 or op == 15 or op == 17 or op == 20 or op == 22 or op == 24 or op == 25 then return true end
     return (op >= 3 and op <= 10) or op == 43 or op == 45 or op == 42 or op == 37 or op == 139 or op == 134 or op == 135
 end
@@ -382,6 +382,7 @@ systems function ir_call(fn: i64, at: i64): i32
     end
     expression_depth = expression_depth-1
     if not eat(41) then return -1 end
+    if fn < 0 and ir_cover(at, ir_add(91, 0, i64(token_lo[at]), m_foreign_reserve(), 0)) < 0 then return -1 end
     if ir_count >= i64(#ir_op) then return -1 end
     ir_call_at[ir_count] = at
     if fn == -129 then return ir_add(75, t_elem[sig], i64(token_lo[at]), callee, arg) end
@@ -418,8 +419,12 @@ systems function ir_try(input: i32, at: i64, statement: bool): i32
     local entry: i64 = flow_default_failure
     if flow_cleanups > 0 then entry = flow_handler[flow_cleanups-1] end
     local site: i64 = i64(token_lo[at])
-    if statement or entry == 0 then return ir_add(10, payload, site, ir_count-1, entry) end
-    if ir_cover(at, ir_add(10, input, site, ir_count-1, entry)) < 0 then return -1 end
+    if entry == 0 then return ir_add(10, payload, site, ir_count-1, 0) end
+    if ir_cover(at, ir_add(90, 13, site, ir_count-1, 0)) < 0 then return -1 end
+    local continued: i32 = input
+    if statement then continued = 0 end
+    if ir_cover(at, ir_add(10, continued, site, ir_count-1, entry)) < 0 then return -1 end
+    if statement then return 0 end
     return ir_add(27, payload, site, ir_count-1, 0)
 end
 
@@ -730,7 +735,24 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
             if ir_token[n] ~= effect then return false end
             effect = effect+1
         elseif ir_token[n] ~= -1 then return false end
-        if op == 150 or op == 151 then
+        if op == 91 then
+            if not m_mode or ty ~= 0 or a ~= m_foreign_reserve() or b ~= 0 or n+1 >= limit then return false end
+            if ir_op[n+1] ~= 24 and ir_op[n+1] ~= 75 then return false end
+            ir_end[n] = n
+        elseif op == 90 then
+            if depth == 0 or a ~= ir_pending[depth-1] or not ir_union(ir_type[a]) or ty ~= 13 or b ~= 0 then return false end
+            if n+1 >= limit or ir_op[n+1] ~= 10 or ir_left[n+1] ~= n or ir_right[n+1] == 0 then return false end
+        elseif op == 10 and b ~= 0 then
+            if depth < 2 or a ~= ir_pending[depth-1] or a ~= n-1 or ir_op[a] ~= 90 then return false end
+            local union: i64 = ir_pending[depth-2]
+            local source: i32 = ir_type[union]
+            local result: i32 = function_result[active_function]
+            if ir_left[a] ~= union or not ir_union(result) or m_type_errors[source] & ~m_type_errors[result] ~= 0 then return false end
+            if (m_type_payload[source] == 0 and ty ~= 0) or (m_type_payload[source] ~= 0 and ty ~= source) then return false end
+            ir_end[union] = n
+            ir_end[a] = n
+            depth = depth-2
+        elseif op == 150 or op == 151 then
             if not m_mode or depth == 0 or a ~= ir_pending[depth-1] or ty ~= 3 or ir_type[a] ~= 3 then return false end
             if b <= n+1 or b >= limit or ir_op[b] ~= 88 or ir_left[b] ~= n then return false end
             ir_end[a] = n
@@ -898,9 +920,7 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
             else
                 local result: i32 = function_result[active_function]
                 if not ir_union(result) or not ir_union(src) or m_type_errors[src] & ~m_type_errors[result] ~= 0 then return false end
-                local produced: i32 = m_type_payload[src]
-                if b ~= 0 and produced ~= 0 then produced = src end
-                if ty ~= produced then return false end
+                if ty ~= m_type_payload[src] then return false end
             end
             depth = depth-1
             ir_end[a] = n
@@ -928,10 +948,12 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
                     if ty ~= 0 or b ~= 1 then return false end
                 elseif ty ~= 2 or b ~= 2 then return false end
             elseif op == 75 then
+                if n == first or ir_op[n-1] ~= 91 then return false end
                 if depth <= b or ir_pending[depth-b-1] ~= a or function_nopoll[active_function] then return false end
                 local sig: i32 = ir_type[a]
                 if not ir_callback(sig) or t_elem[sig] ~= ty or i64(m_type_fields[sig]) ~= b then return false end
             elseif op == 24 then
+                if n == first or ir_op[n-1] ~= 91 then return false end
                 if a < 0 or a >= locals_params or function_nopoll[active_function] then return false end
                 local sig: i32 = local_type[a]
                 if not ir_callback(sig) or t_elem[sig] ~= ty or i64(m_type_fields[sig]) ~= b then return false end
@@ -996,11 +1018,14 @@ systems function ir_verify(first: i64, limit: i64, initial: i64, final: i64, voi
             ir_end[a] = n
             ir_end[b] = n
         end
-        if ty == 0 then
+        if op == 91 then
+            -- The reserve changes only the effect token.
+        elseif ty == 0 then
             return void_statement and (op == 3 or op == 10 or op == 25 or op == 85 or op == 83 or op == 24 or op == 75) and n+1 == limit and depth == 0 and effect == final
+        else
+            ir_pending[depth] = n
+            depth = depth+1
         end
-        ir_pending[depth] = n
-        depth = depth+1
         n = n+1
     end
     if void_statement or depth ~= 1 or effect ~= final then return false end

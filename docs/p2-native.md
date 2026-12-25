@@ -382,14 +382,40 @@ error value. `widen` preserves bits while checking type compatibility.
 Deferred statements run in reverse registration order on the exits
 that cross their scopes. Returns save the complete value first.
 Error-only statements test the saved result. A whole-function `try`
-lowers to `result.switch` with an earlier `unwind.error` destination
-for the active cleanup scope or the function's shared error return.
-Its error edge carries the effect token produced by the tag check and
-the argument IDs for that handler. If there is a payload, a separate
-`result.payload` instruction reads it on the success path. The native
-emitter discards outstanding expression pushes, passes the tag in EAX
-and transfers to the handler on failure. Ordinary branches skip the
-entry. Expression-only fallback can propagate errors directly.
+loads the `u32` discriminant explicitly with `result.tag.load`. In the
+shared module, `switch.u32` terminates the current block segment.
+Its zero edge enters a `continuation` block and passes the result
+slot when there is a payload. A separate `result.payload` operation
+reads the slot there. The nonzero edge transfers the narrowed tag
+and the earlier local versions to the cleanup or shared error return
+block. Both edges pass the token produced by the tag load. The
+continuation binds that incoming token to its own parameter.
+
+A module block N has entry label `N.0` and consecutive continuation
+labels `N.1`, `N.2`, and so on. The switch carries its value ID, tag
+operand and input token, then the zero and nonzero labels, edge tokens
+and operands. The continuation row defines its label, effect parameter
+and optional typed result parameter. Ordinary block edges still name
+block numbers, meaning their entry labels. The standalone reader
+verifies the branches by reconstructing the native IR and requiring
+a canonical reprint, including both labels and edge arguments.
+
+The compact dump pairs the tag load with `result.switch`; the native
+emitter keeps the result slot on success and discards outstanding
+expression pushes before transferring to the error destination. Ordinary
+branches skip the error entry. Expression-only fallback propagates
+errors through its direct path.
+
+### Foreign call stack capacity
+
+Both callback opcodes require an immediately preceding
+`stack.check.foreign 4096` in verified IR. The x86-64 emitter checks
+the active stack limit against the projected pre-call stack pointer
+including outgoing arguments and alignment. The direct compilation
+path uses the same call emitter. The P2 gate rejects missing and
+forged reserve records and checks that a direct call completes under
+a stack limit where the indirect call produces an exact stack trap.
+The L8 and L9 ABI gates exercise calls to C function values.
 
 The AVX2 profile keeps `v256` local. Loads and stores check a 32-byte
 range before accessing memory. An ordered `avx.addr.chk` checks a
@@ -678,13 +704,8 @@ direct compiler remains available outside dump mode, including when
 the fixed arenas run out of slots, values or blocks. A passing corpus
 does not prove coverage of every valid combination of source forms.
 
-The diagnostic module retains the native operation vocabulary.
-In particular, `result.switch` combines the tag load and transfer,
-and its success continuation is within the same native block. The
-shared IR specifies a separate tag load and a switch terminator with
-two successor blocks.
 The induction analysis does not prove termination. It can miss safe
 indices when correlations depend on path-specific updates or an
-intermediate range exceeds the applicable proof limits.
-The source compiler has no extern declaration mechanism for a
-foreign-reserve check.
+intermediate range exceeds the applicable proof limits. M1 foreign
+calls enter through SysV function values. Named foreign symbol imports
+depend on the separate linking facility.

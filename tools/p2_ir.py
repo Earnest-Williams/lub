@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TYPES = {10: 'v256', 0: 'void', 1: 'i32', 2: 'i64', 3: 'i1', 4: 'u8', 5: 'usize', 6: 'bytes', 7: 'const.bytes', 9: 'i8',
          11: 'i16', 12: 'u16', 13: 'u32', 14: 'u64', 15: 'isize', 16: 'f32', 17: 'f64'}
-OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 89: 'view.alignment_padding', 87: 'unwind.error', 80: 'avx.load.chk', 81: 'avx.xor', 82: 'avx.addr.chk', 83: 'avx.store',
+OPS = {150: 'bool.or', 151: 'bool.and', 88: 'bool.join', 89: 'view.alignment_padding', 90: 'result.tag.load', 91: 'stack.check.foreign', 87: 'unwind.error', 80: 'avx.load.chk', 81: 'avx.xor', 82: 'avx.addr.chk', 83: 'avx.store',
        84: 'avx.local', 85: 'system', 86: 'field.init', 70: 'ptr.load', 71: 'ptr.field', 72: 'ptr.index.chk', 73: 'view.index.chk',
        74: 'array.view', 75: 'call.value', 76: 'bitcast', 77: 'zero', 78: 'array.len',
        79: 'view.sub.chk', 153: 'quot.chk', 154: 'rem.chk', 26: 'result.failed', 27: 'result.payload', 28: 'result.tag', 29: 'raise', 30: 'widen',
@@ -22,6 +22,7 @@ FLOW = {10: 'stack.check', 11: 'poll', 12: 'store', 13: 'ret',
         21: 'index.addr', 22: 'index.store', 23: 'leave', 24: 'field.addr', 25: 'field.store', 26: 'drop', 27: 'ptr.addr', 28: 'ptr.store'}
 
 
+FOREIGN_RESERVE = 4096
 ORDERED_EXITS = {10, 11, 12, 17, 19, 21, 22, 24, 25, 27, 28}
 
 TYPES.update({i: f'record.{i}' for i in range(128, 4096)})
@@ -181,14 +182,26 @@ class Function:
                 require(len(block.spans) == len(block.values)+1, 'source span count')
             void_statement = False
             for number, op, ty, a, b, token, site in block.values:
-                require(not void_statement and (ty != 0 or op in (3, 10, 24, 75, 83, 85)), 'void statement position')
+                require(not void_statement and (ty != 0 or op in (3, 10, 24, 75, 83, 85, 91)), 'void statement position')
                 require(number == len(types) and ty in TYPES and site >= 0, 'definition')
                 name = OPS[op]
                 require(ty not in DATA or ty in layouts.shapes, 'missing shape')
-                ordered = op in (87, 88, 150, 151) or 80 <= op <= 85 or 70 <= op <= 75 or op == 77 or 26 <= op <= 34 or name.endswith('.chk') or op in (1, 20, 22, 24) or 3 <= op <= 10
+                ordered = op in (87, 88, 90, 91, 150, 151) or 80 <= op <= 85 or 70 <= op <= 75 or op == 77 or 26 <= op <= 34 or name.endswith('.chk') or op in (1, 20, 22, 24) or 3 <= op <= 10
                 require(token == (effect if ordered else -1), 'effect chain')
                 effect += ordered
-                if op in (150, 151):
+                if op == 91:
+                    after = number-block.values[0][0]+1
+                    require(ty == b == 0 and a == FOREIGN_RESERVE and after < len(block.values)
+                            and block.values[after][1] in (24, 75), 'foreign stack check')
+                elif op == 90:
+                    after = number-block.values[0][0]+1
+                    require(stack and stack[-1] == a and kind_of(types[a]) == 0 and ty == 13 and b == 0
+                            and after < len(block.values) and block.values[after][1] == 10, 'result tag load')
+                    if block.spans:
+                        lo, hi = block.spans[after-1]
+                        left, right = span_stack[-1]
+                        require(lo <= left <= right <= hi, 'tag operand outside span')
+                elif op in (150, 151):
                     require(stack and stack.pop() == a and ty == types[a] == 3 and
                             number+1 < b <= block.values[-1][0] and
                             block.values[b-block.values[0][0]][1:4] == (88, 3, number), 'boolean guard')
@@ -329,8 +342,18 @@ class Function:
                 elif op in (7, 9):
                     require(a >= 0 and b == 0 and (ty in SCALARS or ty in DATA or ty in layouts or ty in POINTERS if op == 7 else
                             a > 0 and (128 <= ty < 4096 or ty in VOID_RESULTS)), 'static or tag')
-                elif op in (6, 8, 10, 11, 17, 18, 19, 21):
-                    require(stack and stack.pop() == a and (b == 0 or op == 10), 'unary operand')
+                elif op == 10:
+                    require(len(stack) >= 2 and stack[-1] == a == number-1
+                            and definitions[a][1] == 90 and definitions[a][3] == stack[-2], 'switch tag')
+                    source = types[stack[-2]]
+                    del stack[-2:]
+                    payload, mask, _ = layouts.shape(source, 0)
+                    require(ty == (source if payload else 0)
+                            and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
+                    require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
+                            and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
+                elif op in (6, 8, 11, 17, 18, 19, 21):
+                    require(stack and stack.pop() == a and b == 0, 'unary operand')
                     if op == 21:
                         require(ty in INTEGERS and types[a] in INTEGERS, 'modular cast')
                     elif op in (17, 18, 19):
@@ -339,12 +362,6 @@ class Function:
                         require(ty == types[a] == 3, 'boolean')
                     elif op == 8:
                         require(layouts.shape(ty, 0)[0] == types[a], 'success type')
-                    elif op == 10:
-                        payload, mask, _ = layouts.shape(types[a], 0)
-                        require(ty == (types[a] if payload else 0)
-                                and not mask & ~layouts.shape(self.result, 0)[1], 'propagation')
-                        require(0 < b < index and self.blocks[b].values and self.blocks[b].values[0][1] == 87
-                                and tuple(active[:len(entry_live[b])]) == entry_live[b], 'unwind edge')
                     else:
                         require(ty < 128 and types[a] < 128 and 3 not in (ty, types[a]), 'conversion')
                 elif op == 4:
@@ -356,6 +373,8 @@ class Function:
                     args = tuple(types[v] for v in values)
                     del stack[len(stack)-b:]
                     if op in (24, 75):
+                        require(number > block.values[0][0] and definitions[number-1][1] == 91,
+                                'missing foreign stack check')
                         if op == 75:
                             require(stack and stack.pop() == a, 'callee')
                             sig = types[a]
@@ -396,8 +415,8 @@ class Function:
                     del span_stack[len(stack):]
                     if ty != 0:
                         span_stack.append((lo, hi))
-                void_statement = ty == 0
-                if not void_statement:
+                void_statement = ty == 0 and op != 91
+                if ty != 0:
                     stack.append(number)
                 definitions.append((number, op, ty, a, b))
                 types.append(ty)
@@ -537,7 +556,7 @@ class Function:
                 if op == 10 and b:
                     rows.append(('error', v, next_id))
                     target, *args = arguments(b)
-                    rows.append(('unwind', v, target, token+1, *args, next_id))
+                    rows.append(('unwind', v, target, token, *args, next_id))
                     next_id += 1
             if kind == 21 and arg in promoted:
                 rows.append(('base', versions[arg]))

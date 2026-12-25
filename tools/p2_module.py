@@ -17,7 +17,7 @@ DIRECTIVES = b'--!dump\n--!sites\n'
 BINARY = {32, 37, 38, 42, 43, 45, 60, 62, 72, 73, 79, 80, 81, 82, 83, 88, 89,
           124, 126, 150, 151, 153, 154, *range(130, 140)}
 LEFT = BINARY | {4, 6, 8, 10, 11, 13, 14, 17, 18, 19, 21, 26, 27, 28, 29, 30,
-                 34, 70, 71, 74, 75, 76, 78, 86}
+                 34, 70, 71, 74, 75, 76, 78, 86, 90}
 BRANCH = {14, 15, 16, 18}
 
 
@@ -952,7 +952,17 @@ class Module:
         annotations = Contracts(self.ir).annotations(ordered)
         checks = ordered_checks(layouts, functions, orders)
         ranges = iter(span for f in ordered for b in f.blocks for span in b.spans)
+        edges = {}
+        block = split = 0
         for row in render((layouts, ordered)).splitlines():
+            if row.startswith('block '):
+                block = int(row.split()[1])
+                split = 0
+                edges.clear()
+            if row.startswith('unwind '):
+                _, number, target, token, *args = row.split()
+                edges[number] = (target, token, args)
+                continue
             if declarations and not row.startswith(('fixed ', 'array ', 'record ')):
                 out.extend(declarations)
                 declarations = []
@@ -962,8 +972,24 @@ class Module:
                 body, site = float_bits(row, True).rsplit(' ', 1)
                 start = int(site)
                 lo, hi = next(ranges)
-                row = (f'{body}{next(annotations)} site {self.position(start)}-{self.position(self.ends[start])}'
-                       f' span {self.position(lo)}-{self.position(hi)}')
+                annotation = next(annotations)
+                location = (f' site {self.position(start)}-{self.position(self.ends[start])}'
+                            f' span {self.position(lo)}-{self.position(hi)}')
+                fields = body.split()
+                if fields[0] == 'value' and fields[2] == 'result.tag.load':
+                    union = fields[4]
+                if fields[0] == 'value' and fields[2] == 'result.switch':
+                    _, number, _, ty, tag, _, token = fields
+                    target, error_token, args = edges.pop(number)
+                    split += 1
+                    resume = f'{block}.{split}'
+                    success = f' {union}' if ty != 'void' else ''
+                    parameters = f' {number} {ty}' if success else ''
+                    out.append(f'switch.u32 {number} {tag} {token} zero {resume} {token}{success}'
+                               f' nonzero {target}.0 {error_token} {" ".join(args)}{location}')
+                    out.append(f'continuation {resume} {int(token)+1}{parameters}')
+                    continue
+                row = f'{body}{annotation}{location}'
             elif row.startswith('callback '):
                 row += callback_attributes(row)
             elif row.startswith(('func ', 'nopoll func ')):
@@ -1010,7 +1036,35 @@ def read(text):
     ranges = []
     orders = []
     declarations = []
+    errors = {}
     for row in rows:
+        if row.startswith(('block ', 'endblock ')) or row == 'end':
+            require(not errors, 'missing result switch')
+        if row.startswith('error '):
+            number = row.split()[1]
+            require(number not in errors, 'duplicate edge-bound error tag')
+            native.append(row)
+            errors[number] = len(native)
+            native.append('')
+            continue
+        if row.startswith('switch.u32 '):
+            switch, position = row.split(' site ', 1)
+            success, failure = switch.split(' nonzero ', 1)
+            _, number, tag, token, zero, resume, resume_token, *payload = success.split()
+            target, error_token, *args = failure.split()
+            require(zero == 'zero' and target.endswith('.0') and token == resume_token, 'switch successors')
+            continuation = next(rows, '').split()
+            require(continuation[:3] == ['continuation', resume, str(int(token)+1)], 'switch continuation')
+            if payload:
+                require(len(payload) == 1 and len(continuation) == 5 and continuation[3] == number,
+                        'switch payload parameter')
+                ty = continuation[4]
+            else:
+                require(len(continuation) == 3, 'void switch continuation')
+                ty = 'void'
+            require(args and number in errors, 'missing edge-bound error tag')
+            native[errors.pop(number)] = f'unwind {number} {target[:-2]} {error_token} {" ".join(args)}'
+            row = f'value {number} result.switch {ty} {tag} {target[:-2]} {token} site {position}'
         if row.startswith('check-log '):
             continue
         if row.partition(' ')[0] in TABLES:
@@ -1033,6 +1087,7 @@ def read(text):
             body = body.partition(' abi=')[0]
             row = f'{float_bits(body, False)} {start}'
         native.append(row)
+    require(not errors, 'missing result switch')
     previous = 0
     for start, end in sorted(module.ends.items()):
         require(start >= previous, 'overlapping token ranges')

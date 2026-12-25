@@ -1,6 +1,8 @@
 systems function ir_print_op(code: i32)
     if code == 150 then send_all(2, " bool.or") return end
     if code == 151 then send_all(2, " bool.and") return end
+    if code == 90 then send_all(2, " result.tag.load") return end
+    if code == 91 then send_all(2, " stack.check.foreign") return end
     if code == 89 then send_all(2, " view.alignment_padding") return end
     if code == 88 then send_all(2, " bool.join") return end
     if code == 87 then send_all(2, " unwind.error") return end

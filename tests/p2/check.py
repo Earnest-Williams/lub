@@ -1,6 +1,7 @@
 from collections.abc import Callable
 import operator
 import re
+import resource
 from pathlib import Path
 from random import Random
 import subprocess
@@ -686,9 +687,9 @@ def version_cases(compiler, image, dump):
     assert rows['unwind'][-1] == rows['error'][-1]
     unwind = rows['unwind']
     guard = next(v for v in assignment.values if v[0] == unwind[1])
-    assert unwind[3] == guard[5]+1
+    assert unwind[3] == guard[5]
     original = ' '.join(map(str, unwind)) + '\n'
-    stale = ' '.join(map(str, (*unwind[:3], guard[5], *unwind[4:]))) + '\n'
+    stale = ' '.join(map(str, (*unwind[:3], guard[5]+1, *unwind[4:]))) + '\n'
     try:
         parse(dump.replace(original, stale, 1))
     except ValueError as exc:
@@ -976,6 +977,97 @@ def condition_cases(compiler, image, dump):
         check(compiler, image, prefix + statement + b' return 0 end\n', 134, trap=b'index out of bounds')
 
 
+def shared_result_cases(compiler, image):
+    source = b"""--!lub
+error Failure Bad end
+systems static trace: i64 = 0
+systems function read(n: i64): !Failure(i64)
+    trace = trace*10+n
+    if n == 2 then return error(Failure.Bad) end
+    return n
+end
+systems function sum(x: i64, y: i64): !Failure(i64)
+    errdefer trace = trace*10+9
+    return try read(x) + try read(y)
+end
+systems function main(): i32
+    local okay = sum(1, 3) catch e return 1 end
+    if okay ~= 4 or trace ~= 13 then return 2 end
+    trace = 0
+    sum(2, 3) catch e
+        if e ~= Failure.Bad or trace ~= 29 then return 3 end
+    end
+    trace = 0
+    sum(1, 2) catch e
+        if e ~= Failure.Bad or trace ~= 129 then return 4 end
+        return 0
+    end
+    return 5
+end
+"""
+    check(compiler, image, source)
+    text = module_case(compiler, source)
+    rows = text.splitlines()
+    switches = [i for i, row in enumerate(rows) if row.startswith('switch.u32 ')]
+    assert len(switches) == 2
+    for i in switches:
+        tag = rows[i-1].split()
+        branch = rows[i].split()
+        continuation = rows[i+1].split()
+        assert tag[2:4] == ['result.tag.load', 'u32']
+        assert branch[2] == tag[1] and branch[7] == tag[4]
+        assert branch[5] == continuation[1] and branch[9].endswith('.0')
+        assert continuation[3] == branch[1] and rows[i+2].split()[2] == 'result.payload'
+        for field in (2, 5, 6, 7, 9, 10, 11):
+            bad = branch.copy()
+            bad[field] = '99999.0' if field in (5, 9) else '99999'
+            reject_module(text.replace(rows[i], ' '.join(bad), 1))
+        reject_module(text.replace(rows[i+1]+'\n', '', 1))
+
+
+def foreign_stack_case(compiler, image):
+    template = b"""--!lub
+systems function increment(n: i64): i64 return n+1 end
+systems function invoke(cb: fn(i64): i64): i64 return cb(41) end
+systems function main(): i32 return i32(CALL)-42 end
+"""
+
+    def small_stack():
+        resource.setrlimit(resource.RLIMIT_STACK, (16384, 16384))
+
+    for call in (b'increment(41)', b'invoke(increment)'):
+        source = template.replace(b'CALL', call)
+        dump = check(compiler, image, source)
+        plain, stderr = run([compiler], source)
+        assert not stderr
+        image.write_bytes(plain)
+        result = subprocess.run([image], capture_output=True, env={}, preexec_fn=small_stack, timeout=20)
+        if call == b'increment(41)':
+            assert (result.returncode, result.stdout, result.stderr) == (0, b'', b'')
+        else:
+            assert (result.returncode, result.stdout, result.stderr) == (
+                134, b'', f'lub1: stack exhausted at byte {source.index(b"cb(41)") + 2}\n'.encode()), result
+        assert re.search(r' stack.check.foreign void 4096 0 .*\nvalue \d+ call.indirect ', dump)
+        reject_value(dump, 'stack.check.foreign', 4, '0')
+        module = module_case(compiler, source)
+        reserve = next(row for row in module.splitlines() if ' stack.check.foreign ' in row)
+        reject_module(module.replace(reserve+'\n', '', 1))
+    outgoing = b"""--!lub
+systems function add(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64): i64
+    return a+b+c+d+e+f+g+h
+end
+systems function main(): i32
+    local callee = add
+    return i32(callee(1, 2, 3, 4, 5, 6, 7, 8))-36
+end
+"""
+    dump = check(compiler, image, outgoing)
+    assert ' call.value ' in dump
+    # The 4 KiB foreign reserve is additional to the two stack arguments.
+    assert b'-0x1010(%rsp),%r11' in run(['objdump', '-d', image])[0]
+    print('P2 shared result switch and foreign-call stack reserve passed')
+
+
 def result_cases(compiler, image, dump):
     assert dump.count(' result.switch void ') == 2 and dump.count(' ok.void ') == 3
     reject_value(dump, 'result.switch', 5, '0')
@@ -1235,6 +1327,8 @@ def main():
         systems = [ROOT / 'tests' / path for path in
                    ('bootstrap/m1_smoke.lub', 'l8/forms.lub', 'l8/hash_table.lub', 'l8/abi.lub', 'l9/program.lub', 'l9/abi.lub', 'l9/fenv.lub')]
         module_cases(compiler)
+        shared_result_cases(compiler, image)
+        foreign_stack_case(compiler, image)
         span_cases(compiler)
         check_removal(seed, compiler, image)
         declaration_cases(compiler)
