@@ -150,7 +150,7 @@ read_failed:
 /* sys_write(fd, bytes, n). With a write grant, descriptor 1 builds the
    granted file's new contents: the first write replaces it and later
    writes append (GU_WRITE_APPEND), in 4,096-byte calls, up to what the
-   kernel stages (256 KiB). Otherwise 1 and 2 go to the console. */
+   kernel stages (248 KiB). Otherwise 1 and 2 go to the console. */
 stub_write:
     cmp edi, 1
     jne write_console_fd
