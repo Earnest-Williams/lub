@@ -766,7 +766,9 @@ systems function flow_split_latches(fn: i64): bool
         if flow_kind[n] == 16 then
             local dest: i64 = flow_arg[n]
             if polled and flow_kind[dest] == 11 then dest = dest+1 end
-            if flow_kind[dest] == 15 and flow_arg[dest] < n and flow_live[n] == flow_live[dest] then
+            local next_op: i64 = flow_begin[n+1]
+            local handler: bool = next_op < ir_count and next_op < flow_begin[n+2] and ir_op[next_op] == 87
+            if flow_kind[dest] == 15 and flow_arg[dest] < n and flow_live[n] == flow_live[dest] and not handler then
                 flow_latch[n] = flow_arg[dest]
                 changed = true
                 if polled then blocks = blocks+1 end

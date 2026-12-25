@@ -1,0 +1,70 @@
+--!lub
+error Fault Bad end
+systems static trace: i64 = 0
+systems function mark(n: i64): i64
+    trace = trace*10+n
+    return n
+end
+systems function read(k: i64): !Fault(i64)
+    if k == 3 then return error(Fault.Bad) end
+    return k
+end
+-- The jump over each handler targets the loop poll.
+systems function tail(n: i64): !Fault(i64)
+    local i: i64 = 0
+    while i < n do
+        i = i+1
+        errdefer mark(1)
+    end
+    return try read(i)
+end
+systems function arms(n: i64): !Fault(i64)
+    local i: i64 = 0
+    while i < n do
+        i = i + try read(i) + 1
+        if i > 1 then
+            errdefer mark(2)
+        else
+            errdefer mark(3)
+        end
+    end
+    return i
+end
+systems function active(n: i64): !Fault(i64)
+    local i: i64 = 0
+    while i < n do
+        i = i+1
+        errdefer mark(4)
+        i = try read(i)
+    end
+    return i
+end
+@nopoll systems function quiet(n: i64): !Fault(i64)
+    local i: i64 = 0
+    while i < n do
+        i = i+1
+        errdefer trace = 9
+    end
+    if i == 3 then return error(Fault.Bad) end
+    return i
+end
+systems function main(): i32
+    local a = tail(2) catch e return 1 end
+    if a ~= 2 or trace ~= 0 then return 2 end
+    a = 0
+    local b = tail(3) catch e b = 7 end
+    if b ~= 7 or trace ~= 0 then return 3 end
+    local c = arms(3) catch e return 4 end
+    if c ~= 3 or trace ~= 0 then return 5 end
+    local d = arms(4) catch e d = 8 end
+    if d ~= 8 or trace ~= 0 then return 6 end
+    local f = active(2) catch e return 7 end
+    if f ~= 2 or trace ~= 0 then return 8 end
+    local g = active(5) catch e g = 6 end
+    if g ~= 6 or trace ~= 4 then return 9 end
+    trace = 0
+    local h = quiet(2) catch e return 10 end
+    local j = quiet(3) catch e j = 5 end
+    if h ~= 2 or j ~= 5 or trace ~= 0 then return 11 end
+    return 0
+end
