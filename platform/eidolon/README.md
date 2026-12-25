@@ -57,7 +57,7 @@ When the launch grants a file for writing, `sys_write` on 1 builds that
 file's proposed new contents (`GU_CAP_WRITE`): the launch's first write
 replaces them and later writes append (`GU_WRITE_APPEND`), each in
 4,096-byte calls, so a program can stream its output. Eidolon stages up
-to 256 KiB this way for a foreground launch; past that the write
+to 248 KiB this way for a foreground launch; past that the write
 returns `-1`. Eidolon kernels before the append mode (the J0 ABI pin
 among them) refuse every write after the first, which still serves a
 build-handoff trial's single result (Eidolon J7). The staged contents
