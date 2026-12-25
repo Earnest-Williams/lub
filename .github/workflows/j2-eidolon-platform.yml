@@ -18,7 +18,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the Eidolon target with the frozen native seed
-        run: sh tools/build_lub1_eidolon.sh "$RUNNER_TEMP/lub1-eidolon"
+        run: |
+          python3 platform/eidolon/emit_s3_stubs.py --check
+          sh tools/build_lub1_eidolon.sh "$RUNNER_TEMP/lub1-eidolon"
       - name: Build the shared pinned admission tool
         run: |
           abi_pin=$(sed -n 's/^  EIDOLON_ABI_PIN: //p' .github/workflows/j0-shared-admission.yml)

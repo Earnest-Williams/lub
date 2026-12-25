@@ -34,23 +34,34 @@ refusal. It subtracts eight bytes from the entry stack pointer before
 calling the static initializer and `main`, and returns neither on
 refusal nor after `main`.
 
+The stubs are written in [`s3.S`](s3.S); `emit_s3_stubs.py` assembles
+it into `platform_stubs()` in `s3.lub`, which the frozen seed compiles,
+and `emit_s3_stubs.py --check` (run by the J2 workflow) fails when the
+two disagree.
+
 The stub sets the common stack-limit register `r15` to `0x10020d000`,
 16 KiB above the bottom of the mapped stack. Only the platform code
-uses the three words at the bottom of that reserved area to hold the
-first file-read handle, its current offset and the first file-write
-handle, so it needs no new
-reserved register or ELF segment. Programs without file grants get
-`-1` from `sys_read`, including for empty views. With a grant, an empty
-view returns 0 without a native call. Each nonempty read may short-read
-at 4,096 bytes and advances the offset by the exact size received;
-end-of-file success leaves the offset unchanged.
+uses six words at the bottom of that reserved area: the first and
+second file-read handles and their offsets, the file-write handle, and
+whether the launch has written to it yet. It needs no new reserved
+register or ELF segment.
 
-When the launch grants a file for writing, `sys_write` on 1 stages its
-bytes as that file's whole proposed contents (`GU_CAP_WRITE`, replace,
-offset 0) in one call: a write over 4,096 bytes is refused, and a later
-write replaces the staged edit. The entry stub keeps the first
-file-write handle in the third word of the reserved area. This is how a
-build-handoff trial receives its result (Eidolon J7). Otherwise
+Read grants are descriptors in grant order: the first is 0, the second
+3 (Eidolon grants at most two files). Reading a descriptor with no grant
+gives `-1`, including for empty views. With a grant, an empty view
+returns 0 without a native call. Each nonempty read may short-read at
+4,096 bytes and advances that descriptor's offset by the exact size
+received; end-of-file success leaves the offset unchanged.
+
+When the launch grants a file for writing, `sys_write` on 1 builds that
+file's proposed new contents (`GU_CAP_WRITE`): the launch's first write
+replaces them and later writes append (`GU_WRITE_APPEND`), each in
+4,096-byte calls, so a program can stream its output. Eidolon stages up
+to 256 KiB this way for a foreground launch; past that the write
+returns `-1`. Eidolon kernels before the append mode (the J0 ABI pin
+among them) refuse every write after the first, which still serves a
+build-handoff trial's single result (Eidolon J7). The staged contents
+are offered to the operator at a normal exit, as before. Otherwise
 `sys_write` on 1 and 2 uses the same console and splits writes at 4,096
 bytes. Even an empty write checks the grant. Zero means success for
 `GU_OUTPUT`; a returned refusal becomes `-1`. Budget exhaustion is

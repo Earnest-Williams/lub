@@ -30,6 +30,12 @@ systems function main(): i32
     if buffer[1] ~= 122 or buffer[4] ~= 122 or buffer[5] ~= 97 then return 95 end
     if sys_read(0, buffer:view()) ~= 0 then return 96 end
     if sys_read(0, buffer:view()) ~= 0 then return 97 end
+    -- The second read grant is descriptor 3, with its own offset.
+    if sys_read(3, buffer:sub(0, 3)) ~= 3 then return 98 end
+    if buffer[0] ~= 100 or buffer[2] ~= 99 then return 99 end
+    if sys_read(3, buffer:view()) ~= 2 or buffer[0] ~= 111 then return 100 end
+    if sys_read(3, buffer:view()) ~= 0 then return 101 end
+    if sys_read(4, buffer:view()) ~= -1 then return 102 end
     return 42
 end
 """
