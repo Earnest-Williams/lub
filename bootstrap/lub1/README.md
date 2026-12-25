@@ -17,11 +17,14 @@ The manifest fixes the order of the S3 source units. The compiler scans
 source into tokens and collects global declarations before compiling
 bodies, so function calls and static references can point forward. Scope
 and expression checks precede publication; a rejected chunk writes no
-ELF. The bootstrap back end emits x86-64 directly, with frame slots for
+ELF. The compiler first tries [verified P2 lowering](../../docs/p2-native.md)
+for each function. The bootstrap gate requires this path for every
+function in the compiler manifest. Unsupported forms in other programs
+can still use direct x86-64 emission. Both paths use frame slots for
 locals, System V register arguments and separate branches for traps.
 For a chunk that starts with `--!lub` it also compiles the M1 forms in
 [the M1 note](../../docs/j6-m1.md): records, checked results and DWARF
-line and frame tables. It does not produce M1's typed IR. Linux
+line and frame tables. Linux
 entry, raw I/O and trap delivery live in the platform stub unit. The build
 helper resolves the manifest's `@platform` slot to `linux.lub`, or to the
 file named by `LUB1_PLATFORM_UNIT`. The unit supplies native stubs and may

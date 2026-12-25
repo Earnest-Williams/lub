@@ -39,7 +39,7 @@ end
 systems function lookup_local(at: i64): i64
     local n: i64 = 0
     while n < local_count do
-        if same_name(i64(local_tok[n]), at) then return n end
+        if local_tok[n] >= 0 and same_name(i64(local_tok[n]), at) then return n end
         n = n+1
     end
     return -1
@@ -211,7 +211,8 @@ systems function declaration_func(start_at: i64): i64
     local bucket: i64 = symbol_slot(at)
     if symbols[bucket] ~= 0 or (m_mode and (m_name_type(at) ~= 0 or m_error_group(at) >= 0)) then invalid() end
     if idx >= 4096 then day_limit() end
-    function_nopoll[idx] = m_mode and start_at >= 2 and token_kind[start_at-2] == 64 and word_is(start_at-1, "nopoll")
+    local no_poll: bool = not m_mode or (start_at >= 2 and token_kind[start_at-2] == 64 and word_is(start_at-1, "nopoll"))
+    function_nopoll[idx] = no_poll
     function_tok[idx] = i32(at)
     function_pos[idx] = i32(start_at)
     need(40)
@@ -263,6 +264,7 @@ systems function read_all_declarations()
                 token_value[at] = -1-declaration_func(at)
             end
         else
+            if m_mode and function_count > 0 and peek() == 158 then function_has_try[function_count-1] = true end
             local vector: i32 = avx_token(cursor)
             if function_count > 0 and vector > 0 and vector < 4 then avx_marked[function_count-1] = true end
             cursor = cursor+1

@@ -508,6 +508,17 @@ systems function t_method(start: i32): i32
     if word_is(at, "view") then
         if not t_is(start, 3) then invalid() end
         need(41)
+    elseif word_is(at, "alignment_padding") then
+        if not is_view_ty(start) or elem ~= 4 then invalid() end
+        x_push_rax()
+        x_push_rdx()
+        compile_expr(5)
+        need(41)
+        x_pop_low(2)
+        x_pop_low(1)
+        x_alignment_padding()
+        t_set_value()
+        return 5
     elseif word_is(at, "sub") then
         x_push_rax()
         x_push_rdx()

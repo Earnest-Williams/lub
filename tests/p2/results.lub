@@ -1,0 +1,36 @@
+--!lub
+error Fault Missing end
+error Other Busy end
+systems static visits: i32 = 0
+systems function check_item(ok: bool): !Fault
+    if not ok then return error(Fault.Missing) end
+    return
+end
+systems function relay(ok: bool): !Fault!Other
+    try check_item(ok)
+    visits = visits+1
+    return
+end
+systems function value(ok: bool): !Fault!Other(i32)
+    try relay(ok)
+    visits = visits+2
+    return 42
+end
+systems function run(ok: bool): !Fault!Other
+    local x = try value(ok)
+    visits = visits+x
+    return
+end
+systems function main(): i32
+    local failed = run(false)
+    if visits ~= 0 then return 1 end
+    local good = run(true)
+    if visits ~= 45 then return 2 end
+    local a: u8 = 511 as u8
+    local b: i8 = a as i8
+    if a ~= 255 or b ~= -1 then return 3 end
+    if b as u64 as i64 ~= -1 then return 4 end
+    if (-257 as u8) ~= 255 then return 5 end
+    if (a as i16 + 1) as u8 ~= 0 then return 6 end
+    return 0
+end

@@ -62,5 +62,356 @@ systems function main(): i32
     if flow_verify(0) then return 14 end
     flow_fall[entry] = flow_out[entry]+1
     if not flow_verify(0) then return 15 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    function_result[0] = 0
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local call: i64 = flow_start(20, 0)
+    ir_add(3, 0, 0, 0, 0)
+    flow_finish(call)
+    done = flow_start(13, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 16 end
+    flow_fall[call] = flow_in[call]
+    if flow_verify(0) then return 17 end
+    flow_fall[call] = flow_out[call]
+    ir_token[0] = -1
+    if flow_verify(0) then return 18 end
+    ir_token[0] = flow_in[call]
+    if ir_verify(0, 1, flow_in[call], flow_out[call], false) then return 19 end
+    ir_type[0] = 1
+    if flow_verify(0) then return 20 end
+    ir_type[0] = 0
+    function_result[0] = 1
+    if flow_verify(0) then return 21 end
+    function_result[0] = 0
+    if not flow_verify(0) then return 22 end
+    ir_add(2, 1, 0, 0, 0)
+    if flow_verify(0) then return 23 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    locals_params = 1
+    local_count = 1
+    local_type[0] = t_view(2, false)
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    cond = flow_start(14, 5)
+    ir_add(2, 3, 0, 1, 0)
+    flow_finish(cond)
+    local dst: i64 = flow_start(21, 0)
+    ir_add(2, 5, 0, 0, 0)
+    flow_finish(dst)
+    local put: i64 = flow_start(22, 0)
+    ir_add(2, 2, 0, 42, 0)
+    flow_finish(put)
+    done = flow_start(13, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 24 end
+    flow_arg[cond] = put
+    if flow_verify(0) then return 25 end
+    flow_arg[cond] = done
+    local_type[0] = t_view(2, true)
+    if flow_verify(0) then return 26 end
+    local_type[0] = t_view(2, false)
+    ir_type[2] = 1
+    if flow_verify(0) then return 27 end
+    ir_type[2] = 2
+    ir_type[1] = 3
+    if flow_verify(0) then return 28 end
+    ir_type[1] = 5
+    if not flow_verify(0) then return 29 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    local_count = 2
+    local_type[0] = 1
+    local_type[1] = 1
+    function_result[0] = 1
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    cond = flow_start(14, 5)
+    ir_add(2, 3, 0, 1, 0)
+    flow_finish(cond)
+    local bind: i64 = flow_start(12, 1)
+    ir_add(2, 1, 0, 2, 0)
+    ir_add(17, 1, 0, 1, 0)
+    flow_finish(bind)
+    local leave: i64 = flow_start(23, 1)
+    flow_finish(leave)
+    done = flow_start(13, 0)
+    ir_add(1, 1, 0, 0, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 30 end
+    ir_left[3] = 1
+    if flow_verify(0) then return 31 end
+    ir_left[3] = 0
+    flow_arg[cond] = leave
+    if flow_verify(0) then return 32 end
+    flow_arg[cond] = done
+    flow_arg[leave] = 0
+    if flow_verify(0) then return 33 end
+    flow_arg[leave] = 1
+    ir_token[2] = -1
+    if flow_verify(0) then return 34 end
+    ir_count = 0
+    ir_effect = 0
+    m_type_count = 130
+    m_type_errors[128] = 1
+    m_type_errors[129] = 3
+    function_result[0] = 129
+    ir_add(20, 128, 0, 0, 0)
+    if not ir_verify(0, 1, 0, 1, false) then return 35 end
+    m_type_payload[128] = 1
+    if ir_verify(0, 1, 0, 1, false) then return 36 end
+    m_type_payload[128] = 0
+    ir_add(10, 0, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 2, true) then return 37 end
+    if ir_verify(0, 2, 0, 2, false) then return 38 end
+    m_type_errors[129] = 2
+    if ir_verify(0, 2, 0, 2, true) then return 39 end
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 2, 0, -1, 0)
+    ir_add(21, 4, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 0, false) then return 40 end
+    ir_type[1] = 16
+    if ir_verify(0, 2, 0, 0, false) then return 41 end
+    ir_type[1] = 4
+    ir_type[0] = 17
+    if ir_verify(0, 2, 0, 0, false) then return 42 end
+    local record: i32 = m_fresh_type()
+    m_type_fields[record] = 1
+    m_field_type[0] = 2
+    local ptr: i32 = t_pointer(record, false, false)
+    local_count = 2
+    locals_params = 1
+    local_type[1] = record
+    ir_count = 0
+    ir_effect = 0
+    ir_add(22, ptr, 0, 1, 0)
+    if not ir_verify(0, 1, 0, 1, false) then return 43 end
+    ir_type[0] = t_pointer(record, false, true)
+    if ir_verify(0, 1, 0, 1, false) then return 44 end
+    local first: i64 = t_reserve_sig(1)
+    t_sig[first] = 2
+    local_type[0] = t_fn(first, 1, 2, 0)
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 2, 0, 1, 0)
+    ir_add(91, 0, 0, m_foreign_reserve(), 0)
+    ir_add(24, 2, 0, 0, 1)
+    if not ir_verify(0, 3, 0, 2, false) then return 45 end
+    ir_left[1] = 0
+    if ir_verify(0, 3, 0, 2, false) then return 84 end
+    ir_left[1] = m_foreign_reserve()
+    ir_op[1] = 2
+    ir_type[1] = 2
+    ir_left[1] = 1
+    ir_token[1] = -1
+    ir_token[2] = 0
+    if ir_verify(0, 3, 0, 1, false) then return 85 end
+    ir_op[1] = 91
+    ir_type[1] = 0
+    ir_left[1] = m_foreign_reserve()
+    ir_token[1] = 0
+    ir_token[2] = 1
+    function_nopoll[0] = true
+    if ir_verify(0, 3, 0, 2, false) then return 46 end
+    function_nopoll[0] = false
+    ir_left[2] = 1
+    if ir_verify(0, 3, 0, 2, false) then return 47 end
+    ir_left[2] = 0
+    ir_type[0] = 1
+    if ir_verify(0, 3, 0, 2, false) then return 48 end
+    m_mode = false
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 1, 0)
+    ir_add(12, 7, 0, 0, 0)
+    ir_add(25, 2, 0, -2, 2)
+    if not ir_verify(0, 3, 0, 1, false) then return 49 end
+    ir_left[2] = -1
+    if ir_verify(0, 3, 0, 1, false) then return 50 end
+    ir_left[2] = -2
+    m_mode = true
+    if ir_verify(0, 3, 0, 1, false) then return 51 end
+    static_count = 1
+    static_len[0] = 2
+    static_type[0] = 2
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 0, 0)
+    ir_add(14, 2, 0, 0, -1)
+    if not ir_verify(0, 2, 0, 1, false) then return 52 end
+    ir_right[1] = -2
+    if ir_verify(0, 2, 0, 1, false) then return 53 end
+    ir_right[1] = -1
+    static_len[0] = 0
+    if ir_verify(0, 2, 0, 1, false) then return 54 end
+    local array: i32 = t_array(1, 2)
+    ir_count = 0
+    ir_effect = 0
+    ir_add(2, 1, 0, 5, 0)
+    ir_add(2, 1, 0, 8, 0)
+    ir_add(31, array, 0, 0, 2)
+    if not ir_verify(0, 3, 0, 1, false) then return 55 end
+    ir_type[1] = 2
+    if ir_verify(0, 3, 0, 1, false) then return 56 end
+    ir_type[1] = 1
+    ir_right[2] = 1
+    if ir_verify(0, 3, 0, 1, false) then return 57 end
+    ir_count = 0
+    ir_effect = 0
+    m_type_payload[128] = 1
+    local_type[1] = 128
+    ir_add(1, 128, 0, 1, 0)
+    ir_add(27, 1, 0, 0, 0)
+    if not ir_verify(0, 2, 0, 2, false) then return 58 end
+    ir_type[1] = 2
+    if ir_verify(0, 2, 0, 2, false) then return 59 end
+    ir_op[1] = 28
+    ir_type[1] = m_error_value(1)
+    if not ir_verify(0, 2, 0, 2, false) then return 60 end
+    ir_type[1] = m_error_value(3)
+    if ir_verify(0, 2, 0, 2, false) then return 61 end
+    ir_type[1] = m_error_value(1)
+    ir_add(29, 129, 0, 1, 0)
+    if ir_verify(0, 3, 0, 3, false) then return 62 end
+    ir_type[2] = 128
+    if not ir_verify(0, 3, 0, 3, false) then return 63 end
+    ir_token[2] = -1
+    if ir_verify(0, 3, 0, 3, false) then return 64 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    local_count = 1
+    locals_params = 0
+    local_type[0] = 1
+    function_result[0] = 1
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local binding: i64 = flow_start(12, 0)
+    ir_add(2, 1, 0, 42, 0)
+    flow_finish(binding)
+    done = flow_start(13, 0)
+    ir_add(1, 1, 0, 0, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 65 end
+    ssa_lower()
+    if not ssa_verify() then return 66 end
+    ssa_use[1] = ssa_bind[binding]
+    if ssa_verify() then return 67 end
+    ssa_lower()
+    ssa_param[done*128] = false
+    if ssa_verify() then return 68 end
+    ssa_lower()
+    ssa_bind[binding] = ssa_use[1]
+    if ssa_verify() then return 69 end
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    locals_params = 1
+    local_type[0] = 6
+    function_result[0] = 4
+    frame = flow_start(10, 0)
+    flow_finish(frame)
+    entry = flow_start(11, 0)
+    flow_finish(entry)
+    local address: i64 = flow_start(21, 0)
+    ir_add(2, 5, 0, 0, 0)
+    flow_finish(address)
+    local write: i64 = flow_start(22, 0)
+    ir_add(2, 4, 0, 12, 0)
+    flow_finish(write)
+    done = flow_start(13, 0)
+    ir_add(2, 5, 0, 0, 0)
+    ir_add(14, 4, 0, 2, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return 70 end
+    ssa_lower()
+    if not ssa_verify() or ssa_base[address] < 0 or ssa_use[3] < 0 then return 71 end
+    ssa_base[address] = ssa_use[3]
+    if ssa_verify() then return 72 end
+    ssa_lower()
+    ssa_use[3] = -1
+    if ssa_verify() then return 73 end
+    ssa_lower()
+    ssa_promoted[0] = false
+    if ssa_verify() then return 74 end
+    ssa_lower()
+    if ssa_extra[write] < 0 or ssa_ty[ssa_extra[write]] ~= -4 then return 75 end
+    ssa_arity[address] = 1
+    if ssa_verify() then return 76 end
+    ssa_lower()
+    ssa_args[address*129+1] = i32(ssa_base[address])
+    if ssa_verify() then return 77 end
+    ssa_lower()
+    ssa_ty[ssa_extra[write]] = -1
+    if ssa_verify() then return 78 end
+    ssa_first[1] = 2
+    ssa_end[1] = 4
+    ssa_define(0, 128, 1)
+    ssa_define(1, 128, 2)
+    ssa_define(2, 128, 2)
+    ssa_define(3, 128, 1)
+    ssa_arity[0] = 2
+    ssa_args[0] = 1
+    ssa_args[1] = 0
+    if not ssa_matches(0, 1, 0, 2, -1) then return 79 end
+    ssa_args[0] = 0
+    if ssa_matches(0, 1, 0, 2, -1) then return 80 end
+    ssa_args[0] = 2
+    if ssa_matches(0, 1, 0, 2, -1) then return 81 end
+    ssa_args[0] = 1
+    ssa_arity[0] = 3
+    if ssa_matches(0, 1, 0, 2, -1) then return 82 end
+    if not verify_try_edge() then return 83 end
     return 0
+end
+
+systems function verify_try_edge(): bool
+    flow_size = 0
+    ir_count = 0
+    ir_effect = 0
+    flow_cleanups = 0
+    locals_params = 1
+    local_count = 1
+    local_type[0] = 128
+    function_result[0] = 128
+    local frame: i64 = flow_start(10, 0)
+    flow_finish(frame)
+    local poll: i64 = flow_start(11, 0)
+    flow_finish(poll)
+    if not flow_failure(0) then return false end
+    local done: i64 = flow_start(13, 0)
+    local input: i64 = ir_count
+    ir_add(1, 128, 0, 0, 0)
+    local tag: i64 = ir_count
+    ir_add(90, 13, 0, input, 0)
+    local guard: i64 = ir_count
+    ir_add(10, 128, 0, tag, flow_default_failure)
+    ir_add(27, 1, 0, guard, 0)
+    ir_add(8, 128, 0, guard+1, 0)
+    flow_finish(done)
+    if not flow_verify(0) then return false end
+    ssa_lower()
+    if not ssa_verify() then return false end
+    ssa_unwind_token[guard] = ir_token[guard]+1
+    if ssa_verify() then return false end
+    ir_type[tag] = 1
+    if flow_verify(0) then return false end
+    ir_type[tag] = 13
+    ir_right[guard] = 0
+    return not flow_verify(0)
 end

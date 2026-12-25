@@ -1,0 +1,27 @@
+--!lub
+struct Cell
+    n: i64
+    flag: u8
+end
+systems function delta(x: i64, y: i64): i64
+    return x-y
+end
+systems function read(c: *const Cell): i64
+    return c.n + i64(c.flag)
+end
+systems function copy_value(c: Cell): i64
+    return read(&c)
+end
+systems function update(c: *Cell, f: fn(i64, i64): i64, skip: bool)
+    if skip then return end
+    c.n = c.n + f(f(c.n, 3), 2)
+    c.flag = c.n as u8
+end
+systems function main(): i32
+    local c = Cell{n = 132, flag = 4}
+    update(&c, delta, true)
+    if copy_value(c) ~= 136 then return 1 end
+    update(&c, delta, false)
+    if c.n ~= 259 or c.flag ~= 3 then return 2 end
+    return 0
+end

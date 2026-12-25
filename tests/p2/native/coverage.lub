@@ -1,0 +1,9 @@
+systems function ir_requested(): bool
+    return true
+end
+
+systems function ir_dump(fn: i64)
+    local at: i64 = i64(function_tok[fn])
+    send_all(2, source_bytes:sub(i64(token_lo[at]), i64(token_hi[at])))
+    send_all(2, "\n")
+end

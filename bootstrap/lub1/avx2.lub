@@ -241,13 +241,7 @@ systems function avx_address(writable: bool, at: i64)
     x_push_rax()
     x_push_rdx()
     if not integer_kind(compile_expr(0)) then invalid() end
-    x_pop_low(2)
-    x_pop_low(1)
-    x_blob("\x48\x39\xd0")
-    x_trap_if(7, "index out of bounds", "", i64(token_lo[at]))
-    x_blob("\x48\x29\xc2\x48\x83\xfa\x20")
-    x_trap_if(2, "index out of bounds", "", i64(token_lo[at]))
-    x_blob("\x48\x01\xc1")
+    avx_checked_address(i64(token_lo[at]))
 end
 
 systems function avx_intrinsic(at: i64, kind: i32, statement: bool): i32
@@ -263,12 +257,7 @@ systems function avx_intrinsic(at: i64, kind: i32, statement: bool): i32
         if statement then invalid() end
         avx_address(false, at)
         need(41)
-        local dst: i64 = avx_alloc()
-        avx_add(0, 0, 1 << dst, 0)
-        x_blob("\xc5\xfe\x6f")
-        x_byte(8*dst+1)
-        avx_value = dst
-        avx_temp = true
+        avx_load()
         return 10
     end
     if kind == 2 then
@@ -278,21 +267,8 @@ systems function avx_intrinsic(at: i64, kind: i32, statement: bool): i32
         local a_temp: bool = avx_temp
         need(44)
         compile_expr(10)
-        local b: i64 = avx_value
-        local b_temp: bool = avx_temp
         need(41)
-        local dst: i64 = a
-        if not a_temp then
-            if b_temp then dst = b else dst = avx_alloc() end
-        end
-        avx_add(0, (1 << a) | (1 << b), 1 << dst, 0)
-        x_byte(197)
-        x_byte(133+((15-a) << 3))
-        x_byte(239)
-        x_byte(192+8*dst+b)
-        if b_temp and b ~= dst then avx_release(b) end
-        avx_value = dst
-        avx_temp = true
+        avx_xor(a, a_temp)
         return 10
     end
     if not statement then invalid() end
@@ -303,9 +279,49 @@ systems function avx_intrinsic(at: i64, kind: i32, statement: bool): i32
     compile_expr(10)
     need(41)
     x_pop_low(1)
+    avx_store()
+    return 0
+end
+
+systems function avx_load()
+    local dst: i64 = avx_alloc()
+    avx_add(0, 0, 1 << dst, 0)
+    x_blob("\xc5\xfe\x6f")
+    x_byte(8*dst+1)
+    avx_value = dst
+    avx_temp = true
+end
+
+systems function avx_xor(a: i64, a_temp: bool)
+    local b: i64 = avx_value
+    local b_temp: bool = avx_temp
+    local dst: i64 = a
+    if not a_temp then
+        if b_temp then dst = b else dst = avx_alloc() end
+    end
+    avx_add(0, (1 << a) | (1 << b), 1 << dst, 0)
+    x_byte(197)
+    x_byte(133+((15-a) << 3))
+    x_byte(239)
+    x_byte(192+8*dst+b)
+    if b_temp and b ~= dst then avx_release(b) end
+    avx_value = dst
+    avx_temp = true
+end
+
+systems function avx_store()
     avx_add(0, 1 << avx_value, 0, 0)
     x_blob("\xc5\xfe\x7f")
     x_byte(8*avx_value+1)
     if avx_temp then avx_release(avx_value) end
-    return 0
+end
+
+systems function avx_checked_address(site: i64)
+    x_pop_low(2)
+    x_pop_low(1)
+    x_blob("\x48\x39\xd0")
+    x_trap_if(7, "index out of bounds", "", site)
+    x_blob("\x48\x29\xc2\x48\x83\xfa\x20")
+    x_trap_if(2, "index out of bounds", "", site)
+    x_blob("\x48\x01\xc1")
 end

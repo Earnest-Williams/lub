@@ -1,0 +1,38 @@
+--!lub
+systems static a: [16]i32 = {..zero}
+
+systems function grow(mode: i32): i32
+    local i: i32 = 2
+    local count: i32 = 0
+    while i < 16 do
+        a[i] = i
+        count = count+1
+        if mode == 0 then
+            i = i*i
+        elseif mode == 1 then
+            i = i*i+1
+        else
+            i = i+2
+        end
+    end
+    return count
+end
+
+systems function shrink(flag: bool): i32
+    local i: i32 = 15
+    local count: i32 = 0
+    while i > 0 do
+        count = count+a[i]
+        if flag then i = i//2 else i = quot(i, 3) end
+    end
+    return count
+end
+
+systems function main(): i32
+    if grow(0) ~= 2 then return 1 end
+    if grow(1) ~= 2 then return 2 end
+    if grow(2) ~= 7 then return 3 end
+    if shrink(true) ~= 0 then return 4 end
+    if shrink(false) ~= 5 then return 5 end
+    return 0
+end

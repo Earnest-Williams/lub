@@ -1,0 +1,33 @@
+--!lub
+systems static seen: i32 = 0
+systems static probes: i32 = 0
+systems function test(n: i32, value: i32): bool
+    probes = probes+1
+    return n == value
+end
+systems function choose(n: i32)
+    if n == 0 then
+        return
+    elseif n == 1 and test(n, 1) or test(n, 2) then
+        seen = seen+10
+    elseif test(n, 3) then
+        if n < 3 then seen = -1
+        elseif n == 3 then seen = seen+100
+        else seen = -2 end
+    else
+        seen = seen+1000
+    end
+end
+systems function main(): i32
+    local i: i32 = 0
+    while i < 10 do
+        if i < 0 then return 1
+        elseif i == 5 then break
+        elseif i > 5 then return 2 end
+        choose(i)
+        i = i+1
+    end
+    if seen ~= 1120 then return 3 end
+    if probes ~= 6 then return 4 end
+    return i-5
+end

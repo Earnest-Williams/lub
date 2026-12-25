@@ -1,0 +1,37 @@
+--!lub
+systems static a: [8]i32 = {1, 2, 3, 4, 5, 6, 7, 8}
+
+systems function choose(v: []i32, k: usize, flag: bool): i32
+    local x: i32 = 0
+    if flag then x = v[k]+1 else x = v[k]-1 end
+    return x-v[k]
+end
+
+systems function walk(flag: bool): i32
+    local x: i32 = 0
+    local i: i32 = 0
+    while i <= 7 do
+        if flag then x = x+a[i] else x = x+a[i+1] end
+        x = x+a[i+1]
+        i = i+2
+    end
+    local j: i64 = 7
+    while j > 0 do
+        x = x-a[j]
+        j = j-2
+    end
+    local k: i32 = 0
+    while k < 4 do
+        a[k*2+1] = a[k*2+1]
+        k = k+1
+    end
+    return x
+end
+
+systems function main(): i32
+    if choose(a:view(), 2, true) ~= 1 then return 1 end
+    if choose(a:view(), 7, false) ~= -1 then return 2 end
+    if walk(true) ~= 16 then return 3 end
+    if walk(false) ~= 20 then return 4 end
+    return 0
+end

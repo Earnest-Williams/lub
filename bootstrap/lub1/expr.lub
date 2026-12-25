@@ -49,6 +49,19 @@ systems function type_arg(callee: i64, argno: i64): i32
     return 7
 end
 
+systems function s3_invoke(callee: i64, at: i64, count: i64)
+    local words: i64 = count
+    while words > 0 do
+        words = words-1
+        x_pop_argument(words)
+    end
+    if callee >= 0 then x_invoke_at(callee, at)
+    elseif callee == -1 then x_call_at(read_stub, at, false)
+    elseif callee == -2 then x_call_at(write_stub, at, false)
+    else x_call_at(exit_stub, at, true)
+    end
+end
+
 systems function compile_call(at: i64, is_statement: bool): i32
     local callee: i64 = 0
     local argc: i64 = 2
@@ -79,15 +92,7 @@ systems function compile_call(at: i64, is_statement: bool): i32
         n = n+1
     end
     need(41)
-    while words > 0 do
-        words = words-1
-        x_pop_argument(words)
-    end
-    if callee >= 0 then x_invoke_at(callee, at)
-    elseif callee == -1 then x_call_at(read_stub, at, false)
-    elseif callee == -2 then x_call_at(write_stub, at, false)
-    else x_call_at(exit_stub, at, true)
-    end
+    s3_invoke(callee, at, words)
     return result
 end
 
@@ -288,11 +293,30 @@ systems function compile_primary(wanted: i32): i32
     return scalar_ty
 end
 
+systems function emit_negate(ty: i32, site: i64)
+    if float_kind(ty) then
+        f_negate(ty)
+    elseif m_mode and ty ~= 1 and ty ~= 2 then
+        t_negate(ty, site)
+    else
+        if ty == 2 then x_byte(72) end
+        x_blob("\xf7\xd8")
+        x_overflow(45, ty, site)
+        if ty == 1 then x_clamp32() end
+    end
+end
+
+systems function emit_complement(ty: i32)
+    if ty ~= 1 then x_byte(72) end
+    x_blob("\xf7\xd0")
+    if ty == 1 then x_clamp32() end
+    if m_mode then m_modular_cast(ty) end
+end
+
 systems function compile_prefix(wanted: i32): i32
     expression_depth = expression_depth+1
     if expression_depth > 128 then day_limit() end
     local at: i64 = cursor
-    local kind: i32 = peek()
     local ty: i32 = 0
     if eat(45) then
         if m_mode and eat(179) then
@@ -304,24 +328,12 @@ systems function compile_prefix(wanted: i32): i32
         else
             ty = compile_prefix(wanted)
             if not arithmetic_kind(ty) and not float_kind(ty) then invalid() end
-            if float_kind(ty) then
-                f_negate(ty)
-            elseif m_mode and ty ~= 1 and ty ~= 2 then
-                t_negate(ty, i64(token_lo[at]))
-            else
-                if ty == 2 then x_byte(72) end
-                x_blob("\xf7\xd8")
-                x_overflow(kind, ty, i64(token_lo[at]))
-                if ty == 1 then x_clamp32() end
-            end
+            emit_negate(ty, i64(token_lo[at]))
         end
     elseif eat(126) then
         ty = compile_prefix(wanted)
         if not arithmetic_kind(ty) then invalid() end
-        if ty ~= 1 then x_byte(72) end
-        x_blob("\xf7\xd0")
-        if ty == 1 then x_clamp32() end
-        if m_mode then m_modular_cast(ty) end
+        emit_complement(ty)
     elseif m_mode and eat(38) then
         ty = t_address_of()
     elseif m_mode and peek() == 35 then
@@ -395,7 +407,10 @@ systems function literal_left(level: i32, wanted: i32): i64
 end
 
 systems function compile_literal_left(level: i32, after: i64): i32
+    local first: i64 = cursor
     local negated: bool = peek() == 45
+    local left: i64 = ir_count
+    if ir_record and ir_add(2, 2, i64(token_lo[cursor]), 0, 0) < 0 then return -1 end
     cursor = after
     local op: i32 = peek()
     local at: i64 = i64(token_lo[cursor])
@@ -406,6 +421,22 @@ systems function compile_literal_left(level: i32, after: i64): i32
         if level ~= 3 and (level < 8 or op == 136 or op == 137 or op == 138) then invalid() end
     elseif not integer_kind(rhs) then
         invalid()
+    end
+    if ir_record then
+        ir_extent(left, first, after)
+        ir_type[left] = rhs
+        local code: i32 = op
+        if float_kind(rhs) then
+            local value: i64 = token_value[after-1]
+            if value < 0 then invalid() end
+            local bits: i64 = f_decimal_bits(value, 0, rhs)
+            if f_inexact then invalid() end
+            if negated then bits = bits | f_sign(rhs) end
+            ir_left[left] = bits
+            code = code+256
+        else ir_left[left] = lift_integer(after-1, negated, rhs) end
+        if level == 3 then return ir_add(code, 3, at, left, ir_count-1) end
+        return ir_add(code, rhs, at, left, ir_count-1)
     end
     x_push_rax()
     compile_literal(after-1, negated, rhs)
@@ -428,13 +459,14 @@ systems function compile_prec(level: i32, expected: i32): i32
         local lowered: i32 = ir_attempt(expected)
         if lowered >= 0 then return lowered end
     end
+    local first: i64 = cursor
     local next_type: i32 = expected
     if level == 3 and expected == 3 then next_type = 0 end
     local literal: i64 = literal_left(level, next_type)
-    if ir_record and literal ~= 0 and token_value[literal-1] < 0 then return -1 end
     local lhs: i32 = 0
-    if literal ~= 0 and not ir_record then
+    if literal ~= 0 then
         lhs = compile_literal_left(level, literal)
+        if ir_record then lhs = ir_cover(first, lhs) end
         literal = 0
     else
         lhs = compile_prec(level+1, next_type)
@@ -444,8 +476,15 @@ systems function compile_prec(level: i32, expected: i32): i32
         local op: i32 = peek()
         local at: i64 = i64(token_lo[cursor])
         cursor = cursor+1
-        if ir_record and (level <= 2 or (op == 47 and not float_kind(lhs))) then return -1 end
-        if level <= 2 then
+        if ir_record and op == 47 and not float_kind(lhs) then return -1 end
+        if ir_record and level <= 2 then
+            if lhs ~= 3 or not m_mode then return -1 end
+            local guard: i64 = ir_count
+            if ir_add(op, 3, at, guard-1, 0) < 0 or compile_prec(level+1, 3) ~= 3 then return -1 end
+            ir_extent(guard, first, cursor)
+            ir_right[guard] = ir_count
+            if ir_cover(first, ir_add(88, 3, at, guard, ir_count-1)) < 0 then return -1 end
+        elseif level <= 2 then
             if lhs ~= 3 then invalid() end
             x_test_rax()
             local skip: i64 = 0
@@ -475,7 +514,7 @@ systems function compile_prec(level: i32, expected: i32): i32
             if ir_record then
                 if float_kind(lhs) then op = op+256 end
                 if level == 3 then lhs = 3 end
-                lhs = ir_add(op, lhs, at, left, ir_count-1)
+                lhs = ir_cover(first, ir_add(op, lhs, at, left, ir_count-1))
                 if lhs < 0 then return -1 end
             elseif level == 3 then
                 comparison(op, lhs)

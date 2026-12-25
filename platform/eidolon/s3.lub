@@ -60,3 +60,5 @@ systems function platform_check_image()
         sys_exit(1)
     end
 end
+
+systems function platform_is_eidolon(): bool return true end

@@ -1,0 +1,53 @@
+--!lub
+systems static data: [24]i32 = {..zero}
+
+systems function fill(v: []i32, rows: usize, pitch: usize): i32
+    if rows*pitch > #v then return 1 end
+    local row: usize = 0
+    while row < rows do
+        local col: usize = 0
+        while col < pitch do
+            v[row*pitch+col] = 1
+            col = col+1
+        end
+        row = row+1
+    end
+    return 0
+end
+
+systems function grid(pitch: i32, rows: i32, cols: i32, flag: bool): i32
+    if pitch < 0 or pitch > 6 or rows > 4 or cols > 6 then return 0 end
+    local x: i32 = 0
+    local i: i32 = 0
+    while i < rows do
+        local j: i32 = 0
+        while j < cols do
+            x = x+data[i*pitch+j]
+            if flag then j = j+1 else j = j+2 end
+        end
+        i = i+1
+    end
+    return x
+end
+
+systems function span(v: []i32, first: usize, last: usize): i32
+    if last > #v then return 0 end
+    local i = first
+    local x: i32 = 0
+    while i < last do
+        x = x+v[i]
+        i = i+1
+        i = i+1
+    end
+    return x
+end
+
+systems function main(): i32
+    if fill(data:view(), 5, 6) ~= 1 then return 1 end
+    if fill(data:view(), 4, 6) ~= 0 then return 2 end
+    if fill(data:view(), 4, 0) ~= 0 then return 3 end
+    if grid(6, 4, 6, true) ~= 24 then return 4 end
+    if grid(6, 4, 6, false) ~= 12 then return 5 end
+    if span(data:view(), 2, 24) ~= 11 then return 6 end
+    return 0
+end

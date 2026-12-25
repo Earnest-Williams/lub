@@ -25,6 +25,7 @@ systems static trap_stub: i64 = 0
 systems static function_count: i64 = 0
 systems static function_tok: [4096]i32 = {..zero}
 systems static function_pos: [4096]i32 = {..zero}
+systems static function_has_try: [4096]bool = {..zero}
 systems static function_body: [4096]i32 = {..zero}
 systems static function_result: [4096]i32 = {..zero}
 systems static function_arity: [4096]i32 = {..zero}

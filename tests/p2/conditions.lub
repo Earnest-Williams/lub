@@ -1,0 +1,32 @@
+--!lub
+systems static hits: i32 = 0
+systems static flag: bool = false
+systems static words: [4]i32 = {3, 5, 7, 9}
+systems function visit(n: i32, answer: bool): bool
+    hits = hits*10+n
+    return answer
+end
+systems function nested(a: bool, b: bool, c: bool): bool
+    return not (visit(1, a) and (visit(2, b) or visit(3, c))) or visit(4, false)
+end
+systems function part(): []const i32
+    return words:sub(1, #words)
+end
+systems function main(): i32
+    local first = nested(false, true, true) and hits == 1
+    if not first then return 1 end
+    hits = 0
+    flag = nested(true, true, true) or (hits == 124 and visit(5, true))
+    if not flag or hits ~= 1245 then return 2 end
+    hits = 0
+    first = nested(true, false, false) and not (false or visit(4, false))
+    if not first or hits ~= 1234 then return 3 end
+    hits = 0
+    if (visit(1, false) or visit(2, true)) and (visit(3, true) or visit(4, true)) then
+        words[1] = words[0]+words[3]
+    end
+    visit(5, true)
+    local view = part()
+    if view[0] ~= 12 or #view ~= 3 or hits ~= 1235 then return 4 end
+    return 0
+end
