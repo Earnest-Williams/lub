@@ -467,6 +467,9 @@ apart from listed and justified exclusions (for example, the C API).
 - Verify the scalar file-table query and join against the [hand-worked cases](spec/arrays.md#observable-behaviour). Then exercise the caller-owned bitmap `where` kernel. At P9 compare scalar and AVX2 values, validity, order, traps, callback traces and writes. Measure built-ins and callback workloads separately.
 - Fast start-up: a bytecode cache keyed by cache key, and a heap snapshot
   of the initialised shell.
+- On Eidolon, [pipelines as live connections](#forced-by-the-shell): the
+  shell's commands for them follow Eidolon's connection contract, and wait
+  for it without holding up the rest of this phase.
 - A line editor with completion driven by command signatures and types,
   syntax highlighting from the lossless tree, and history.
 
@@ -725,6 +728,27 @@ what forces them. Each says where it lands in Part 2.
   External programs are spawned with explicit argv, and their byte
   streams are converted only by explicitly chosen codecs (bytes, lines,
   JSON Lines). This matches Eidolon's scripting-runtime design.
+- **Pipelines as live connections, on Eidolon.** Eidolon's
+  [workspace graph plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/workspace-graph-plan.md)
+  connects running programs in any shape and lets a user change the
+  connections while they run. `a | b` is the simplest case: a chain the
+  shell creates, owns and closes. The language and the shell library need
+  a few things so that the pipeline isn't a dead end:
+  - A stage's streams are ordinary handles, so a connection made outside
+    the shell can feed one.
+  - Commands to send once, connect, disconnect and list connections, as
+    typed commands and not new syntax. Fan-in, fan-out and loops use these;
+    `|` stays linear.
+  - A way to wait for whichever of several streams, children or timers is
+    ready first.
+  - A back-pressured stream is one delivery rule of three. The others,
+    *observing* (never slows the source, and counts what was missed) and
+    *latest value*, are visible in the stream's type or its opening call.
+  - A REPL session can be a stage: a function applied to live input, and
+    kept running after its view closes.
+
+  Lub is the native way to write these, not the only one; a stage may be
+  any program. A compiled systems-tier Lub program can be a stage before P7.
 - **Records** (decided; P7). Ordinary Lub has a record type with named
   fields, and pipeline rows are records. A record behaves identically in
   the interpreter, the debugger and compiled code: the same fields, the
