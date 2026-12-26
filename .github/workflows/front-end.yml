@@ -2,8 +2,10 @@ name: Front-end
 
 on:
   pull_request:
+    paths-ignore: ['**.md']
   push:
-    branches: [main, front/p1-parser]
+    branches: [main]
+    paths-ignore: ['**.md']
 
   schedule:
     - cron: '17 4 * * 1'
