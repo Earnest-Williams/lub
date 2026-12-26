@@ -175,7 +175,10 @@ The indices are zero-based. The single-stage result is a `Call`, not a
 pipeline with no edges. An initial, final or consecutive pipe reports
 `empty-command` for the missing stage. An eventual executor supplies the
 stream edges and starts the prepared stages together. No bytes are exchanged
-and no process is created by lowering.
+and no process is created by lowering. A pipeline is always a chain.
+Fan-in, fan-out and loops are made with
+[connection commands](../roadmap.md#forced-by-the-shell), which are ordinary
+typed commands, so this grammar does not grow for them.
 
 ## Diagnostics and test surface
 
