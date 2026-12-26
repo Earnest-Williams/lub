@@ -1,6 +1,11 @@
 name: J7 Lub AVX2 on Linux
 
-on: [push, pull_request]
+on:
+  pull_request:
+    paths-ignore: ['**.md']
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
 permissions:
   contents: read
 
