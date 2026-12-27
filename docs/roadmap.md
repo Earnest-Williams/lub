@@ -729,7 +729,7 @@ what forces them. Each says where it lands in Part 2.
   streams are converted only by explicitly chosen codecs (bytes, lines,
   JSON Lines). This matches Eidolon's scripting-runtime design.
 - **Pipelines as live connections, on Eidolon.** Eidolon's
-  [workspace graph plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/workspace-graph-plan.md)
+  [live connections plan](https://github.com/Earnest-Williams/eidolon/blob/main/docs/live-connections-plan.md)
   connects running programs in any shape and lets a user change the
   connections while they run. `a | b` is the simplest case: a chain the
   shell creates, owns and closes. The language and the shell library need
