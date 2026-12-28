@@ -36,6 +36,10 @@ systems function main(): i32
     if sys_read(3, buffer:view()) ~= 2 or buffer[0] ~= 111 then return 100 end
     if sys_read(3, buffer:view()) ~= 0 then return 101 end
     if sys_read(4, buffer:view()) ~= -1 then return 102 end
+    if sys_read(5, buffer:view()) ~= -1 then return 103 end
+    if sys_read(6, buffer:sub(0, 0)) ~= -1 then return 104 end
+    if sys_read(6, buffer:view()) ~= -1 then return 105 end
+    if sys_read(7, buffer:view()) ~= -1 then return 106 end
     return 42
 end
 """
