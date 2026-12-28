@@ -41,23 +41,26 @@ two disagree.
 
 The stub sets the common stack-limit register `r15` to `0x10020d000`,
 16 KiB above the bottom of the mapped stack. Only the platform code
-uses six words at the bottom of that reserved area: the first and
-second file-read handles and their offsets, the file-write handle, and
-whether the launch has written to it yet. It needs no new reserved
-register or ELF segment.
+uses the first 96 bytes for five handle/cursor pairs and two write words.
 
-Read grants are descriptors in grant order: the first is 0, the second
-3 (Eidolon grants at most two files). Reading a descriptor with no grant
-gives `-1`, including for empty views. With a grant, an empty view
-returns 0 without a native call. Each nonempty read may short-read at
-4,096 bytes and advances that descriptor's offset by the exact size
-received; end-of-file success leaves the offset unchanged.
+Read grants are descriptors in grant order, 0, 3, 4 and 5. Each file
+has its own byte offset. Reads transfer at most 4,096 bytes. Missing
+grants return -1 even for empty views. Granted empty reads return zero.
+
+Descriptor 6 enumerates the immediate children of the granted directory
+in path order. Each nonempty read requires at least 96 bytes and returns
+one 96-byte little-endian record. Generation and byte size are u64 at
+offsets 0 and 8. Kind (1 file, 2 directory) and name length are u32 at
+16 and 20. The name occupies up to 72 bytes at 24. Restart the listing
+with a new launch if the generation changes. A short buffer returns -1
+without advancing. The native call reports both end and refusal as zero.
+Listing a name grants no access to its contents.
 
 When the launch grants a file for writing, `sys_write` on 1 builds that
 file's proposed new contents (`GU_CAP_WRITE`): the launch's first write
 replaces them and later writes append (`GU_WRITE_APPEND`), each in
-4,096-byte calls, so a program can stream its output. Eidolon stages up
-to 248 KiB this way for a foreground launch; past that the write
+4,096-byte calls, so a program can stream its output. The foreground draft is bounded by the kernel's
+operator policy. Past that limit the write
 returns `-1`. Eidolon kernels before the append mode (the J0 ABI pin
 among them) refuse every write after the first, which still serves a
 build-handoff trial's single result (Eidolon J7). The staged contents

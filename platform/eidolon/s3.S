@@ -1,13 +1,13 @@
 /* The Eidolon S3 platform stubs: entry, exit, sys_read, sys_write and the
    trap stub. emit_s3_stubs.py assembles this file and writes the bytes
    into platform_stubs() in s3.lub, which the frozen seed needs as data;
-   tests/bootstrap/check_s3_stubs.py checks the two agree. README.md
+   emit_s3_stubs.py --check checks the two agree. README.md
    describes the ABI. */
 .intel_syntax noprefix
 .text
 .equ abi_version, 1
 .equ abi_args_max, 8
-.equ abi_caps_max, 11
+.equ abi_caps_max, 13
 .equ file_read, 16
 .equ file_write, 256
 .equ read_call, 11
@@ -21,12 +21,14 @@
 .equ mailbox_chunk, 4096
 .equ stack_guard, 0x10020d000
 /* Words at the bottom of the reserved area below r15. */
-.equ handle_read, -16384
-.equ offset_read, handle_read + 8
-.equ handle_write, handle_read + 16
-.equ write_started, handle_read + 24
-.equ handle_read2, handle_read + 32
-.equ offset_read2, handle_read + 40
+.equ inputs, -16384
+.equ file_count, 4
+.equ directory, inputs + 16 * file_count
+.equ handle_write, directory + 16
+.equ write_started, handle_write + 8
+.equ dir_read, 128
+.equ dir_entry, 20
+.equ entry_size, 96
 
 start:
     cmp qword ptr [rdi], abi_version
@@ -39,29 +41,30 @@ start:
     mov rsi, [rdi + 40]
     sub rsp, 8
     movabs r15, stack_guard
+    mov rdx, rcx
+    lea rdi, [r15 + inputs]
+    mov ecx, (write_started + 8 - inputs) / 8
     xor eax, eax
-    mov [r15 + handle_read], rax
-    mov [r15 + offset_read], rax
-    mov [r15 + handle_write], rax
-    mov [r15 + write_started], rax
-    mov [r15 + handle_read2], rax
-    mov [r15 + offset_read2], rax
+    cld
+    rep stosq
+    mov rcx, rdx
+    lea r8, [r15 + inputs]
 scan_caps:
     test rcx, rcx
     je caps_done
+    mov rax, [rsi + 8]
     cmp qword ptr [rsi], file_read
-    jne scan_write
-    /* Read grants in order: the first is descriptor 0, the second 3. */
-    cmp qword ptr [r15 + handle_read], 0
-    jne second_read
-    mov rax, [rsi + 8]
-    mov [r15 + handle_read], rax
+    jne scan_dir
+    lea rdx, [r15 + directory]
+    cmp r8, rdx
+    jae entry_failed
+    mov [r8], rax
+    add r8, 16
     jmp next_cap
-second_read:
-    cmp qword ptr [r15 + handle_read2], 0
-    jne next_cap
-    mov rax, [rsi + 8]
-    mov [r15 + handle_read2], rax
+scan_dir:
+    cmp qword ptr [rsi], dir_read
+    jne scan_write
+    mov [r15 + directory], rax
     jmp next_cap
 scan_write:
     cmp qword ptr [rsi], file_write
@@ -91,19 +94,22 @@ stub_exit:
     int 0x80
     ud2
 
-/* sys_read(fd, buffer, n): descriptor 0 reads the first file grant, 3 the
-   second, each from its own offset. A read may stop at 4,096 bytes. */
+/* Each input owns a handle and a cursor. Files count bytes, the
+   directory counts whole records. Descriptors 1 and 2 are output. */
 stub_read:
+    cmp edi, 6
+    je read_directory
     test edi, edi
-    jne read_second
-    mov rdi, [r15 + handle_read]
-    lea r8, [r15 + offset_read]
-    jmp read_handle
-read_second:
-    cmp edi, 3
-    jne read_failed
-    mov rdi, [r15 + handle_read2]
-    lea r8, [r15 + offset_read2]
+    je read_file
+    sub edi, 3
+    cmp edi, file_count - 1
+    jae read_failed
+    inc edi
+read_file:
+    mov edi, edi
+    shl rdi, 4
+    lea r8, [r15 + rdi + inputs + 8]
+    mov rdi, [r8 - 8]
 read_handle:
     test rdi, rdi
     je read_failed
@@ -137,6 +143,37 @@ read_handle:
     pop r13
     pop r12
     pop rbx
+    ret
+read_directory:
+    mov rdi, [r15 + directory]
+    test rdi, rdi
+    je read_failed
+    xor eax, eax
+    test rdx, rdx
+    je read_done
+    cmp rdx, entry_size
+    jb read_failed
+    push rbx
+    mov rbx, rsi
+    movabs rax, mailbox
+    mov dword ptr [rax + mailbox_length], 0
+    mov rsi, [r15 + directory + 8]
+    mov eax, dir_entry
+    int 0x80
+    pop rdi
+    test rax, rax
+    je read_done
+    cmp rax, 1
+    jne read_failed
+    movabs rsi, mailbox
+    cmp dword ptr [rsi + mailbox_length], entry_size
+    jne read_failed
+    add rsi, mailbox_bytes
+    mov ecx, entry_size
+    cld
+    rep movsb
+    inc qword ptr [r15 + directory + 8]
+    mov eax, entry_size
 read_done:
     ret
 read_refused:

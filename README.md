@@ -49,6 +49,10 @@ The design is the product at this stage. Read these first:
 
 ## What works today
 
+The [Eidolon S3 platform](platform/eidolon/README.md) exposes four ordered
+file inputs, directory records on descriptor 6 and streamed file output
+when granted by the kernel.
+
 - **`lub0`**, the x86-64 assembly seed, compiles S3, the last level of the
   [bootstrap subset](docs/spec/bootstrap-subset.md), straight to a static
   ELF: functions and calls, `i32`, `i64`, `bool`, `u8` and `usize`,
